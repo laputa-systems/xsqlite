@@ -57,6 +57,7 @@ type Eval = {
   detail: Str
 }
 
+type ExpectedError = {id: Str, line: Int, message: Str}
 type DriverConfig = {kind: Str, target: Path, argv: List[Str]}
 type ProtoRead = {line: Str?, total: Int}
 type SimpleEnd = {errored: Bool, message: Str, total: Int}
@@ -630,7 +631,32 @@ pure contains_unsupported(message: Str) -> Bool {
   message.lower().find("unsupported") != null
 }
 
-proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogictest.SlqRecord], engine: Str,
+pure expected_error(errors: List[ExpectedError], id: Str, line: Int) -> Str? {
+  for item in errors {
+    if item.id == id and item.line == line { return item.message }
+  }
+  null
+}
+
+proc read_expected_errors(path: Path) -> Result[List[ExpectedError], Str] {
+  let opened = path.read_text()
+  if let Err(error) = opened {
+    return Err(f"cannot read {path.display()}: {error.message}")
+  }
+  var items: List[ExpectedError] = []
+  for line in (opened ?? "").split("\n") {
+    if line == "" or line.starts_with("#") { continue }
+    let fields = line.split(separator: "\t")
+    let number = if fields.len() == 4 { fields[1].parse_int() ?? -1 } else { -1 }
+    if number <= 0 or fields[2] == "" or fields[3] == "" {
+      return Err(f"{path.display()}: expected id, line, message and reason: {line}")
+    }
+    items += [ExpectedError(id: fields[0], line: number, message: fields[2])]
+  }
+  Ok(items)
+}
+
+proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogictest.SlqRecord], errors: List[ExpectedError], engine: Str,
                      db_path: Path, timeout_ms: Int, output_limit: Int) -> Eval {
   var executed = 0
   var skipped = 0
@@ -654,7 +680,6 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
   if let Ok(value) = canary_result { canary_total = value }
   total = canary_total
 
-  reset_db(db_path)
   let sent_open = proto_send(handle, f"open\tmain\t{db_path.bytes().hex()}\trwc")
   if let Err(error) = sent_open {
     abort_process(handle)
@@ -729,6 +754,18 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
                          f"line {record.line}: driver produced no result block for a statement")
       } else {
         passed += 1
+      }
+      continue
+    }
+
+    let required_error = expected_error(errors, row.id, record.line)
+    if required_error != null {
+      let wanted = required_error ?? ""
+      if response.errored and response.message == wanted {
+        passed += 1
+      } else {
+        divergent += 1
+        details += [clip(f"line {record.line}: expected error [{wanted}], got [{response.message}]", 300)]
       }
       continue
     }
@@ -859,8 +896,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
   make_eval(outcome, executed, skipped, passed, unsupported, divergent, detail)
 }
 
-proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, engine: Str,
-                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path) -> Eval {
+proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[ExpectedError], engine: Str,
+                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path, in_memory: Bool) -> Eval {
   let parsed = sqllogictest.parse_file(path)
   if let Err(error) = parsed {
     return make_eval("crashed", 0, 0, 0, 0, 0, clip(f"parse: {sqllogictest.describe_error(error)}", 300))
@@ -872,12 +909,12 @@ proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, engine: Str,
     return make_eval("crashed", 0, 0, 0, 0, 0, clip(f"scratch directory failed: {error.message}", 300))
   }
   let safe_id = row.id.replace(":", with: "_").replace("/", with: "_")
-  let db_path = db_dir / (safe_id + ".db")
-  reset_db(db_path)
+  let db_path = if in_memory { p":memory:" } else { db_dir / (safe_id + ".db") }
+  if !in_memory { reset_db(db_path) }
   let command = process.command_argv(driver.target, driver.argv)
   let spawned = process.spawn_duplex(command, timeout)
   match spawned {
-    Ok(handle) => run_with_handle(handle, row, records, engine, db_path, timeout_ms, output_limit)
+    Ok(handle) => run_with_handle(handle, row, records, errors, engine, db_path, timeout_ms, output_limit)
     Err(error) => {
       let mapped = map_process(error)
       make_eval(error_outcome(mapped), 0, 0, 0, 0, 0, clip(error_message(mapped), 300))
@@ -1009,6 +1046,7 @@ var inventory_arg = ""
 var corpus_arg = ""
 var selectors: List[Str] = []
 var select_all = false
+var in_memory = false
 var timeout_ms = DEFAULT_FILE_TIMEOUT_MS
 var output_limit = DEFAULT_OUTPUT_LIMIT
 var engine_name = DEFAULT_ENGINE_NAME
@@ -1038,11 +1076,14 @@ while index < args.len() {
       }
       output_limit = parsed
     }
+  } else if arg == "--memory" {
+    in_memory = true
+    index += 1
   } else if arg == "--all" {
     select_all = true
     index += 1
   } else if arg == "--help" {
-    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--file-timeout-ms N] [--output-limit N]"
+    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--memory] [--file-timeout-ms N] [--output-limit N]"
     exit 0
   } else {
     eprint f"run: unknown argument: {arg}"
@@ -1131,6 +1172,13 @@ if let Err(error) = revision_result {
 var engine_revision = ""
 if let Ok(value) = revision_result { engine_revision = value }
 
+let errors_result = read_expected_errors(p"conformance/expected_errors.tsv")
+if let Err(error) = errors_result {
+  eprint f"run: {error}"
+  exit 1
+}
+let expected_errors = errors_result ?? []
+
 let timeout = timeout_ms * 1ms
 let db_dir = p".work/tmp/conformance" / driver_kind
 var results: Map[Eval] = {}
@@ -1148,7 +1196,7 @@ for row in selected {
     results[row.path] = make_eval("crashed", 0, 0, 0, 0, 0, f"missing corpus file: {row.path}")
     continue
   }
-  let evaluated = evaluate_file(row, file_path, driver, engine_name, timeout, timeout_ms, output_limit, db_dir)
+  let evaluated = evaluate_file(row, file_path, driver, expected_errors, engine_name, timeout, timeout_ms, output_limit, db_dir, in_memory)
   results[row.path] = evaluated
   print f"run: file {row.id} outcome={evaluated.outcome} executed={evaluated.executed} passed={evaluated.passed} divergent={evaluated.divergent}"
 }

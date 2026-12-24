@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 CRATE_NAME=libsqlite3-sys
 CRATE_VERSION=0.40.0
 CRATE_SHA256=b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215
@@ -42,8 +42,8 @@ mkdir -p "$SRC_ROOT" "$ORACLE_DIR" "$TMP_DIR"
 
 ARCHIVE=
 ARCHIVE_COUNT=0
-for candidate in "$HOME"/.cargo/registry/cache/index.crates.io-*/"$CRATE_NAME-$CRATE_VERSION.crate"; do
-    if [ -f "$candidate" ]; then
+for candidate in "$HOME"/.cargo/registry/cache/index.crates.io-*/"$CRATE_NAME-$CRATE_VERSION.crate" "$SRC_ROOT/$CRATE_NAME-$CRATE_VERSION.crate"; do
+    if [ -f "$candidate" ] && [ "$ARCHIVE_COUNT" -eq 0 ]; then
         ARCHIVE=$candidate
         ARCHIVE_COUNT=$((ARCHIVE_COUNT + 1))
     fi

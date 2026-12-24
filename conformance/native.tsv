@@ -1,0 +1,20 @@
+# id	passed	total
+slt:evidence/in1	0	216
+slt:evidence/in2	0	54
+slt:evidence/slt_lang_aggfunc	0	80
+slt:evidence/slt_lang_createtrigger	0	26
+slt:evidence/slt_lang_createview	0	25
+slt:evidence/slt_lang_dropindex	0	8
+slt:evidence/slt_lang_droptable	0	12
+slt:evidence/slt_lang_droptrigger	0	12
+slt:evidence/slt_lang_dropview	0	13
+slt:evidence/slt_lang_reindex	0	7
+slt:evidence/slt_lang_replace	0	14
+slt:evidence/slt_lang_update	0	27
+slt:index/random/1000/slt_good_2	0	1027
+slt:random/select/slt_good_125	0	12
+slt:select1	0	1031
+slt:select2	0	1031
+slt:select3	0	3351
+slt:select4	0	3857
+slt:select5	0	1436

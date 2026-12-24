@@ -1,0 +1,2 @@
+# id	line	message	reason
+slt:evidence/slt_lang_aggfunc	480	integer overflow	the corpus records no rows because upstream slt_sqlite.c ignores errors raised while stepping; SQLite 3.54.1 fails this query
