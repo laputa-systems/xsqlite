@@ -297,9 +297,12 @@ pure parse_function_call(ctx: Ctx, name: Str, pos: Int, depth: Int) -> Result[St
     } else if is_word(peek(ctx, p), "all") {
       p = p + 1
     }
-    if is_op(peek(ctx, p), "*") {
+    if is_op(peek(ctx, p), ")") {
+      p = p + 1
+    } else if is_op(peek(ctx, p), "*") {
       star = true
       p = p + 1
+      p = expect_op(ctx, p, ")")?
     } else {
       let first = parse_expr(ctx, p, depth + 1)?
       args += [first.value]
@@ -315,11 +318,11 @@ pure parse_function_call(ctx: Ctx, name: Str, pos: Int, depth: Int) -> Result[St
         order_by = ordered.value
         p = ordered.pos
       }
+      p = expect_op(ctx, p, ")")?
     }
-    p = expect_op(ctx, p, ")")?
   }
   var filter: ast.Expr? = null
-  if is_word(peek(ctx, p), "filter") {
+  if is_word(peek(ctx, p), "filter") and is_op(peek(ctx, p + 1), "(") {
     let f1 = expect_op(ctx, p + 1, "(")?
     let f2 = expect_word(ctx, f1, "where")?
     let f3 = parse_expr(ctx, f2, depth + 1)?
@@ -328,7 +331,7 @@ pure parse_function_call(ctx: Ctx, name: Str, pos: Int, depth: Int) -> Result[St
     p = f4
   }
   var over: ast.WindowRef? = null
-  if is_word(peek(ctx, p), "over") {
+  if is_word(peek(ctx, p), "over") and (is_op(peek(ctx, p + 1), "(") or ident_text(peek(ctx, p + 1)) != null) {
     let after = p + 1
     if is_op(peek(ctx, after), "(") {
       let spec = parse_window_spec(ctx, after + 1, depth + 1)?
@@ -500,12 +503,20 @@ pure parse_word_primary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr]
     Ok(Step(pos: pos + 1, value: ast.Literal(value.SqlInt(0))))
   } else if word == "case" {
     parse_case(ctx, pos, depth)
-  } else if word == "cast" and is_op(peek(ctx, pos + 1), "(") {
-    parse_cast(ctx, pos, depth)
+  } else if word == "cast" {
+    if is_op(peek(ctx, pos + 1), "(") {
+      parse_cast(ctx, pos, depth)
+    } else {
+      Err(fail_at(tok))
+    }
   } else if word == "exists" and is_op(peek(ctx, pos + 1), "(") {
     parse_exists(ctx, pos, depth)
-  } else if word == "raise" and is_op(peek(ctx, pos + 1), "(") {
-    parse_raise(ctx, pos, depth)
+  } else if word == "raise" {
+    if is_op(peek(ctx, pos + 1), "(") {
+      parse_raise(ctx, pos, depth)
+    } else {
+      Err(fail_at(tok))
+    }
   } else if word == "current_date" or word == "current_time" or word == "current_timestamp" {
     let call = ast.FunctionCall(name: tok.text, distinct: false, star: false, args: [], order_by: [], filter: null, over: null)
     Ok(Step(pos: pos + 1, value: ast.Function(call)))
@@ -543,9 +554,13 @@ pure parse_primary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], fai
     token.HexBig => Err(failure.DbError.Sql(message: "hex literal too big: " + tok.text)),
     token.Illegal => Err(fail_at(tok)),
     token.Eof => Err(fail_at(tok)),
-    token.StringLit(decoded) => match string_expr(decoded, ctx.limits) {
-      Ok(expr) => Ok(Step(pos: pos + 1, value: expr)),
-      Err(e) => Err(e)
+    token.StringLit(decoded) => if is_op(peek(ctx, pos + 1), ".") {
+      parse_column_ref(ctx, pos)
+    } else {
+      match string_expr(decoded, ctx.limits) {
+        Ok(expr) => Ok(Step(pos: pos + 1, value: expr)),
+        Err(e) => Err(e)
+      }
     },
     token.BlobLit(hex) => match blob_expr(hex, ctx.limits) {
       Ok(expr) => Ok(Step(pos: pos + 1, value: expr)),
@@ -681,6 +696,11 @@ pure parse_unary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failu
 ## Parses one SQL expression starting at a token position.
 export pure parse_expr(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failure.DbError] {
   parse_expr_prec(ctx, pos, depth, 1)
+}
+
+## Parses an unary term expression, stopping before binary operators.
+export pure parse_default_expr(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failure.DbError] {
+  parse_expr_prec(ctx, pos, depth, PREC_UNARY)
 }
 
 pure parse_expr_prec(ctx: Ctx, pos: Int, depth: Int, min_prec: Int) -> Result[Step[ast.Expr], failure.DbError] {
@@ -1173,6 +1193,9 @@ pure join_after_kind(ctx: Ctx, pos: Int, kind: Int) -> Int {
 
 ## Parses a FROM source tree including comma and keyword joins.
 export pure parse_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Source], failure.DbError] {
+  if depth > ctx.limits.expression_depth {
+    return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "expression tree is too large"))
+  }
   let first = parse_source_primary(ctx, pos, depth)?
   var left = first.value
   var p = first.pos
@@ -1489,6 +1512,14 @@ export pure parse_with_clause(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast
   Ok(Step(pos: p, value: ast.WithClause(recursive: recursive, tables: ctes)))
 }
 
+pure body_ends_values(body: ast.SelectBody) -> Bool {
+  match body {
+    ast.Values(_) => true,
+    ast.Compound(_, _, right) => body_ends_values(right),
+    else => false
+  }
+}
+
 ## Parses a complete SELECT query, optionally with an already parsed WITH clause.
 export pure parse_select(ctx: Ctx, pos: Int, depth: Int, with_clause: ast.WithClause?) -> Result[Step[ast.Select], failure.DbError] {
   if depth > ctx.limits.expression_depth {
@@ -1503,6 +1534,10 @@ export pure parse_select(ctx: Ctx, pos: Int, depth: Int, with_clause: ast.WithCl
   }
   let body = parse_select_compound(ctx, p, depth)?
   p = body.pos
+  let next_body_tok = peek(ctx, p)
+  if body_ends_values(body.value) and (is_word(next_body_tok, "order") or is_word(next_body_tok, "limit")) {
+    return Err(fail_at(next_body_tok))
+  }
   var order_by: List[ast.OrderTerm] = []
   if is_word(peek(ctx, p), "order") {
     let ordered = parse_order_by(ctx, p, depth)?

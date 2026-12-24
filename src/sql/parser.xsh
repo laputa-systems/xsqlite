@@ -162,18 +162,29 @@ pure parse_reindex(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressi
 pure parse_begin(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
   var mode = ast.BeginDeferred
-  let tok = expression.peek(ctx, p)
-  if expression.is_word(tok, "deferred") {
-    p = p + 1
-  } else if expression.is_word(tok, "immediate") {
-    mode = ast.BeginImmediate
-    p = p + 1
-  } else if expression.is_word(tok, "exclusive") {
-    mode = ast.BeginExclusive
-    p = p + 1
-  }
-  if expression.is_word(expression.peek(ctx, p), "transaction") {
-    p = p + 1
+  var saw_transaction = false
+  var saw_mode = false
+  var go = true
+  while go {
+    let tok = expression.peek(ctx, p)
+    if !saw_transaction and expression.is_word(tok, "transaction") {
+      saw_transaction = true
+      p = p + 1
+    } else if !saw_mode and expression.is_word(tok, "deferred") {
+      mode = ast.BeginDeferred
+      saw_mode = true
+      p = p + 1
+    } else if !saw_mode and expression.is_word(tok, "immediate") {
+      mode = ast.BeginImmediate
+      saw_mode = true
+      p = p + 1
+    } else if !saw_mode and expression.is_word(tok, "exclusive") {
+      mode = ast.BeginExclusive
+      saw_mode = true
+      p = p + 1
+    } else {
+      go = false
+    }
   }
   Ok(expression.Step(pos: p, value: ast.Begin(mode)))
 }
@@ -368,7 +379,15 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   while type_go {
     let tok = expression.peek(ctx, p)
     if type_name_token(tok) {
-      if expression.is_word(tok, "generated") and (expression.is_word(expression.peek(ctx, p + 1), "always") or expression.is_word(expression.peek(ctx, p + 1), "as")) {
+      var generated_clause = false
+      if expression.is_word(tok, "generated") {
+        var q = p + 1
+        if expression.is_word(expression.peek(ctx, q), "always") {
+          q = q + 1
+        }
+        generated_clause = expression.is_word(expression.peek(ctx, q), "as")
+      }
+      if generated_clause {
         type_go = false
       } else {
         if type_start < 0 {
@@ -564,6 +583,9 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
           q = named.pos
         }
         let head = expression.peek(ctx, q)
+        if expression.is_op(head, ")") or expression.is_op(head, ",") {
+          return Err(failure.DbError.Unsupported(feature: "constraint without kind", message: "a table constraint without a kind cannot be represented"))
+        }
         if expression.is_word(head, "primary") or expression.is_word(head, "unique") {
           let is_primary = expression.is_word(head, "primary")
           let after_key = if is_primary {
@@ -654,6 +676,14 @@ pure parse_create_table(ctx: expression.Ctx, pos: Int, depth: Int, temporary: Bo
       if more {
         if expression.is_op(expression.peek(ctx, q), ",") {
           q = q + 1
+          let next_opt = expression.peek(ctx, q)
+          if !expression.is_word(next_opt, "without") and !expression.is_word(next_opt, "strict") {
+            if next_opt.kind == token.Word {
+              return Err(failure.DbError.Sql(message: "unknown table option: " + next_opt.text))
+            } else {
+              return Err(expression.fail_at(next_opt))
+            }
+          }
         } else {
           more = false
         }
@@ -747,6 +777,9 @@ pure parse_trigger_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[Tri
   while !done {
     let tok = expression.peek(ctx, p)
     if expression.is_word(tok, "end") {
+      if statements.len() == 0 {
+        return Err(expression.fail_at(tok))
+      }
       done = true
     } else if tok.kind == token.Eof {
       return Err(expression.fail_at(tok))
@@ -1188,7 +1221,11 @@ pure parse_create(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
     p = p + 1
   }
   let head = expression.peek(ctx, p)
-  if expression.is_word(head, "table") {
+  if unique and !expression.is_word(head, "index") {
+    Err(expression.fail_at(head))
+  } else if temporary and expression.is_word(head, "index") {
+    Err(expression.fail_at(head))
+  } else if expression.is_word(head, "table") {
     parse_create_table(ctx, p, depth, temporary)
   } else if expression.is_word(head, "index") {
     parse_create_index(ctx, p, depth, unique)
