@@ -1,0 +1,6 @@
+project	repository	commit	driver	sqlite version if pinned	status
+boxes	joshuarli/boxes	4bab95ec34fcb95eb3da4512a168c9ebf73ef85b	XSH (xsh sqlite module)	not pinned; xsh bundled module	inventoried
+laputa	laputa-systems/laputa	4380593755d99bf8fdab7d9c8359798e8dbdd98a	Rust (rusqlite 0.32.1 bundled)	libsqlite3-sys 0.30.1 bundled; no explicit SQLite version pin	inventoried
+stats	joshuarli/stats	3bbf9991fb0a05af5b59e296eccc048c2661d406	TypeScript (node:sqlite Node 26.13.1; Cloudflare Durable Objects SQLite compatibilityDate 2026-10-30)	not pinned; node:sqlite + workerd/miniflare 5.20261110.2-beta bundled	inventoried
+tinysentry	joshuarli/tinysentry	2ee732b9cf571bef1b84056da0b25093159fbb03	XSH scripts + sqlite3 CLI	sqlite3 >= 3.37 required (README); not pinned	inventoried
+xfx	laputa-systems/xfx	68f7058a992639147ed5c141da99f56469320dfd	none (no SQLite usage in tracked HEAD)	not applicable	no-sqlite

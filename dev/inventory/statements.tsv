@@ -1,0 +1,1147 @@
+id	project	path	line	kind	features	dynamic	evidence
+BX-0001	boxes	lib/engine.xsh	25	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE environments
+BX-0002	boxes	lib/engine.xsh	28	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE operations
+BX-0003	boxes	lib/engine.xsh	32	ddl	index,is-null,partial-index,unique-index,value-class-null	no	CREATE UNIQUE INDEX one_open_operation ON operations (name)
+BX-0004	boxes	lib/engine.xsh	34	ddl	alter-table	no	ALTER TABLE operations RENAME TO old_operations
+BX-0005	boxes	lib/engine.xsh	35	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE operations
+BX-0006	boxes	lib/engine.xsh	39	dml	insert,insert-select	no	INSERT INTO operations SELECT * FROM old_operations
+BX-0007	boxes	lib/engine.xsh	40	ddl	drop-table	no	DROP TABLE old_operations
+BX-0008	boxes	lib/engine.xsh	42	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,foreign-keys,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE jobs
+BX-0009	boxes	lib/engine.xsh	47	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE snapshots
+BX-0010	boxes	lib/engine.xsh	51	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE operations
+BX-0011	boxes	lib/engine.xsh	54	dml	insert,insert-select	no	INSERT INTO operations SELECT id, kind, result, started_ms,
+BX-0012	boxes	lib/engine.xsh	55	ddl	check-constraint,column-affinity,column-type-text,composite-primary-key,create-table,foreign-keys,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE claims
+BX-0013	boxes	lib/engine.xsh	58	dml	insert,insert-select,is-null,value-class-null	no	INSERT INTO claims SELECT
+BX-0014	boxes	lib/engine.xsh	61	ddl	alter-table,not-null,value-class-null	no	ALTER TABLE operations ADD COLUMN made TEXT NOT NULL DEFAULT
+BX-0015	boxes	lib/engine.xsh	147	pragma	pragma-user-version	no	PRAGMA user_version
+BX-0016	boxes	lib/engine.xsh	161	pragma	pragma-user-version,pragma-user-version-dynamic	yes	PRAGMA user_version =
+BX-0017	boxes	lib/engine.xsh	169	api	api-transaction,begin-immediate,xsh-sqlite-module	no	db.begin(mode: .Immediate)
+BX-0018	boxes	lib/engine.xsh	182	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	PRAGMA journal_mode = WAL
+BX-0019	boxes	lib/engine.xsh	201	api	api-transaction,commit,xsh-sqlite-module	no	db.commit()
+BX-0020	boxes	lib/engine.xsh	224	api	api-open,open-mode-create,xsh-sqlite-module	no	sqlite.open(data.path / DATABASE)
+BX-0021	boxes	lib/engine.xsh	235	api	api-open,open-mode-read-write,xsh-sqlite-module	no	sqlite.open(data.path / DATABASE, mode: .ReadWrite)
+BX-0022	boxes	lib/engine.xsh	252	api	api-bind-params,api-query-prepared,xsh-sqlite-module	no	db.query("SELECT kind FROM operations
+BX-0023	boxes	lib/engine.xsh	252	query	is-null,select,value-class-null	no	SELECT kind FROM operations WHERE id = ? AND result IS NULL
+BX-0024	boxes	lib/engine.xsh	254	query	order-by,select	no	SELECT subject, name, id FROM claims WHERE operation_id = ?
+BX-0025	boxes	lib/engine.xsh	260	query	select	no	SELECT operation_id FROM claims WHERE subject = ? AND name =
+BX-0026	boxes	lib/engine.xsh	267	dml	delete	no	DELETE FROM claims WHERE operation_id = ?
+BX-0027	boxes	lib/engine.xsh	269	api	api-bind-params,api-execute-prepared,xsh-sqlite-module	no	db.execute("UPDATE operations SET
+BX-0028	boxes	lib/engine.xsh	269	dml	update	no	UPDATE operations SET result = ?, made = ?, finished_ms = ?
+BX-0029	boxes	lib/engine.xsh	270	dml	delete	no	DELETE FROM operations WHERE finished_ms < ?
+BX-0030	boxes	lib/engine.xsh	347	dml	update	no	UPDATE environments SET state =
+BX-0031	boxes	lib/engine.xsh	357	dml	delete	no	DELETE FROM jobs WHERE environment_id = ?
+BX-0032	boxes	lib/engine.xsh	358	dml	delete	yes	DELETE FROM
+BX-0033	boxes	lib/engine.xsh	382	api	api-in-transaction,xsh-sqlite-module	no	db.in_transaction()
+BX-0034	boxes	lib/engine.xsh	384	pragma	pragma-busy-timeout	no	PRAGMA busy_timeout
+BX-0035	boxes	lib/engine.xsh	385	pragma	pragma-busy-timeout,pragma-busy-timeout-0	no	PRAGMA busy_timeout = 0
+BX-0036	boxes	lib/engine.xsh	387	pragma	limit,pragma-busy-timeout,pragma-busy-timeout-dynamic	yes	PRAGMA busy_timeout =
+BX-0037	boxes	lib/engine.xsh	393	api	api-transaction,rollback,xsh-sqlite-module	no	db.rollback()
+BX-0038	boxes	lib/engine.xsh	437	query	select	no	SELECT result, made FROM operations WHERE id = ?
+BX-0039	boxes	lib/engine.xsh	446	dml	delete	no	DELETE FROM operations WHERE id = ? AND result =
+BX-0040	boxes	lib/engine.xsh	454	query	select	no	SELECT 1 FROM operations WHERE id = ?
+BX-0041	boxes	lib/engine.xsh	475	query	is-null,select,value-class-null	no	SELECT id FROM operations WHERE result IS NULL
+BX-0042	boxes	lib/engine.xsh	483	dml	insert,values-row	no	INSERT INTO operations (id, kind, started_ms) VALUES (?, ?,
+BX-0043	boxes	lib/engine.xsh	485	dml	insert,values-row	no	INSERT INTO claims (subject, name, id, operation_id) VALUES
+BX-0044	boxes	lib/engine.xsh	505	query	select	yes	SELECT id FROM
+BX-0045	boxes	lib/engine.xsh	512	query	select	yes	SELECT id, isolation, template, template_body FROM
+BX-0046	boxes	lib/engine.xsh	526	query	select,union	no	SELECT name FROM environments UNION SELECT name FROM claims
+BX-0047	boxes	lib/engine.xsh	538	query	select	no	SELECT 1 FROM claims WHERE operation_id = ? AND id = ?
+BX-0048	boxes	lib/engine.xsh	605	dml	insert,values-row	no	INSERT INTO environments (id, name, isolation, state, templa
+BX-0049	boxes	lib/engine.xsh	609	dml	insert,values-row	no	INSERT INTO snapshots (id, name, environment, isolation, tem
+BX-0050	boxes	lib/engine.xsh	758	query	select	no	SELECT template, template_body FROM environments WHERE id =
+BX-0051	boxes	lib/engine.xsh	864	dml	update	no	UPDATE environments SET state =
+BX-0052	boxes	lib/engine.xsh	893	query	order-by,select	no	SELECT name, id, environment, isolation, template, created_m
+BX-0053	boxes	lib/engine.xsh	917	query	order-by,select	no	SELECT name, id, isolation, state, template, created_ms FROM
+BX-0054	boxes	lib/engine.xsh	1014	query	order-by,select	no	SELECT number, command, killed, started_ms FROM jobs WHERE e
+BX-0055	boxes	lib/engine.xsh	1023	dml	update	no	UPDATE jobs SET killed = 1 WHERE environment_id = ? AND numb
+BX-0056	boxes	lib/engine.xsh	1072	query	fn-coalesce,fn-max,select	no	SELECT COALESCE(MAX(number), 0) + 1 FROM jobs WHERE environm
+BX-0057	boxes	lib/engine.xsh	1079	dml	insert,values-row	no	INSERT INTO jobs (environment_id, number, command, started_m
+BX-0058	boxes	lib/engine.xsh	1083	dml	insert,values-row	no	INSERT INTO operations (id, kind, result, made, started_ms,
+BX-0059	boxes	lib/engine.xsh	1089	dml	delete	no	DELETE FROM jobs WHERE environment_id = ? AND number = ?
+BX-0060	boxes	lib/engine.xsh	1090	dml	delete	no	DELETE FROM operations WHERE id = ?
+BX-0061	boxes	tests/engine_test.xsh	20	query	order-by,select	yes	SELECT * FROM
+BX-0062	boxes	tests/engine_test.xsh	168	query	fn-count,select	no	SELECT count(*) FROM environments
+BX-0063	boxes	tests/engine_test.xsh	189	pragma	pragma-journal-mode	no	PRAGMA journal_mode
+BX-0064	boxes	tests/engine_test.xsh	190	pragma	pragma-synchronous	no	PRAGMA synchronous
+BX-0065	boxes	tests/jobs_test.xsh	239	ddl	drop-table	no	DROP TABLE jobs
+BX-0066	boxes	tests/jobs_test.xsh	239	ddl	drop-table	no	DROP TABLE jobs
+BX-0067	boxes	tests/jobs_test.xsh	239	ddl	drop-table	no	DROP TABLE jobs
+BX-0068	boxes	tests/jobs_test.xsh	239	ddl	drop-table	no	DROP TABLE jobs
+BX-0069	boxes	tests/jobs_test.xsh	240	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE operations (id TEXT PRIMARY KEY, kind TEXT NOT
+BX-0070	boxes	tests/jobs_test.xsh	242	dml	insert,values-row	no	INSERT INTO operations VALUES
+BX-0071	boxes	tests/jobs_test.xsh	243	dml	insert,insert-select,value-class-null	no	INSERT INTO operations SELECT
+BX-0072	boxes	tests/jobs_test.xsh	244	pragma	pragma-user-version,pragma-user-version-1	no	PRAGMA user_version = 1
+BX-0073	boxes	tests/operations_test.xsh	152	dml	delete	no	DELETE FROM claims
+BX-0074	boxes	tests/operations_test.xsh	153	dml	update	no	UPDATE operations SET result =
+ST-0001	stats	bench/results/2026-11-15-covering-index/ingest-trial.mjs	15	ddl	composite-index,create-index,expression-index,fn-json_extract,if-not-exists,index	yes	CREATE INDEX IF NOT EXISTS observe_external_events_summary O
+ST-0002	stats	cloudflare/bench/sql-count.ts	41	pragma	pragma-database-list	no	PRAGMA database_list
+ST-0003	stats	cloudflare/local/scenario.ts	97	dml	insert,values-row	no	INSERT INTO items (id, body) VALUES (?, ?)
+ST-0004	stats	cloudflare/local/scenario.ts	97	query	select	no	INSERT INTO items (id, body) VALUES (?, ?)
+ST-0005	stats	cloudflare/scripts/bench-application-summary.mjs	35	dml	insert,values-row	no	INSERT INTO services (name, token_hash, ingest_token_hash, h
+ST-0006	stats	cloudflare/scripts/bench-application-summary.mjs	36	dml	insert,values-row	no	INSERT INTO observe_external_events VALUES (?, ?, ?, ?, ?, ?
+ST-0007	stats	cloudflare/scripts/bench-application-summary.mjs	39	txn	commit	no	COMMIT
+ST-0008	stats	cloudflare/scripts/ownership.ts	13	txn	begin-immediate	no	BEGIN IMMEDIATE
+ST-0009	stats	cloudflare/scripts/ownership.ts	25	txn	rollback	no	ROLLBACK
+ST-0010	stats	cloudflare/src/cloudflare/sql.ts	14	api	api-bind-params,api-query-prepared,durable-object-sqlite	no	this.storage.sql.exec(query, ...params)
+ST-0011	stats	cloudflare/src/cloudflare/sql.ts	18	api	api-rows-read-written,durable-object-sqlite	no	cursor.rowsRead, cursor.rowsWritten
+ST-0012	stats	cloudflare/src/cloudflare/sql.ts	41	api	api-transaction,api-transaction-sync,durable-object-sqlite	no	this.storage.transactionSync(fn)
+ST-0013	stats	cloudflare/src/cloudflare/sql.ts	53	api	api-database-size,durable-object-sqlite	no	this.storage.sql.databaseSize
+ST-0014	stats	cloudflare/src/core/export/maintenance.ts	7	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,integer-primary-key,not-null,primary-key,rowid-table,strict,value-class-null	yes	CREATE TABLE IF NOT EXISTS
+ST-0015	stats	cloudflare/src/core/export/maintenance.ts	8	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	yes	CREATE TABLE IF NOT EXISTS
+ST-0016	stats	cloudflare/src/core/export/snapshot.ts	62	query	select	yes	SELECT state FROM
+ST-0017	stats	cloudflare/src/core/export/snapshot.ts	69	dml	insert,insert-or-replace,values-row	yes	INSERT OR REPLACE INTO
+ST-0018	stats	cloudflare/src/core/export/snapshot.ts	70	dml	delete	yes	DELETE FROM
+ST-0019	stats	cloudflare/src/core/export/snapshot.ts	83	query	like,order-by,select,sqlite-schema	no	SELECT name, sql FROM sqlite_master WHERE type =
+ST-0020	stats	cloudflare/src/core/export/snapshot.ts	85	pragma	fn-quote,pragma-table-info,pragma-table-info-dynamic	yes	PRAGMA table_info
+ST-0021	stats	cloudflare/src/core/export/snapshot.ts	120	query	fn-quote,limit,order-by,select	yes	SELECT
+ST-0022	stats	cloudflare/src/core/export/snapshot.ts	195	query	limit,select	yes	SELECT manifest FROM
+ST-0023	stats	cloudflare/src/core/export/snapshot.ts	206	query	exists-subquery,fn-quote,select	yes	SELECT EXISTS (SELECT 1 FROM
+ST-0024	stats	cloudflare/src/core/export/snapshot.ts	209	dml	delete,fn-quote	yes	DELETE FROM
+ST-0025	stats	cloudflare/src/core/export/snapshot.ts	209	query	select,sqlite-schema	no	DELETE FROM
+ST-0026	stats	cloudflare/src/core/export/snapshot.ts	211	dml	insert,insert-or-replace,values-row	yes	INSERT OR REPLACE INTO
+ST-0027	stats	cloudflare/src/core/export/snapshot.ts	212	dml	insert,values-row	yes	INSERT INTO
+ST-0028	stats	cloudflare/src/core/export/snapshot.ts	223	query	order-by,select	yes	SELECT table_name, rows FROM
+ST-0029	stats	cloudflare/src/core/export/snapshot.ts	229	query	select	yes	SELECT rows FROM
+ST-0030	stats	cloudflare/src/core/export/snapshot.ts	240	dml	fn-quote,insert,join,values-row	yes	INSERT INTO
+ST-0031	stats	cloudflare/src/core/export/snapshot.ts	263	dml	delete	yes	DELETE FROM
+ST-0032	stats	cloudflare/src/core/installation/host-retirement.ts	54	query	join,limit,order-by,order-direction,select	yes	SELECT * FROM hosts WHERE
+ST-0033	stats	cloudflare/src/core/installation/installation.ts	52	query	in-list,like,select	no	SELECT metric, bucket_ms, value FROM project_samples WHERE p
+ST-0034	stats	cloudflare/src/core/installation/installation.ts	194	query	select	no	SELECT * FROM hosts WHERE host_id = ?
+ST-0035	stats	cloudflare/src/core/installation/installation.ts	198	query	select	no	SELECT version FROM host_history_versions WHERE host_id = ?
+ST-0036	stats	cloudflare/src/core/installation/installation.ts	210	dml	insert,values-row	no	INSERT INTO hosts (host_id, name, token_hash, created_at_ms,
+ST-0037	stats	cloudflare/src/core/installation/installation.ts	225	dml	update	no	UPDATE hosts SET collection = ? WHERE host_id = ?
+ST-0038	stats	cloudflare/src/core/installation/installation.ts	232	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO host_history_versions (host_id, version) VALUES
+ST-0039	stats	cloudflare/src/core/installation/installation.ts	240	dml	is-null,returning,update,value-class-null	no	UPDATE hosts SET token_hash = ?, revoked_at_ms = NULL WHERE
+ST-0040	stats	cloudflare/src/core/installation/installation.ts	250	dml	fn-coalesce,is-null,update,value-class-null	no	UPDATE hosts SET retired_at_ms = ?, retired_reason = ?, revo
+ST-0041	stats	cloudflare/src/core/installation/installation.ts	258	dml	update	no	UPDATE hosts SET revoked_at_ms = ? WHERE host_id = ?
+ST-0042	stats	cloudflare/src/core/installation/installation.ts	268	dml	delete	no	DELETE FROM samples WHERE host_id = ?
+ST-0043	stats	cloudflare/src/core/installation/installation.ts	269	dml	delete	no	DELETE FROM rollups WHERE host_id = ?
+ST-0044	stats	cloudflare/src/core/installation/installation.ts	270	dml	delete	no	DELETE FROM rollup_pending_hours WHERE host_id = ?
+ST-0045	stats	cloudflare/src/core/installation/installation.ts	271	dml	delete	no	DELETE FROM host_system WHERE host_id = ?
+ST-0046	stats	cloudflare/src/core/installation/installation.ts	272	dml	delete	no	DELETE FROM host_history_versions WHERE host_id = ?
+ST-0047	stats	cloudflare/src/core/installation/installation.ts	273	dml	delete	no	DELETE FROM hosts WHERE host_id = ?
+ST-0048	stats	cloudflare/src/core/installation/installation.ts	282	query	is-null,order-by,select,value-class-null	no	SELECT * FROM hosts WHERE retired_at_ms IS NULL ORDER BY hos
+ST-0049	stats	cloudflare/src/core/installation/installation.ts	287	query	fn-count,is-not-null,not-null,select,value-class-null	no	SELECT count(*) AS n FROM hosts WHERE retired_at_ms IS NOT N
+ST-0050	stats	cloudflare/src/core/installation/installation.ts	303	query	limit,order-by,order-direction,select	no	SELECT elapsed_ms FROM samples WHERE host_id = ? ORDER BY at
+ST-0051	stats	cloudflare/src/core/installation/installation.ts	309	query	limit,order-by,order-direction,select	no	SELECT payload, received_at_ms FROM samples WHERE host_id =
+ST-0052	stats	cloudflare/src/core/installation/installation.ts	325	query	select	no	SELECT reported_at_ms, payload FROM host_system WHERE host_i
+ST-0053	stats	cloudflare/src/core/installation/installation.ts	330	query	order-by,select	no	SELECT payload, delta FROM samples WHERE host_id = ? AND at_
+ST-0054	stats	cloudflare/src/core/installation/installation.ts	332	dml	delete	no	DELETE FROM rollups WHERE host_id = ? AND resolution =
+ST-0055	stats	cloudflare/src/core/installation/installation.ts	345	query	select	no	SELECT payload FROM rollups WHERE host_id = ? AND resolution
+ST-0056	stats	cloudflare/src/core/installation/installation.ts	349	dml	delete	no	DELETE FROM rollups WHERE host_id = ? AND resolution =
+ST-0057	stats	cloudflare/src/core/installation/installation.ts	360	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO rollup_pending_hours (host_id, hour_ms
+ST-0058	stats	cloudflare/src/core/installation/installation.ts	366	query	limit,select	no	SELECT host_id, hour_ms FROM rollup_pending_hours LIMIT ?
+ST-0059	stats	cloudflare/src/core/installation/installation.ts	367	query	select	no	SELECT host_id, hour_ms FROM rollup_pending_hours WHERE host
+ST-0060	stats	cloudflare/src/core/installation/installation.ts	370	dml	delete	no	DELETE FROM rollup_pending_hours WHERE host_id = ? AND hour_
+ST-0061	stats	cloudflare/src/core/installation/installation.ts	411	query	order-by,order-direction,select	no	SELECT payload, bucket_ms FROM rollups WHERE host_id = ? AND
+ST-0062	stats	cloudflare/src/core/installation/installation.ts	619	dml	delete,in-list,in-subquery,limit	no	DELETE FROM samples WHERE rowid IN (SELECT rowid FROM sample
+ST-0063	stats	cloudflare/src/core/installation/installation.ts	620	dml	delete,in-list,in-subquery,limit	no	DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollup
+ST-0064	stats	cloudflare/src/core/installation/installation.ts	621	dml	delete,in-list,in-subquery,limit	no	DELETE FROM rollups WHERE rowid IN (SELECT rowid FROM rollup
+ST-0065	stats	cloudflare/src/core/installation/installation.ts	705	query	select	no	SELECT payload FROM samples WHERE host_id = ? AND boot_id =
+ST-0066	stats	cloudflare/src/core/installation/installation.ts	711	query	limit,select	no	SELECT seq FROM samples WHERE host_id = ? AND boot_id = ? AN
+ST-0067	stats	cloudflare/src/core/installation/installation.ts	716	query	limit,order-by,order-direction,select	no	SELECT mono_ms, at_ms, payload, seq FROM samples WHERE host_
+ST-0068	stats	cloudflare/src/core/installation/installation.ts	717	query	limit,order-by,order-direction,select	no	SELECT mono_ms, at_ms, payload, seq FROM samples WHERE host_
+ST-0069	stats	cloudflare/src/core/installation/installation.ts	720	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0070	stats	cloudflare/src/core/installation/installation.ts	724	dml	update	no	UPDATE samples SET elapsed_ms = ?, delta = ? WHERE host_id =
+ST-0071	stats	cloudflare/src/core/installation/installation.ts	730	dml	update	no	UPDATE hosts SET window_start_ms = ?, window_count = ?, last
+ST-0072	stats	cloudflare/src/core/installation/installation.ts	732	dml	update	no	UPDATE hosts SET window_start_ms = ?, window_count = ?, last
+ST-0073	stats	cloudflare/src/core/installation/installation.ts	735	dml	insert,insert-or-replace,values-row	no	INSERT OR REPLACE INTO host_system (host_id, reported_at_ms,
+ST-0074	stats	cloudflare/src/core/installation/installation.ts	777	query	select	no	SELECT completed_at_ms FROM service_probe_round WHERE id = 1
+ST-0075	stats	cloudflare/src/core/installation/installation.ts	917	query	order-by,select	no	SELECT bucket_ms, payload FROM rollups WHERE host_id = ? AND
+ST-0076	stats	cloudflare/src/core/installation/installation.ts	929	query	order-by,select	no	SELECT payload FROM rollups WHERE host_id = ? AND resolution
+ST-0077	stats	cloudflare/src/core/installation/installation.ts	1002	query	order-by,select	no	SELECT bucket_ms, payload FROM rollups WHERE host_id = ? AND
+ST-0078	stats	cloudflare/src/core/installation/installation.ts	1005	query	in-list,select	no	SELECT metric, bucket_ms, value FROM project_samples WHERE p
+ST-0079	stats	cloudflare/src/core/installation/installation.ts	1028	query	select	no	SELECT metric, value FROM project_samples WHERE project = ?
+ST-0080	stats	cloudflare/src/core/installation/installation.ts	1037	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO service_probe_results (service, status, http_sta
+ST-0081	stats	cloudflare/src/core/installation/installation.ts	1041	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO service_probe_round (id, completed_at_ms) VALUES
+ST-0082	stats	cloudflare/src/core/installation/raw-rows.ts	61	query	fn-max,select	no	SELECT MAX(rowid) AS rowid FROM samples
+ST-0083	stats	cloudflare/src/core/installation/raw-rows.ts	65	query	order-by,order-direction,select	no	SELECT payload, delta, at_ms, mono_ms FROM samples WHERE hos
+ST-0084	stats	cloudflare/src/core/installation/raw-rows.ts	75	query	order-by,select	no	SELECT payload, delta, at_ms, mono_ms FROM samples INDEXED B
+ST-0085	stats	cloudflare/src/core/installation/schema.ts	5	ddl	column-affinity,column-type-integer,column-type-text,create-table,default-value,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS hosts
+ST-0086	stats	cloudflare/src/core/installation/schema.ts	15	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS samples
+ST-0087	stats	cloudflare/src/core/installation/schema.ts	27	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS samples_by_time ON samples (host_
+ST-0088	stats	cloudflare/src/core/installation/schema.ts	28	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS samples_by_mono ON samples (host_
+ST-0089	stats	cloudflare/src/core/installation/schema.ts	29	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS rollups
+ST-0090	stats	cloudflare/src/core/installation/schema.ts	38	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS rollups_by_time ON rollups (host_
+ST-0091	stats	cloudflare/src/core/installation/schema.ts	39	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS samples_by_received ON samples (r
+ST-0092	stats	cloudflare/src/core/installation/schema.ts	40	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS rollups_by_expiry ON rollups (res
+ST-0093	stats	cloudflare/src/core/installation/schema.ts	41	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS host_system
+ST-0094	stats	cloudflare/src/core/installation/schema.ts	46	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS host_history_versions
+ST-0095	stats	cloudflare/src/core/installation/schema.ts	50	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS rollup_pending_hours
+ST-0096	stats	cloudflare/src/core/installation/schema.ts	55	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO rollups (host_id, resolution, bucket_ms, coverag
+ST-0097	stats	cloudflare/src/core/installation/schema.ts	57	ddl	column-affinity,column-type-integer,create-table,if-not-exists,not-null,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS schema_version (version INTEGER N
+ST-0098	stats	cloudflare/src/core/installation/schema.ts	62	dml	delete	yes	DELETE FROM project_samples WHERE bucket_ms <
+ST-0099	stats	cloudflare/src/core/installation/schema.ts	63	dml	delete	yes	DELETE FROM project_hours WHERE hour_ms <
+ST-0100	stats	cloudflare/src/core/installation/schema.ts	68	dml	delete	yes	DELETE FROM collector_runs WHERE at_ms <
+ST-0101	stats	cloudflare/src/core/installation/schema.ts	84	dml	insert,insert-or-ignore	no	INSERT OR IGNORE INTO host_history_versions (host_id, versio
+ST-0102	stats	cloudflare/src/core/installation/schema.ts	90	pragma	pragma-table-info	no	PRAGMA table_info(services)
+ST-0103	stats	cloudflare/src/core/installation/schema.ts	91	ddl	alter-table	no	ALTER TABLE services ADD COLUMN ingest_token_hash TEXT
+ST-0104	stats	cloudflare/src/core/installation/schema.ts	97	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS service_probe_results
+ST-0105	stats	cloudflare/src/core/installation/schema.ts	106	ddl	check-constraint,column-affinity,column-type-integer,create-table,if-not-exists,integer-primary-key,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS service_probe_round (id INTEGER P
+ST-0106	stats	cloudflare/src/core/installation/schema.ts	109	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,in-list,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS service_probe_transitions
+ST-0107	stats	cloudflare/src/core/installation/schema.ts	123	ddl	alter-table,between,check-constraint,is-null,value-class-null	no	ALTER TABLE services ADD COLUMN expected_producers INTEGER C
+ST-0108	stats	cloudflare/src/core/installation/schema.ts	142	ddl	create-index,if-not-exists,index,is-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS hosts_active ON hosts (host_id) W
+ST-0109	stats	cloudflare/src/core/installation/schema.ts	143	ddl	composite-index,create-index,if-not-exists,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS hosts_by_retirement ON hosts (ret
+ST-0110	stats	cloudflare/src/core/installation/schema.ts	149	pragma	pragma-table-info,pragma-table-info-dynamic	yes	PRAGMA table_info
+ST-0111	stats	cloudflare/src/core/installation/schema.ts	150	ddl	alter-table	yes	ALTER TABLE
+ST-0112	stats	cloudflare/src/core/installation/schema.ts	168	dml	update	no	UPDATE schema_version SET version = ?
+ST-0113	stats	cloudflare/src/core/installation/schema.ts	169	dml	insert,values-row	no	INSERT INTO schema_version (version) VALUES (?)
+ST-0114	stats	cloudflare/src/core/installation/service-health.ts	31	query	in-list,select	yes	SELECT metric
+ST-0115	stats	cloudflare/src/core/installation/service-probe-history.ts	36	query	limit,order-by,order-direction,select	no	SELECT status, http_status, reason FROM service_probe_transi
+ST-0116	stats	cloudflare/src/core/installation/service-probe-history.ts	39	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO service_probe_transitions (service, at
+ST-0117	stats	cloudflare/src/core/installation/service-probe-history.ts	41	dml	delete,in-list,in-subquery,limit,order-by,order-direction	no	DELETE FROM service_probe_transitions WHERE service = ? AND
+ST-0118	stats	cloudflare/src/core/installation/service-probe-history.ts	50	dml	delete,fn-max,in-list,in-subquery,limit	no	DELETE FROM service_probe_transitions WHERE rowid IN
+ST-0119	stats	cloudflare/src/core/installation/service-probe-history.ts	59	query	limit,order-by,order-direction,select	no	SELECT at_ms, status, http_status, reason FROM service_probe
+ST-0120	stats	cloudflare/src/core/installation/services.ts	28	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS services
+ST-0121	stats	cloudflare/src/core/installation/services.ts	36	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS service_deployments
+ST-0122	stats	cloudflare/src/core/installation/services.ts	45	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS service_deployments_by_time ON se
+ST-0123	stats	cloudflare/src/core/installation/services.ts	46	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS service_deployments_by_expiry ON
+ST-0124	stats	cloudflare/src/core/installation/services.ts	240	query	select	no	SELECT * FROM services WHERE name = ?
+ST-0125	stats	cloudflare/src/core/installation/services.ts	247	query	select	no	SELECT revoked_at_ms, retired_at_ms FROM hosts WHERE host_id
+ST-0126	stats	cloudflare/src/core/installation/services.ts	290	dml	insert,values-row	no	INSERT INTO services (name, token_hash, ingest_token_hash, h
+ST-0127	stats	cloudflare/src/core/installation/services.ts	331	dml	update	no	UPDATE services SET host_ids = ?, health_url = ?, unit = ?,
+ST-0128	stats	cloudflare/src/core/installation/services.ts	333	dml	delete	no	DELETE FROM service_probe_results WHERE service = ?
+ST-0129	stats	cloudflare/src/core/installation/services.ts	334	dml	delete	no	DELETE FROM service_probe_transitions WHERE service = ?
+ST-0130	stats	cloudflare/src/core/installation/services.ts	341	query	order-by,select	no	SELECT * FROM services ORDER BY name
+ST-0131	stats	cloudflare/src/core/installation/services.ts	346	query	select	no	SELECT status, http_status, latency_ms, at_ms, checks, reaso
+ST-0132	stats	cloudflare/src/core/installation/services.ts	353	query	limit,order-by,order-direction,select	no	SELECT name, host_ids, health_url, unit, expected_producers,
+ST-0133	stats	cloudflare/src/core/installation/services.ts	395	dml	update	no	UPDATE services SET token_hash = ? WHERE name = ?
+ST-0134	stats	cloudflare/src/core/installation/services.ts	402	dml	update	no	UPDATE services SET ingest_token_hash = ? WHERE name = ?
+ST-0135	stats	cloudflare/src/core/installation/services.ts	409	dml	delete	no	DELETE FROM service_deployments WHERE service = ?
+ST-0136	stats	cloudflare/src/core/installation/services.ts	412	dml	delete	no	DELETE FROM services WHERE name = ?
+ST-0137	stats	cloudflare/src/core/installation/services.ts	431	query	select	no	SELECT marker_id, host_ids, payload FROM service_deployments
+ST-0138	stats	cloudflare/src/core/installation/services.ts	437	dml	insert,values-row	no	INSERT INTO service_deployments (service, marker_id, id, at_
+ST-0139	stats	cloudflare/src/core/installation/services.ts	444	query	limit,order-by,order-direction,select	no	SELECT marker_id, host_ids, payload FROM service_deployments
+ST-0140	stats	cloudflare/src/core/installation/services.ts	455	dml	delete,in-list,in-subquery,limit	no	DELETE FROM service_deployments WHERE rowid IN (SELECT rowid
+ST-0141	stats	cloudflare/src/core/installation/window-volume.ts	23	query	select	no	SELECT delta FROM samples WHERE host_id = ? AND at_ms >= ? A
+ST-0142	stats	cloudflare/src/deployments/store.ts	5	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_deployment_coverage
+ST-0143	stats	cloudflare/src/deployments/store.ts	9	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_deployments
+ST-0144	stats	cloudflare/src/deployments/store.ts	14	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS project_deployments_by_time ON pr
+ST-0145	stats	cloudflare/src/deployments/store.ts	15	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_deployment_versions
+ST-0146	stats	cloudflare/src/deployments/store.ts	20	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_deployment_sync
+ST-0147	stats	cloudflare/src/deployments/store.ts	33	query	select	no	SELECT attempt_ms, success_ms, error, truncated FROM project
+ST-0148	stats	cloudflare/src/deployments/store.ts	40	query	limit,order-by,order-direction,select	no	SELECT payload FROM project_deployments WHERE project = ? AN
+ST-0149	stats	cloudflare/src/deployments/store.ts	47	query	limit,order-by,order-direction,select	no	SELECT payload FROM project_deployments WHERE project = ? AN
+ST-0150	stats	cloudflare/src/deployments/store.ts	53	query	select	no	SELECT payload FROM project_deployment_versions WHERE projec
+ST-0151	stats	cloudflare/src/deployments/store.ts	60	query	limit,order-by,order-direction,select	no	SELECT payload FROM project_deployment_versions WHERE projec
+ST-0152	stats	cloudflare/src/deployments/store.ts	66	query	limit,order-by,order-direction,select	no	SELECT id FROM project_deployment_versions WHERE project = ?
+ST-0153	stats	cloudflare/src/deployments/store.ts	79	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO project_deployments (project, worker, id, at_ms,
+ST-0154	stats	cloudflare/src/deployments/store.ts	84	dml	insert,on-conflict,on-conflict-do-nothing,values-row	no	INSERT INTO project_deployment_versions (project, worker, id
+ST-0155	stats	cloudflare/src/deployments/store.ts	89	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO project_deployment_sync (project, worker, attemp
+ST-0156	stats	cloudflare/src/deployments/store.ts	94	dml	delete,in-list,in-subquery,limit,offset,order-by,order-direction	no	DELETE FROM project_deployments WHERE project = ? AND worker
+ST-0157	stats	cloudflare/src/deployments/store.ts	95	dml	delete,in-list,in-subquery,limit,offset,order-by,order-direction	no	DELETE FROM project_deployment_versions WHERE project = ? AN
+ST-0158	stats	cloudflare/src/deployments/store.ts	101	dml	delete	no	DELETE FROM project_deployment_coverage WHERE to_ms <= ?
+ST-0159	stats	cloudflare/src/deployments/store.ts	102	dml	update	no	UPDATE project_deployment_coverage SET from_ms = ? WHERE fro
+ST-0160	stats	cloudflare/src/deployments/store.ts	103	dml	delete,in-list,in-subquery,limit	no	DELETE FROM project_deployments WHERE (project, worker, id)
+ST-0161	stats	cloudflare/src/deployments/store.ts	104	dml	delete,in-list,in-subquery,limit	no	DELETE FROM project_deployment_versions WHERE (project, work
+ST-0162	stats	cloudflare/src/deployments/store.ts	105	dml	delete	no	DELETE FROM project_deployment_sync WHERE attempt_ms < ?
+ST-0163	stats	cloudflare/src/deployments/store.ts	112	query	fn-count,fn-max,fn-min,select	no	SELECT MIN(from_ms) AS from_ms, MAX(to_ms) AS to_ms, COUNT(*
+ST-0164	stats	cloudflare/src/deployments/store.ts	116	dml	delete	no	DELETE FROM project_deployment_coverage WHERE project = ? AN
+ST-0165	stats	cloudflare/src/deployments/store.ts	117	dml	insert,values-row	no	INSERT INTO project_deployment_coverage (project, worker, fr
+ST-0166	stats	cloudflare/src/deployments/store.ts	121	query	limit,select	no	SELECT 1 FROM project_deployment_coverage WHERE project = ?
+ST-0167	stats	cloudflare/src/metrics/http.ts	24	query	limit,select	no	SELECT key FROM metric_meta LIMIT 1
+ST-0168	stats	cloudflare/src/metrics/store-core.ts	30	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS metric_scrapes
+ST-0169	stats	cloudflare/src/metrics/store-core.ts	36	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS metric_scrapes_time ON metric_scr
+ST-0170	stats	cloudflare/src/metrics/store-core.ts	37	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS metric_deliveries (collector TEXT
+ST-0171	stats	cloudflare/src/metrics/store-core.ts	41	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS metric_rejections (bucket_at INTE
+ST-0172	stats	cloudflare/src/metrics/store-core.ts	43	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS metric_snapshots (collector TEXT
+ST-0173	stats	cloudflare/src/metrics/store-core.ts	47	ddl	column-affinity,column-type-text,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS metric_meta (key TEXT PRIMARY KEY
+ST-0174	stats	cloudflare/src/metrics/store-core.ts	54	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,integer-primary-key,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS native_runtime_samples (at_ms INT
+ST-0175	stats	cloudflare/src/metrics/store-core.ts	55	dml	insert,insert-or-replace,values-row	no	INSERT OR REPLACE INTO native_runtime_samples VALUES (?, ?)
+ST-0176	stats	cloudflare/src/metrics/store-core.ts	56	dml	delete	no	DELETE FROM native_runtime_samples WHERE at_ms <= ?
+ST-0177	stats	cloudflare/src/metrics/store-core.ts	57	dml	delete,in-list,in-subquery,limit,offset,order-by,order-direction	yes	DELETE FROM native_runtime_samples WHERE at_ms IN (SELECT at
+ST-0178	stats	cloudflare/src/metrics/store-core.ts	65	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0179	stats	cloudflare/src/metrics/store-core.ts	66	query	limit,order-by,order-direction,select	no	SELECT at_ms, payload FROM native_runtime_samples WHERE at_m
+ST-0180	stats	cloudflare/src/metrics/store-core.ts	84	query	distinct,select	no	SELECT DISTINCT collector FROM metric_deliveries WHERE recei
+ST-0181	stats	cloudflare/src/metrics/store-core.ts	86	query	fn-count,select	no	SELECT count(*) AS n FROM metric_deliveries WHERE collector
+ST-0182	stats	cloudflare/src/metrics/store-core.ts	88	query	distinct,select	no	SELECT DISTINCT runtime_release, app_release FROM metric_scr
+ST-0183	stats	cloudflare/src/metrics/store-core.ts	97	query	select	no	SELECT * FROM metric_scrapes WHERE collector=? AND instance=
+ST-0184	stats	cloudflare/src/metrics/store-core.ts	110	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO metric_rejections VALUES (?, ?, ?, 1)
+ST-0185	stats	cloudflare/src/metrics/store-core.ts	115	dml	insert,values-row	no	INSERT INTO metric_scrapes VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?
+ST-0186	stats	cloudflare/src/metrics/store-core.ts	122	query	fn-max,select	no	SELECT max(received_at) AS latest FROM metric_deliveries WHE
+ST-0187	stats	cloudflare/src/metrics/store-core.ts	124	dml	insert,values-row	no	INSERT INTO metric_deliveries VALUES (?, ?, ?, ?, ?, ?, ?, ?
+ST-0188	stats	cloudflare/src/metrics/store-core.ts	128	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO metric_snapshots VALUES (?, ?, ?, ?, ?
+ST-0189	stats	cloudflare/src/metrics/store-core.ts	132	dml	delete	no	DELETE FROM metric_snapshots WHERE at_ms <= ?
+ST-0190	stats	cloudflare/src/metrics/store-core.ts	133	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM metric_scrapes WHERE (collector, instance, targe
+ST-0191	stats	cloudflare/src/metrics/store-core.ts	136	query	fn-count,select	no	SELECT count(*) AS n FROM metric_scrapes
+ST-0192	stats	cloudflare/src/metrics/store-core.ts	139	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM metric_scrapes WHERE (collector, instance, targe
+ST-0193	stats	cloudflare/src/metrics/store-core.ts	140	dml	cast,insert,on-conflict,upsert,value-class-affinity,values-row	no	INSERT INTO metric_meta VALUES
+ST-0194	stats	cloudflare/src/metrics/store-core.ts	142	dml	delete	no	DELETE FROM metric_deliveries WHERE received_at <= ?
+ST-0195	stats	cloudflare/src/metrics/store-core.ts	143	dml	delete	no	DELETE FROM metric_rejections WHERE bucket_at <= ?
+ST-0196	stats	cloudflare/src/metrics/store-core.ts	148	query	limit,order-by,select	no	SELECT * FROM metric_scrapes
+ST-0197	stats	cloudflare/src/metrics/store-core.ts	162	query	order-by,select	no	SELECT * FROM metric_scrapes WHERE at_ms >= ? AND at_ms <= ?
+ST-0198	stats	cloudflare/src/metrics/store-core.ts	163	query	order-by,select	no	SELECT * FROM metric_snapshots WHERE at_ms <= ? ORDER BY at_
+ST-0199	stats	cloudflare/src/metrics/store-core.ts	203	query	limit,order-by,order-direction,select	no	SELECT * FROM metric_scrapes WHERE collector=? AND target=?
+ST-0200	stats	cloudflare/src/metrics/store-core.ts	204	query	limit,order-by,order-direction,select	no	SELECT * FROM metric_scrapes WHERE collector=? AND target=?
+ST-0201	stats	cloudflare/src/metrics/store-core.ts	226	query	fn-count,select	no	SELECT count(*) AS n FROM metric_scrapes WHERE collector=? A
+ST-0202	stats	cloudflare/src/node/installation.ts	64	api	api-open,node-sqlite	no	new DatabaseSync(options.path)
+ST-0203	stats	cloudflare/src/node/observations.ts	46	query	distinct,select	no	SELECT DISTINCT service FROM observe_external_events
+ST-0204	stats	cloudflare/src/node/observations.ts	99	ddl	check-constraint,column-affinity,column-type-integer,create-table,if-not-exists,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE IF NOT EXISTS node_observe_migration (id INTEGE
+ST-0205	stats	cloudflare/src/node/observations.ts	100	query	select	no	SELECT id FROM node_observe_migration
+ST-0206	stats	cloudflare/src/node/observations.ts	101	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name =
+ST-0207	stats	cloudflare/src/node/observations.ts	108	dml	insert,insert-or-ignore,join,values-row	yes	INSERT OR IGNORE INTO
+ST-0208	stats	cloudflare/src/node/observations.ts	111	query	select	no	SELECT * FROM observe_external_events WHERE service = ?
+ST-0209	stats	cloudflare/src/node/observations.ts	120	query	select	no	SELECT * FROM observe_issues WHERE fingerprint = ?
+ST-0210	stats	cloudflare/src/node/observations.ts	121	query	select	no	SELECT * FROM observe_occurrences WHERE fingerprint = ? AND
+ST-0211	stats	cloudflare/src/node/observations.ts	123	query	select	no	SELECT * FROM observe_ingest_windows WHERE service = ?
+ST-0212	stats	cloudflare/src/node/observations.ts	125	dml	insert,values-row	no	INSERT INTO node_observe_migration VALUES (1); COMMIT
+ST-0213	stats	cloudflare/src/node/observations.ts	136	pragma	pragma-cache-size	no	PRAGMA cache_size
+ST-0214	stats	cloudflare/src/node/observations.ts	137	pragma	pragma-cache-size,pragma-cache-size-dynamic	yes	PRAGMA synchronous = NORMAL; PRAGMA cache_size =
+ST-0215	stats	cloudflare/src/node/observations.ts	137	pragma	pragma-synchronous,pragma-synchronous-normal	yes	PRAGMA synchronous = NORMAL; PRAGMA cache_size =
+ST-0216	stats	cloudflare/src/node/observations.ts	149	pragma	pragma-cache-size,pragma-cache-size-dynamic	yes	PRAGMA synchronous = FULL; PRAGMA cache_size =
+ST-0217	stats	cloudflare/src/node/observations.ts	149	pragma	pragma-synchronous,pragma-synchronous-full	yes	PRAGMA synchronous = FULL; PRAGMA cache_size =
+ST-0218	stats	cloudflare/src/node/sql.ts	11	query	select,sqlite-schema,union	no	SELECT tbl_name FROM sqlite_schema WHERE type =
+ST-0219	stats	cloudflare/src/node/sql.ts	28	api	api-prepare,node-sqlite	no	db.prepare("SELECT total_changes() AS changes")
+ST-0220	stats	cloudflare/src/node/sql.ts	28	query	fn-total_changes,select	no	SELECT total_changes() AS changes
+ST-0221	stats	cloudflare/src/node/sql.ts	53	api	api-transaction,node-sqlite,savepoint	no	transaction<T>(fn: () => T): T
+ST-0222	stats	cloudflare/src/node/sql.ts	59	txn	savepoint	yes	SAVEPOINT
+ST-0223	stats	cloudflare/src/node/sql.ts	66	txn	release-savepoint	yes	RELEASE
+ST-0224	stats	cloudflare/src/node/sql.ts	66	txn	rollback-to-savepoint	yes	ROLLBACK TO
+ST-0225	stats	cloudflare/src/node/sql.ts	75	pragma	pragma-page-count	no	PRAGMA page_count
+ST-0226	stats	cloudflare/src/node/sql.ts	76	pragma	pragma-page-size	no	PRAGMA page_size
+ST-0227	stats	cloudflare/src/node/sql.ts	94	api	api-bind-params,api-execute-prepared,api-query-prepared,node-sqlite	no	db.prepare(query).all(...params)
+ST-0228	stats	cloudflare/src/node/sql.ts	98	api	api-iterate,api-query-prepared,node-sqlite	no	db.prepare(query).iterate(...params)
+ST-0229	stats	cloudflare/src/node/sql.ts	102	api	api-execute-prepared,node-sqlite	no	db.prepare(query).run(...params)
+ST-0230	stats	cloudflare/src/node/sqlite-policy.ts	10	pragma	pragma-busy-timeout,pragma-busy-timeout-1000	no	PRAGMA busy_timeout = 1000; PRAGMA locking_mode = EXCLUSIVE
+ST-0231	stats	cloudflare/src/node/sqlite-policy.ts	10	pragma	pragma-locking-mode,pragma-locking-mode-exclusive	no	PRAGMA busy_timeout = 1000; PRAGMA locking_mode = EXCLUSIVE
+ST-0232	stats	cloudflare/src/node/sqlite-policy.ts	11	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	PRAGMA journal_mode = WAL
+ST-0233	stats	cloudflare/src/node/sqlite-policy.ts	17	pragma	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate	no	PRAGMA wal_checkpoint(TRUNCATE)
+ST-0234	stats	cloudflare/src/observe/application/incident.ts	156	query	fn-json_extract,group-by,select	yes	SELECT json_extract(s.value
+ST-0235	stats	cloudflare/src/observe/application/incident.ts	157	query	group-by,select	yes	SELECT operation
+ST-0236	stats	cloudflare/src/observe/application/incident.ts	158	query	order-by,select	yes	SELECT from_ms AS fromMs, digest FROM
+ST-0237	stats	cloudflare/src/observe/application/incident.ts	159	query	limit,offset,order-by,order-direction,select	yes	SELECT from_ms AS fromMs FROM
+ST-0238	stats	cloudflare/src/observe/application/incident.ts	160	query	fn-json_each,in-list,in-subquery,order-by,select	yes	SELECT operation, bucket AS atMs, events, failed, cancelled
+ST-0239	stats	cloudflare/src/observe/application/incident.ts	161	query	fn-json_extract,fn-max,group-by,join,select,subquery	yes	SELECT d.producer_id AS id, json_extract(d.digest
+ST-0240	stats	cloudflare/src/observe/application/incident.ts	164	query	fn-json_extract,limit,order-by,order-direction,select	yes	SELECT producer_id AS id, json_extract(digest
+ST-0241	stats	cloudflare/src/observe/application/incident.ts	165	query	fn-coalesce,fn-json_extract,fn-sum,select	yes	SELECT COALESCE(SUM(json_extract(digest
+ST-0242	stats	cloudflare/src/observe/application/incident.ts	166	query	fn-min,select	no	SELECT MIN(first_event_at) AS atMs FROM observe_event_eviden
+ST-0243	stats	cloudflare/src/observe/application/incident.ts	167	query	select	no	SELECT producer_id AS id, sampled_out AS sampled FROM observ
+ST-0244	stats	cloudflare/src/observe/application/incident.ts	168	query	exists-subquery,fn-json_array_length,fn-json_extract,select	yes	SELECT EXISTS (SELECT 1
+ST-0245	stats	cloudflare/src/observe/application/retention.ts	12	query	select	yes	SELECT removed_through FROM
+ST-0246	stats	cloudflare/src/observe/application/retention.ts	21	ddl	drop-index	no	DROP INDEX IF EXISTS observe_external_events_covering
+ST-0247	stats	cloudflare/src/observe/application/retention.ts	25	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid	yes	CREATE TABLE
+ST-0248	stats	cloudflare/src/observe/application/retention.ts	31	dml	fn-count,fn-sum,group-by,insert,insert-select	yes	INSERT INTO
+ST-0249	stats	cloudflare/src/observe/application/retention.ts	32	ddl	drop-trigger	yes	DROP TRIGGER IF EXISTS
+ST-0250	stats	cloudflare/src/observe/application/retention.ts	33	ddl	trigger,trigger-after,trigger-insert	yes	CREATE TRIGGER observe_projection_insert AFTER INSERT ON obs
+ST-0251	stats	cloudflare/src/observe/application/retention.ts	34	ddl	trigger,trigger-after,trigger-delete	yes	CREATE TRIGGER observe_projection_delete AFTER DELETE ON obs
+ST-0252	stats	cloudflare/src/observe/application/retention.ts	35	ddl	trigger,trigger-before,trigger-raise-abort,trigger-update	no	CREATE TRIGGER observe_external_immutable BEFORE UPDATE ON o
+ST-0253	stats	cloudflare/src/observe/application/retention.ts	36	ddl	trigger,trigger-after,trigger-insert,trigger-when	yes	CREATE TRIGGER observe_rollup_insert AFTER INSERT ON
+ST-0254	stats	cloudflare/src/observe/application/retention.ts	37	ddl	trigger,trigger-after,trigger-delete	yes	CREATE TRIGGER observe_rollup_delete AFTER DELETE ON
+ST-0255	stats	cloudflare/src/observe/application/retention.ts	38	ddl	on-conflict,trigger,trigger-after,trigger-insert,trigger-new-old,trigger-when,upsert,values-row	yes	CREATE TRIGGER observe_retention_insert AFTER INSERT ON obse
+ST-0256	stats	cloudflare/src/observe/application/retention.ts	41	ddl	fn-max,trigger,trigger-after,trigger-delete,trigger-new-old	yes	CREATE TRIGGER observe_retention_delete AFTER DELETE ON obse
+ST-0257	stats	cloudflare/src/observe/application/retention.ts	55	query	order-by,select	yes	SELECT service, events, payload_bytes FROM
+ST-0258	stats	cloudflare/src/observe/application/retention.ts	59	query	fn-count,limit,offset,order-by,order-direction,select,subquery	yes	SELECT COUNT(*) AS n FROM (SELECT 1 FROM
+ST-0259	stats	cloudflare/src/observe/application/retention.ts	65	query	join,limit,order-by,select	yes	SELECT p.event_id
+ST-0260	stats	cloudflare/src/observe/application/retention.ts	76	dml	delete,fn-json_each,in-list,in-subquery	no	DELETE FROM observe_external_events WHERE service = ? AND ev
+ST-0261	stats	cloudflare/src/observe/application/retention.ts	87	query	order-by,select	yes	SELECT service FROM
+ST-0262	stats	cloudflare/src/observe/application/retention.ts	89	query	fn-count,limit,select,subquery	yes	SELECT COUNT(*) AS n FROM (SELECT 1 FROM
+ST-0263	stats	cloudflare/src/observe/application/retention.ts	93	dml	delete,in-list,in-subquery,limit,order-by	yes	DELETE FROM
+ST-0264	stats	cloudflare/src/observe/application/retention.ts	105	query	fn-min,select	yes	SELECT MIN((SELECT MIN(bucket) FROM
+ST-0265	stats	cloudflare/src/observe/application/retention.ts	115	query	fn-coalesce,fn-count,fn-sum,group-by,having,order-by,select	no	SELECT service, COUNT(*) AS frames, COALESCE(SUM(payload_byt
+ST-0266	stats	cloudflare/src/observe/application/retention.ts	124	query	limit,order-by,select	no	SELECT producer_id, sequence, payload_bytes AS bytes FROM ob
+ST-0267	stats	cloudflare/src/observe/application/retention.ts	137	dml	delete,fn-json_each,fn-json_extract,in-list,in-subquery	no	DELETE FROM observe_interval_frames WHERE service = ? AND (p
+ST-0268	stats	cloudflare/src/observe/application/retention.ts	149	query	fn-coalesce,fn-count,fn-sum,group-by,having,limit,select	no	SELECT service FROM observe_interval_frames GROUP BY service
+ST-0269	stats	cloudflare/src/observe/application/retention.ts	155	query	limit,select	yes	SELECT 1 FROM
+ST-0270	stats	cloudflare/src/observe/application/schema.ts	22	dml	fn-replace,insert,join,values-row	yes	INSERT INTO
+ST-0271	stats	cloudflare/src/observe/application/schema.ts	23	dml	delete	yes	DELETE FROM
+ST-0272	stats	cloudflare/src/observe/application/schema.ts	27	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	yes	CREATE TABLE
+ST-0273	stats	cloudflare/src/observe/application/schema.ts	37	dml	insert,insert-select,join	yes	INSERT INTO
+ST-0274	stats	cloudflare/src/observe/application/schema.ts	71	dml	fn-coalesce,insert,insert-select,is-not-null,not-null,on-conflict,value-class-null	yes	INSERT INTO
+ST-0275	stats	cloudflare/src/observe/application/schema.ts	73	dml	delete,fn-coalesce,is-not-null,not-null,value-class-null	yes	DELETE FROM
+ST-0276	stats	cloudflare/src/observe/application/schema.ts	77	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	yes	CREATE TABLE
+ST-0277	stats	cloudflare/src/observe/application/schema.ts	84	dml	fn-coalesce,group-by,insert,insert-select,is-not-null,not-null,subquery,value-class-null	yes	INSERT INTO
+ST-0278	stats	cloudflare/src/observe/application/schema.ts	85	dml	group-by,insert,insert-select	yes	INSERT INTO
+ST-0279	stats	cloudflare/src/observe/application/schema.ts	99	query	fn-json,fn-json_array,fn-json_each,fn-json_extract,fn-json_group_array,fn-max,fn-sum,group-by,select,subquery	yes	SELECT
+ST-0280	stats	cloudflare/src/observe/application/schema.ts	113	query	in-list,select,sqlite-schema	no	SELECT 1 FROM sqlite_master WHERE name IN (?, ?, ?)
+ST-0281	stats	cloudflare/src/observe/application/schema.ts	114	query	select,sqlite-schema	no	SELECT sql FROM sqlite_master WHERE type =
+ST-0282	stats	cloudflare/src/observe/application/schema.ts	117	ddl	drop-table	yes	DROP TABLE IF EXISTS
+ST-0283	stats	cloudflare/src/observe/application/schema.ts	118	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	yes	CREATE TABLE
+ST-0284	stats	cloudflare/src/observe/application/schema.ts	122	ddl	trigger,trigger-after,trigger-insert	yes	CREATE TRIGGER observe_frame_digest_insert AFTER INSERT ON o
+ST-0285	stats	cloudflare/src/observe/application/schema.ts	123	ddl	trigger,trigger-after,trigger-delete,trigger-new-old	yes	CREATE TRIGGER observe_frame_digest_delete AFTER DELETE ON o
+ST-0286	stats	cloudflare/src/observe/application/schema.ts	124	dml	insert	yes	INSERT INTO
+ST-0287	stats	cloudflare/src/observe/application/telemetry.ts	62	query	case-expression,select	yes	SELECT r.atMs, CASE WHEN v.operation_present = 1 THEN v.oper
+ST-0288	stats	cloudflare/src/observe/application/telemetry.ts	66	query	group-by,limit,order-by,order-direction,select,union-all,value-class-null	yes	SELECT * FROM (WITH
+ST-0289	stats	cloudflare/src/observe/application/telemetry.ts	71	query	group-by,order-by,order-direction,select	yes	SELECT * FROM (WITH
+ST-0290	stats	cloudflare/src/observe/application/telemetry.ts	127	query	order-by,select	no	SELECT producer_id AS producer, sampled_out AS sampled
+ST-0291	stats	cloudflare/src/observe/application/telemetry.ts	146	query	limit,select	yes	SELECT 1 FROM
+ST-0292	stats	cloudflare/src/observe/application/telemetry.ts	169	query	select	yes	SELECT
+ST-0293	stats	cloudflare/src/observe/application/telemetry.ts	211	query	limit,order-by,order-direction,select	no	SELECT event_id, service, received_at, payload FROM observe_
+ST-0294	stats	cloudflare/src/observe/application/workloads.ts	76	query	fn-json_extract,join,limit,order-by,select	yes	SELECT p.event_at AS at, e.received_at AS receivedAt, p.even
+ST-0295	stats	cloudflare/src/observe/application/workloads.ts	80	query	limit,select	no	SELECT 1 FROM observe_event_evidence WHERE service = ? AND l
+ST-0296	stats	cloudflare/src/observe/core/counts.ts	14	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-json_valid,if-not-exists,integer-primary-key,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_counts
+ST-0297	stats	cloudflare/src/observe/core/counts.ts	20	ddl	fn-coalesce,fn-json_each,fn-json_extract,view	no	CREATE VIEW IF NOT EXISTS observe_count_entries AS
+ST-0298	stats	cloudflare/src/observe/core/counts.ts	42	query	select,sqlite-schema	no	SELECT sql FROM sqlite_master WHERE type =
+ST-0299	stats	cloudflare/src/observe/core/counts.ts	44	ddl	drop-view	no	db.run("DROP VIEW observe_count_entries"
+ST-0300	stats	cloudflare/src/observe/core/counts.ts	128	query	select	no	SELECT entries FROM observe_counts WHERE bucket_at = ?
+ST-0301	stats	cloudflare/src/observe/core/counts.ts	147	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_counts (bucket_at, untraced, flushes, en
+ST-0302	stats	cloudflare/src/observe/core/counts.ts	189	dml	delete	no	DELETE FROM observe_counts WHERE bucket_at <= ?
+ST-0303	stats	cloudflare/src/observe/core/counts.ts	193	query	fn-min,select	no	SELECT MIN(bucket_at) AS at FROM observe_counts
+ST-0304	stats	cloudflare/src/observe/core/counts.ts	221	query	fn-sum,in-list,is-null,select,value-class-null	yes	SELECT SUM(kept) AS kept, SUM(kept + sampled_out) AS observe
+ST-0305	stats	cloudflare/src/observe/core/counts.ts	229	query	fn-sum,group-by,in-list,select	yes	SELECT route, SUM(kept + sampled_out) AS observed FROM obser
+ST-0306	stats	cloudflare/src/observe/core/counts.ts	238	query	case-expression,fn-sum,in-list,select	no	SELECT SUM(CASE WHEN outcome IN
+ST-0307	stats	cloudflare/src/observe/core/counts.ts	245	query	fn-sum,select	no	SELECT SUM(untraced) AS untraced, SUM(flushes) AS flushes FR
+ST-0308	stats	cloudflare/src/observe/core/counts.ts	248	query	fn-json_each,fn-json_extract,fn-sum,select	no	SELECT SUM(json_extract(e.value
+ST-0309	stats	cloudflare/src/observe/core/counts.ts	261	query	fn-sum,group-by,in-list,order-by,select	yes	SELECT bucket_at, version, stage, SUM(kept + sampled_out) AS
+ST-0310	stats	cloudflare/src/observe/core/counts.ts	265	query	fn-sum,group-by,in-list,order-by,select	yes	SELECT bucket_at, version, stage, outcome, SUM(sampled_out)
+ST-0311	stats	cloudflare/src/observe/core/counts.ts	284	query	case-expression,fn-max,fn-sum,group-by,in-list,is-null,order-by,select	yes	SELECT version, stage, route, operation, SUM(kept + sampled_
+ST-0312	stats	cloudflare/src/observe/core/counts.ts	299	query	case-expression,fn-json_each,fn-sum,group-by,in-list,in-subquery,select	no	SELECT version, SUM(kept + sampled_out) AS requests, SUM(CAS
+ST-0313	stats	cloudflare/src/observe/core/profile.ts	8	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,integer-primary-key,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS observe_profile
+ST-0314	stats	cloudflare/src/observe/core/profile.ts	22	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_profile_time ON observe_p
+ST-0315	stats	cloudflare/src/observe/core/profile.ts	71	dml	insert,values-row	no	INSERT INTO observe_profile (observed_at, operation, stage,
+ST-0316	stats	cloudflare/src/observe/core/profile.ts	103	query	order-by,select	no	SELECT operation, stage, cpu_ms, wall_ms, failed, rows_read,
+ST-0317	stats	cloudflare/src/observe/core/profile.ts	137	dml	delete	no	DELETE FROM observe_profile WHERE observed_at <= ?
+ST-0318	stats	cloudflare/src/observe/core/profile.ts	138	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_profile
+ST-0319	stats	cloudflare/src/observe/core/profile.ts	140	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_profile WHERE id IN (SELECT id FROM obse
+ST-0320	stats	cloudflare/src/observe/core/store.ts	302	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null	yes	CREATE TABLE IF NOT EXISTS
+ST-0321	stats	cloudflare/src/observe/core/store.ts	322	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_occurrences_issue ON obse
+ST-0322	stats	cloudflare/src/observe/core/store.ts	323	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_occurrences_time ON obser
+ST-0323	stats	cloudflare/src/observe/core/store.ts	324	ddl	create-index,if-not-exists,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS observe_occurrences_trace ON obse
+ST-0324	stats	cloudflare/src/observe/core/store.ts	328	query	select,sqlite-schema	no	SELECT sql FROM sqlite_master WHERE type =
+ST-0325	stats	cloudflare/src/observe/core/store.ts	331	dml	insert,insert-select	yes	INSERT INTO observe_occurrences_next
+ST-0326	stats	cloudflare/src/observe/core/store.ts	332	ddl	drop-table	no	DROP TABLE observe_occurrences
+ST-0327	stats	cloudflare/src/observe/core/store.ts	333	ddl	alter-table	no	ALTER TABLE observe_occurrences_next RENAME TO observe_occur
+ST-0328	stats	cloudflare/src/observe/core/store.ts	337	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,rowid-table,value-class-null	yes	CREATE TABLE IF NOT EXISTS observe_operations
+ST-0329	stats	cloudflare/src/observe/core/store.ts	357	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_invocations
+ST-0330	stats	cloudflare/src/observe/core/store.ts	375	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_invocations_time ON obser
+ST-0331	stats	cloudflare/src/observe/core/store.ts	376	ddl	create-index,if-not-exists,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS observe_invocations_trace ON obse
+ST-0332	stats	cloudflare/src/observe/core/store.ts	379	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_issues
+ST-0333	stats	cloudflare/src/observe/core/store.ts	387	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_rollouts
+ST-0334	stats	cloudflare/src/observe/core/store.ts	394	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_rollouts_time ON observe_
+ST-0335	stats	cloudflare/src/observe/core/store.ts	395	ddl	column-affinity,column-type-real,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_rollout_shares
+ST-0336	stats	cloudflare/src/observe/core/store.ts	401	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_version_labels
+ST-0337	stats	cloudflare/src/observe/core/store.ts	407	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS observe_artifacts
+ST-0338	stats	cloudflare/src/observe/core/store.ts	415	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,rowid-table,value-class-null	yes	CREATE TABLE IF NOT EXISTS observe_health_events
+ST-0339	stats	cloudflare/src/observe/core/store.ts	423	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_applied_flushes
+ST-0340	stats	cloudflare/src/observe/core/store.ts	427	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_write_cost
+ST-0341	stats	cloudflare/src/observe/core/store.ts	436	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,in-list,not-null,rowid-table,value-class-null	yes	CREATE TABLE IF NOT EXISTS observe_outcomes
+ST-0342	stats	cloudflare/src/observe/core/store.ts	451	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	yes	CREATE TABLE IF NOT EXISTS observe_external_events
+ST-0343	stats	cloudflare/src/observe/core/store.ts	460	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_external_events_time ON o
+ST-0344	stats	cloudflare/src/observe/core/store.ts	461	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_external_events_event_at
+ST-0345	stats	cloudflare/src/observe/core/store.ts	462	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_external_events_received_
+ST-0346	stats	cloudflare/src/observe/core/store.ts	463	ddl	composite-index,create-index,expression-index,fn-json_extract,if-not-exists,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS observe_external_events_trace ON
+ST-0347	stats	cloudflare/src/observe/core/store.ts	464	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_interval_frames
+ST-0348	stats	cloudflare/src/observe/core/store.ts	475	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_interval_frames_size ON o
+ST-0349	stats	cloudflare/src/observe/core/store.ts	476	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_interval_frames_time ON o
+ST-0350	stats	cloudflare/src/observe/core/store.ts	477	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_interval_frames_to ON obs
+ST-0351	stats	cloudflare/src/observe/core/store.ts	478	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_interval_frames_received_
+ST-0352	stats	cloudflare/src/observe/core/store.ts	480	ddl	composite-index,create-index,if-not-exists,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS observe_interval_frames_eviction
+ST-0353	stats	cloudflare/src/observe/core/store.ts	481	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_event_evidence
+ST-0354	stats	cloudflare/src/observe/core/store.ts	490	ddl	composite-index,create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_event_evidence_time ON ob
+ST-0355	stats	cloudflare/src/observe/core/store.ts	491	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS observe_event_evidence_received_a
+ST-0356	stats	cloudflare/src/observe/core/store.ts	492	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_external_producers
+ST-0357	stats	cloudflare/src/observe/core/store.ts	499	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS observe_ingest_windows
+ST-0358	stats	cloudflare/src/observe/core/store.ts	508	pragma	pragma-table-info	no	PRAGMA table_info(observe_operations)
+ST-0359	stats	cloudflare/src/observe/core/store.ts	509	dml	delete	no	DELETE FROM observe_operations WHERE synthetic = 1
+ST-0360	stats	cloudflare/src/observe/core/store.ts	510	ddl	alter-table	no	ALTER TABLE observe_operations RENAME TO observe_operations_
+ST-0361	stats	cloudflare/src/observe/core/store.ts	513	dml	insert,insert-select	yes	INSERT INTO observe_operations
+ST-0362	stats	cloudflare/src/observe/core/store.ts	514	ddl	drop-table	no	DROP TABLE observe_operations_old
+ST-0363	stats	cloudflare/src/observe/core/store.ts	518	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0364	stats	cloudflare/src/observe/core/store.ts	524	pragma	pragma-table-info	no	PRAGMA table_info(observe_issues)
+ST-0365	stats	cloudflare/src/observe/core/store.ts	525	ddl	alter-table	no	ALTER TABLE observe_issues ADD COLUMN resolved_at INTEGER
+ST-0366	stats	cloudflare/src/observe/core/store.ts	528	ddl	alter-table	yes	ALTER TABLE observe_issues ADD COLUMN
+ST-0367	stats	cloudflare/src/observe/core/store.ts	529	dml	update	yes	UPDATE observe_issues SET occurrence_total =
+ST-0368	stats	cloudflare/src/observe/core/store.ts	531	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0369	stats	cloudflare/src/observe/core/store.ts	533	dml	insert,insert-select,value-class-null	yes	INSERT INTO observe_health_events (bucket_at, counter, reaso
+ST-0370	stats	cloudflare/src/observe/core/store.ts	535	ddl	drop-table	no	DROP TABLE observe_health
+ST-0371	stats	cloudflare/src/observe/core/store.ts	539	dml	case-expression,fn-coalesce,fn-json_extract,fn-max,fn-min,group-by,insert,insert-select,is-not-null,not-null,value-class-null	no	INSERT INTO observe_event_evidence (service, producer_id, sa
+ST-0372	stats	cloudflare/src/observe/core/store.ts	546	ddl	case-expression,exists-subquery,fn-coalesce,fn-json_extract,fn-max,fn-min,is-not-null,not-exists,not-null,on-conflict,trigger,trigger-after,trigger-if-not-exists,trigger-insert,trigger-new-old,trigger-when,upsert,values-row	no	CREATE TRIGGER IF NOT EXISTS observe_event_evidence_insert A
+ST-0373	stats	cloudflare/src/observe/core/store.ts	574	query	select	no	SELECT digest FROM observe_rollouts WHERE id = ?
+ST-0374	stats	cloudflare/src/observe/core/store.ts	580	dml	insert,values-row	no	INSERT INTO observe_rollouts (id, digest, at_ms, source, mes
+ST-0375	stats	cloudflare/src/observe/core/store.ts	581	dml	insert,values-row	no	INSERT INTO observe_rollout_shares (rollout_id, version, per
+ST-0376	stats	cloudflare/src/observe/core/store.ts	586	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_version_labels (version, label, message,
+ST-0377	stats	cloudflare/src/observe/core/store.ts	652	query	select	no	SELECT flush_id FROM observe_applied_flushes WHERE flush_id
+ST-0378	stats	cloudflare/src/observe/core/store.ts	656	dml	insert,values-row	no	INSERT INTO observe_applied_flushes (flush_id, applied_at) V
+ST-0379	stats	cloudflare/src/observe/core/store.ts	683	query	join,select	yes	SELECT digest
+ST-0380	stats	cloudflare/src/observe/core/store.ts	732	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_external_producers (service, name, versi
+ST-0381	stats	cloudflare/src/observe/core/store.ts	737	dml	delete,in-list,in-subquery,limit,order-by,order-direction	no	DELETE FROM observe_external_producers WHERE service = ? AND
+ST-0382	stats	cloudflare/src/observe/core/store.ts	765	query	select	no	SELECT name, version, last_seen_at FROM observe_external_pro
+ST-0383	stats	cloudflare/src/observe/core/store.ts	775	query	select	yes	SELECT (SELECT count FROM observe_ingest_windows WHERE servi
+ST-0384	stats	cloudflare/src/observe/core/store.ts	779	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_ingest_windows (service, window_start, c
+ST-0385	stats	cloudflare/src/observe/core/store.ts	783	query	fn-json_each,in-list,in-subquery,select	no	SELECT event_id, payload FROM observe_external_events WHERE
+ST-0386	stats	cloudflare/src/observe/core/store.ts	792	query	fn-json_each,fn-json_extract,in-list,in-subquery,select	no	SELECT producer_id, sequence, payload FROM observe_interval_
+ST-0387	stats	cloudflare/src/observe/core/store.ts	825	dml	insert,join	yes	INSERT INTO observe_external_events (event_id, service, rece
+ST-0388	stats	cloudflare/src/observe/core/store.ts	841	dml	insert,join	yes	INSERT INTO observe_interval_frames (service, producer_id, s
+ST-0389	stats	cloudflare/src/observe/core/store.ts	857	query	limit,order-by,select	no	SELECT event_id, service, received_at, payload FROM observe_
+ST-0390	stats	cloudflare/src/observe/core/store.ts	880	query	order-by,select	yes	SELECT
+ST-0391	stats	cloudflare/src/observe/core/store.ts	958	query	select	no	SELECT route FROM observe_outcomes WHERE bucket_at = ? AND v
+ST-0392	stats	cloudflare/src/observe/core/store.ts	979	dml	fn-max,insert,on-conflict,upsert,values-row	no	INSERT INTO observe_outcomes (bucket_at, version, stage, out
+ST-0393	stats	cloudflare/src/observe/core/store.ts	1057	dml	insert,join,on-conflict,upsert,values-row	yes	INSERT INTO observe_operations (bucket_at, version, operatio
+ST-0394	stats	cloudflare/src/observe/core/store.ts	1070	dml	insert,values-row	no	INSERT INTO observe_invocations (key, digest, observed_at, e
+ST-0395	stats	cloudflare/src/observe/core/store.ts	1081	query	limit,select	yes	SELECT 1 AS one FROM observe_occurrences WHERE
+ST-0396	stats	cloudflare/src/observe/core/store.ts	1083	dml	insert,values-row	no	INSERT INTO observe_occurrences (invocation_key, ordinal, fi
+ST-0397	stats	cloudflare/src/observe/core/store.ts	1088	query	fn-count,group-by,select	yes	SELECT fingerprint, COUNT(*) AS n FROM observe_occurrences W
+ST-0398	stats	cloudflare/src/observe/core/store.ts	1090	dml	update	yes	UPDATE observe_occurrences SET propagated = 1 WHERE
+ST-0399	stats	cloudflare/src/observe/core/store.ts	1132	query	select	no	SELECT state, state_at FROM observe_issues WHERE fingerprint
+ST-0400	stats	cloudflare/src/observe/core/store.ts	1134	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_issues
+ST-0401	stats	cloudflare/src/observe/core/store.ts	1146	dml	update	no	UPDATE observe_issues SET state =
+ST-0402	stats	cloudflare/src/observe/core/store.ts	1157	dml	fn-max,is-not-null,not-null,update,value-class-null	no	UPDATE observe_issues SET occurrence_total = MAX(occurrence_
+ST-0403	stats	cloudflare/src/observe/core/store.ts	1169	dml	fn-count,fn-max,fn-min,insert,insert-select	no	INSERT INTO observe_issues (fingerprint, name, operation, fr
+ST-0404	stats	cloudflare/src/observe/core/store.ts	1175	dml	case-expression,fn-coalesce,fn-max,fn-min,is-null,update,value-class-null	yes	UPDATE observe_issues SET
+ST-0405	stats	cloudflare/src/observe/core/store.ts	1191	dml	insert,values-row	no	INSERT INTO observe_occurrences (invocation_key, ordinal, fi
+ST-0406	stats	cloudflare/src/observe/core/store.ts	1215	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_health_events (bucket_at, counter, reaso
+ST-0407	stats	cloudflare/src/observe/core/store.ts	1225	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO observe_write_cost (bucket_at, phase, runs, invo
+ST-0408	stats	cloudflare/src/observe/core/store.ts	1235	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_invocations WHERE observed
+ST-0409	stats	cloudflare/src/observe/core/store.ts	1236	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_occurrences WHERE observed
+ST-0410	stats	cloudflare/src/observe/core/store.ts	1237	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_invocations WHERE key IN (SELECT key FRO
+ST-0411	stats	cloudflare/src/observe/core/store.ts	1238	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_occurrences WHERE id IN (SELECT id FROM
+ST-0412	stats	cloudflare/src/observe/core/store.ts	1239	dml	delete,fn-coalesce	yes	DELETE FROM observe_issues WHERE COALESCE(last_seen_at
+ST-0413	stats	cloudflare/src/observe/core/store.ts	1240	dml	delete	no	DELETE FROM observe_health_events WHERE bucket_at + ? <= ?
+ST-0414	stats	cloudflare/src/observe/core/store.ts	1241	dml	delete	no	DELETE FROM observe_write_cost WHERE bucket_at + ? <= ?
+ST-0415	stats	cloudflare/src/observe/core/store.ts	1242	dml	delete	no	DELETE FROM observe_operations WHERE bucket_at <= ?
+ST-0416	stats	cloudflare/src/observe/core/store.ts	1243	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_operations
+ST-0417	stats	cloudflare/src/observe/core/store.ts	1245	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_operations WHERE (bucket_at, version, op
+ST-0418	stats	cloudflare/src/observe/core/store.ts	1247	dml	delete	no	DELETE FROM observe_outcomes WHERE bucket_at <= ?
+ST-0419	stats	cloudflare/src/observe/core/store.ts	1248	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_outcomes
+ST-0420	stats	cloudflare/src/observe/core/store.ts	1250	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_outcomes WHERE (bucket_at, version, stag
+ST-0421	stats	cloudflare/src/observe/core/store.ts	1254	dml	delete	no	DELETE FROM observe_applied_flushes WHERE applied_at <= ?
+ST-0422	stats	cloudflare/src/observe/core/store.ts	1256	query	limit,order-by,order-direction,select	no	SELECT id FROM observe_rollouts WHERE at_ms <= ? ORDER BY at
+ST-0423	stats	cloudflare/src/observe/core/store.ts	1257	dml	delete,in-list,in-subquery	yes	DELETE FROM observe_rollout_shares WHERE rollout_id IN (SELE
+ST-0424	stats	cloudflare/src/observe/core/store.ts	1258	dml	delete,in-list	yes	DELETE FROM observe_rollouts WHERE at_ms <= ? AND id NOT IN
+ST-0425	stats	cloudflare/src/observe/core/store.ts	1259	dml	delete,in-list,in-subquery	no	DELETE FROM observe_version_labels WHERE updated_at <= ? AND
+ST-0426	stats	cloudflare/src/observe/core/store.ts	1260	dml	delete,in-list,in-subquery,limit,order-by,order-direction	no	DELETE FROM observe_artifacts WHERE rowid NOT IN (SELECT row
+ST-0427	stats	cloudflare/src/observe/core/store.ts	1261	query	fn-count,limit,select,subquery	no	SELECT COUNT(*) AS n FROM (SELECT 1 FROM observe_external_ev
+ST-0428	stats	cloudflare/src/observe/core/store.ts	1263	dml	delete,in-list,in-subquery,limit	no	DELETE FROM observe_external_events WHERE (service, event_id
+ST-0429	stats	cloudflare/src/observe/core/store.ts	1266	query	fn-count,limit,select,subquery	no	SELECT COUNT(*) AS n FROM (SELECT 1 FROM observe_interval_fr
+ST-0430	stats	cloudflare/src/observe/core/store.ts	1268	dml	delete,in-list,in-subquery,limit	no	DELETE FROM observe_interval_frames WHERE (service, producer
+ST-0431	stats	cloudflare/src/observe/core/store.ts	1271	query	fn-count,limit,select,subquery	no	SELECT COUNT(*) AS n FROM (SELECT 1 FROM observe_event_evide
+ST-0432	stats	cloudflare/src/observe/core/store.ts	1273	dml	delete,in-list,in-subquery,limit	no	DELETE FROM observe_event_evidence WHERE (service, producer_
+ST-0433	stats	cloudflare/src/observe/core/store.ts	1279	dml	delete	no	DELETE FROM observe_ingest_windows WHERE window_start < ?
+ST-0434	stats	cloudflare/src/observe/core/store.ts	1280	dml	delete	no	DELETE FROM observe_external_producers WHERE last_seen_at <=
+ST-0435	stats	cloudflare/src/observe/core/store.ts	1300	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_invocations
+ST-0436	stats	cloudflare/src/observe/core/store.ts	1301	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_invocations WHERE key IN (SELECT key FRO
+ST-0437	stats	cloudflare/src/observe/core/store.ts	1302	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_occurrences
+ST-0438	stats	cloudflare/src/observe/core/store.ts	1303	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_occurrences WHERE id IN (SELECT id FROM
+ST-0439	stats	cloudflare/src/observe/core/store.ts	1309	query	fn-min,select	no	SELECT MIN(observed_at) AS at FROM observe_invocations
+ST-0440	stats	cloudflare/src/observe/core/store.ts	1310	query	fn-min,select	no	SELECT MIN(observed_at) AS at FROM observe_occurrences
+ST-0441	stats	cloudflare/src/observe/core/store.ts	1311	query	fn-min,select	no	SELECT MIN(event_at) AS at FROM observe_external_events
+ST-0442	stats	cloudflare/src/observe/core/store.ts	1312	query	fn-min,select	no	SELECT MIN(received_at) AS at FROM observe_external_events
+ST-0443	stats	cloudflare/src/observe/core/store.ts	1313	query	fn-min,select	no	SELECT MIN(to_ms) AS at FROM observe_interval_frames
+ST-0444	stats	cloudflare/src/observe/core/store.ts	1314	query	fn-min,select	no	SELECT MIN(received_at) AS at FROM observe_interval_frames
+ST-0445	stats	cloudflare/src/observe/core/store.ts	1315	query	fn-min,select	no	SELECT MIN(last_event_at) AS at FROM observe_event_evidence
+ST-0446	stats	cloudflare/src/observe/core/store.ts	1316	query	fn-min,select	no	SELECT MIN(last_received_at) AS at FROM observe_event_eviden
+ST-0447	stats	cloudflare/src/observe/core/store.ts	1324	query	fn-min,select	yes	SELECT MIN(at) AS at FROM
+ST-0448	stats	cloudflare/src/observe/core/store.ts	1333	query	fn-min,select	no	SELECT MIN(applied_at) AS at FROM observe_applied_flushes
+ST-0449	stats	cloudflare/src/observe/core/store.ts	1375	query	fn-coalesce,fn-count,fn-max,fn-min,group-by,having,is-null,join,left-join,limit,order-by,order-direction,select	no	SELECT i.fingerprint, i.name, i.operation, i.frame, i.state,
+ST-0450	stats	cloudflare/src/observe/core/store.ts	1399	query	select	no	SELECT digest FROM observe_artifacts WHERE version = ? AND f
+ST-0451	stats	cloudflare/src/observe/core/store.ts	1401	dml	insert,values-row	no	INSERT INTO observe_artifacts (version, file, digest, map, u
+ST-0452	stats	cloudflare/src/observe/core/store.ts	1407	query	select	no	SELECT map FROM observe_artifacts WHERE version = ? AND file
+ST-0453	stats	cloudflare/src/observe/core/store.ts	1412	query	limit,order-by,order-direction,select	no	SELECT version, frames FROM observe_occurrences WHERE finger
+ST-0454	stats	cloudflare/src/observe/core/store.ts	1425	query	fn-json_each,in-list,in-subquery,select	no	SELECT version, label FROM observe_version_labels WHERE vers
+ST-0455	stats	cloudflare/src/observe/core/store.ts	1459	query	fn-count,fn-json_each,group-by,in-list,in-subquery,order-by,select	yes	SELECT stage, label, version
+ST-0456	stats	cloudflare/src/observe/core/store.ts	1489	query	select	no	SELECT id, at_ms FROM observe_rollouts WHERE id = ?
+ST-0457	stats	cloudflare/src/observe/core/store.ts	1492	query	order-by,select	no	SELECT version FROM observe_rollout_shares WHERE rollout_id
+ST-0458	stats	cloudflare/src/observe/core/store.ts	1493	query	limit,order-by,order-direction,select	no	SELECT id FROM observe_rollouts WHERE at_ms < ? OR (at_ms =
+ST-0459	stats	cloudflare/src/observe/core/store.ts	1498	query	distinct,is-not-null,not-null,select,value-class-null	no	SELECT DISTINCT version FROM observe_invocations WHERE obser
+ST-0460	stats	cloudflare/src/observe/core/store.ts	1501	query	fn-min,select	no	SELECT MIN(observed_at) AS at FROM observe_invocations WHERE
+ST-0461	stats	cloudflare/src/observe/core/store.ts	1511	query	fn-count,fn-json_each,fn-min,fn-sum,group-by,having,in-list,in-subquery,is-null,join,limit,order-by,select,value-class-null	no	SELECT i.fingerprint, i.name, i.operation, i.frame, COUNT(*)
+ST-0462	stats	cloudflare/src/observe/core/store.ts	1520	query	fn-count,fn-json_each,fn-min,group-by,in-list,in-subquery,is-not-null,join,limit,not-null,order-by,select,value-class-null	no	SELECT i.fingerprint, i.name, i.operation, i.frame, COUNT(*)
+ST-0463	stats	cloudflare/src/observe/core/store.ts	1530	query	fn-count,fn-json_each,fn-sum,group-by,in-list,in-subquery,select	no	SELECT version, COUNT(*) AS requests, SUM(failed) AS failed
+ST-0464	stats	cloudflare/src/observe/core/store.ts	1560	query	is-null,limit,order-by,order-direction,select,value-class-null	yes	SELECT
+ST-0465	stats	cloudflare/src/observe/core/store.ts	1570	query	select	yes	SELECT 1 AS one FROM observe_issues i WHERE i.fingerprint =
+ST-0466	stats	cloudflare/src/observe/core/store.ts	1571	dml	case-expression,update	no	UPDATE observe_issues SET state = ?, state_at = ?, resolved_
+ST-0467	stats	cloudflare/src/observe/core/store.ts	1608	query	fn-count,fn-sum,is-null,limit,order-by,order-direction,select	yes	SELECT
+ST-0468	stats	cloudflare/src/observe/core/store.ts	1638	query	fn-coalesce,fn-sum,group-by,join,left-join,select	no	SELECT r.label, r.observed_at, r.wall_ms, r.failed, r.cpu_ms
+ST-0469	stats	cloudflare/src/observe/core/store.ts	1676	query	select	no	SELECT label, wall_ms, failed, cpu_ms FROM observe_invocatio
+ST-0470	stats	cloudflare/src/observe/core/store.ts	1698	query	limit,order-by,select	yes	SELECT
+ST-0471	stats	cloudflare/src/observe/core/store.ts	1702	query	order-by,select	yes	SELECT
+ST-0472	stats	cloudflare/src/observe/core/store.ts	1706	query	fn-json_extract,order-by,select	no	SELECT event_id, service, payload FROM observe_external_even
+ST-0473	stats	cloudflare/src/observe/core/store.ts	1738	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM observe_issues i WHERE i.state =
+ST-0474	stats	cloudflare/src/observe/core/store.ts	1743	query	fn-count,fn-max,fn-min,select	no	SELECT COUNT(*) AS n, MIN(observed_at) AS oldest, MAX(observ
+ST-0475	stats	cloudflare/src/observe/core/store.ts	1745	query	fn-count,fn-min,select	no	SELECT COUNT(*) AS n, MIN(observed_at) AS oldest FROM observ
+ST-0476	stats	cloudflare/src/observe/core/store.ts	1747	query	fn-max,fn-sum,group-by,order-by,order-direction,select	no	SELECT counter, reason, SUM(count) AS count, MAX(example) AS
+ST-0477	stats	cloudflare/src/observe/core/store.ts	1753	query	fn-sum,group-by,select	no	SELECT phase, SUM(runs) AS runs, SUM(invocations) AS invocat
+ST-0478	stats	cloudflare/src/observe/core/store.ts	1882	query	join,order-by,select	yes	SELECT bucket_at, version, operation, workload_class, count,
+ST-0479	stats	cloudflare/src/observe/core/store.ts	1891	query	fn-max,fn-sum,group-by,order-by,select	no	SELECT bucket_at, version, stage, outcome, SUM(count) AS cou
+ST-0480	stats	cloudflare/src/observe/core/store.ts	1896	query	fn-coalesce,fn-count,group-by,order-by,select	no	SELECT observed_at - observed_at % ? AS bucket_at, COALESCE(
+ST-0481	stats	cloudflare/src/observe/platform/query.ts	20	query	between,fn-count,fn-json_extract,fn-json_type,fn-max,fn-sum,group-by,in-list,join,limit,order-by,order-direction,select	yes	SELECT * FROM (WITH parsed AS MATERIALIZED
+ST-0482	stats	cloudflare/src/observe/platform/query.ts	50	query	fn-json_extract,limit,order-by,order-direction,select	no	SELECT payload FROM observe_external_events WHERE service =
+ST-0483	stats	cloudflare/src/projects/history.ts	102	query	limit,order-by,order-direction,select	no	SELECT at_ms, ok, detail FROM collector_runs ORDER BY id DES
+ST-0484	stats	cloudflare/src/projects/history.ts	103	query	limit,order-by,order-direction,select	no	SELECT at_ms FROM collector_runs WHERE ok = 1 ORDER BY id DE
+ST-0485	stats	cloudflare/src/projects/history.ts	114	query	limit,order-by,order-direction,select	no	SELECT id FROM collector_runs ORDER BY id DESC LIMIT 1
+ST-0486	stats	cloudflare/src/projects/history.ts	130	query	order-by,select	no	SELECT at_ms, ok, detail, rows_read, duration_ms FROM collec
+ST-0487	stats	cloudflare/src/projects/history.ts	288	query	cast,fn-count,fn-max,fn-min,fn-sum,group-by,select,value-class-affinity	yes	SELECT metric
+ST-0488	stats	cloudflare/src/projects/history.ts	316	query	order-by,select	no	SELECT at_ms FROM collector_runs WHERE ok = 1 AND at_ms >= ?
+ST-0489	stats	cloudflare/src/projects/queries.ts	31	query	select	no	SELECT toDate(timestamp) AS day, toHour(timestamp) AS hour
+ST-0490	stats	cloudflare/src/projects/queries.ts	75	query	select	no	SELECT toStartOfFiveMinutes(timestamp) AS bucket, status
+ST-0491	stats	cloudflare/src/projects/queries.ts	93	query	select	no	SELECT bucketName, toStartOfFiveMinutes(timestamp) AS bucket
+ST-0492	stats	cloudflare/src/projects/queries.ts	108	query	select	no	SELECT bucketName, toStartOfTenMinutes(usageReportTimestamp)
+ST-0493	stats	cloudflare/src/projects/queries.ts	123	query	select	no	SELECT toStartOfFiveMinutes(timestamp) AS bucket
+ST-0494	stats	cloudflare/src/projects/queries.ts	140	query	fn-max,select	no	SELECT databaseId, toStartOfTenMinutes(timestamp) AS bucket,
+ST-0495	stats	cloudflare/src/projects/queries.ts	154	query	fn-substring,select	yes	SELECT toStartOfFiveMinutes(timestamp) AS bucket, substring(
+ST-0496	stats	cloudflare/src/projects/queries.ts	211	query	select	no	SELECT bucketName, usageReportTimestamp AS bucket
+ST-0497	stats	cloudflare/src/projects/queries.ts	226	query	select	no	SELECT databaseId, timestamp AS bucket, databaseSizeBytes AS
+ST-0498	stats	cloudflare/src/projects/store.ts	25	ddl	column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_samples
+ST-0499	stats	cloudflare/src/projects/store.ts	32	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS project_samples_by_bucket ON proj
+ST-0500	stats	cloudflare/src/projects/store.ts	33	ddl	column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,if-not-exists,not-null,primary-key,strict,value-class-null,without-rowid	no	CREATE TABLE IF NOT EXISTS project_hours
+ST-0501	stats	cloudflare/src/projects/store.ts	40	ddl	create-index,if-not-exists,index	no	CREATE INDEX IF NOT EXISTS project_hours_by_hour ON project_
+ST-0502	stats	cloudflare/src/projects/store.ts	41	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,integer-primary-key,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE IF NOT EXISTS collector_runs
+ST-0503	stats	cloudflare/src/projects/store.ts	99	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO project_samples (project, metric, bucket_ms, val
+ST-0504	stats	cloudflare/src/projects/store.ts	126	query	in-list,select	yes	SELECT metric, bucket_ms, value FROM project_samples WHERE p
+ST-0505	stats	cloudflare/src/projects/store.ts	145	query	in-list,select	yes	SELECT metric, hour_ms, value FROM project_hours WHERE proje
+ST-0506	stats	cloudflare/src/projects/store.ts	183	query	group-by,in-list,select	yes	SELECT metric, (bucket_ms /
+ST-0507	stats	cloudflare/src/projects/store.ts	196	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO project_hours (project, metric, hour_ms, value)
+ST-0508	stats	cloudflare/src/projects/store.ts	210	dml	insert,values-row	no	INSERT INTO collector_runs (at_ms, ok, detail, rows_read, du
+ST-0509	stats	cloudflare/src/projects/store.ts	217	dml	delete,fn-max	no	DELETE FROM collector_runs WHERE id <= (SELECT MAX(id) FROM
+ST-0510	stats	cloudflare/src/projects/store.ts	223	dml	delete,in-list,in-subquery,limit	no	DELETE FROM project_samples WHERE (project, metric, bucket_m
+ST-0511	stats	cloudflare/src/projects/store.ts	230	dml	delete,in-list,in-subquery,limit	no	DELETE FROM project_hours WHERE (project, metric, hour_ms) I
+ST-0512	stats	cloudflare/test/cli-worker.test.ts	67	dml	delete	yes	DELETE FROM
+ST-0513	stats	cloudflare/test/cli/backup-resume.test.ts	29	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE samples(id INTEGER PRIMARY KEY)
+ST-0514	stats	cloudflare/test/cloudflare-sql.test.ts	13	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE plain (id INTEGER PRIMARY KEY, a TEXT)
+ST-0515	stats	cloudflare/test/cloudflare-sql.test.ts	14	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE indexed (id INTEGER PRIMARY KEY, a TEXT, b TEXT
+ST-0516	stats	cloudflare/test/cloudflare-sql.test.ts	15	ddl	create-index,index	no	CREATE INDEX indexed_a ON indexed (a)
+ST-0517	stats	cloudflare/test/cloudflare-sql.test.ts	16	ddl	create-index,index	no	CREATE INDEX indexed_b ON indexed (b)
+ST-0518	stats	cloudflare/test/cloudflare-sql.test.ts	18	dml	insert,values-row	no	INSERT INTO plain (id, a) VALUES (1
+ST-0519	stats	cloudflare/test/cloudflare-sql.test.ts	20	dml	insert,values-row	no	INSERT INTO indexed (id, a, b) VALUES (1
+ST-0520	stats	cloudflare/test/cloudflare-sql.test.ts	28	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)
+ST-0521	stats	cloudflare/test/cloudflare-sql.test.ts	29	dml	insert,values-row	no	INSERT INTO t (id, v) VALUES (1, 1), (2, 2), (3, 3), (4, 4)
+ST-0522	stats	cloudflare/test/cloudflare-sql.test.ts	30	query	select	no	SELECT v FROM t WHERE v > 1
+ST-0523	stats	cloudflare/test/cloudflare-sql.test.ts	31	dml	update	no	UPDATE t SET v = v + 1 WHERE id <= 2
+ST-0524	stats	cloudflare/test/cloudflare-sql.test.ts	32	query	select	no	SELECT v FROM t
+ST-0525	stats	cloudflare/test/cloudflare-sql.test.ts	42	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE samples_probe (id INTEGER PRIMARY KEY, received
+ST-0526	stats	cloudflare/test/cloudflare-sql.test.ts	43	ddl	create-index,index	no	CREATE INDEX samples_probe_time ON samples_probe (received_a
+ST-0527	stats	cloudflare/test/cloudflare-sql.test.ts	44	ddl	column-affinity,column-type-integer,create-table,rowid-table	no	CREATE TABLE audit_deleted (id INTEGER)
+ST-0528	stats	cloudflare/test/cloudflare-sql.test.ts	45	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER deleted AFTER DELETE ON samples_probe BEGIN I
+ST-0529	stats	cloudflare/test/cloudflare-sql.test.ts	46	dml	insert,values-row	no	INSERT INTO samples_probe (id, received_at_ms) VALUES (1, 1)
+ST-0530	stats	cloudflare/test/cloudflare-sql.test.ts	47	dml	delete	no	DELETE FROM samples_probe WHERE received_at_ms < ?
+ST-0531	stats	cloudflare/test/cloudflare-sql.test.ts	49	dml	insert,values-row	no	INSERT INTO samples_probe (id, received_at_ms) VALUES (5, 5)
+ST-0532	stats	cloudflare/test/cloudflare-sql.test.ts	50	dml	delete	no	DELETE FROM samples_probe WHERE received_at_ms >= ?
+ST-0533	stats	cloudflare/test/cloudflare-sql.test.ts	56	ddl	column-affinity,column-type-integer,create-table,rowid-table	no	CREATE TABLE audit_deleted2 (bucket_ms INTEGER)
+ST-0534	stats	cloudflare/test/cloudflare-sql.test.ts	57	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER project_samples_deleted AFTER DELETE ON proje
+ST-0535	stats	cloudflare/test/cloudflare-sql.test.ts	58	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER project_hours_deleted AFTER DELETE ON project
+ST-0536	stats	cloudflare/test/cloudflare-sql.test.ts	63	dml	insert,values-row	no	INSERT INTO project_samples (project, metric, bucket_ms, val
+ST-0537	stats	cloudflare/test/cloudflare-sql.test.ts	64	dml	insert,values-row	no	INSERT INTO project_hours (project, metric, hour_ms, value)
+ST-0538	stats	cloudflare/test/cloudflare-sql.test.ts	72	dml	insert,values-row	no	INSERT INTO t (id, v) VALUES (1, 1), (2, 2), (3, 3)
+ST-0539	stats	cloudflare/test/cost/report.test.ts	325	query	select	no	SELECT value FROM metrics WHERE project = ? AND
+ST-0540	stats	cloudflare/test/cost/report.test.ts	337	dml	update	no	UPDATE t SET v = v.next
+ST-0541	stats	cloudflare/test/deployments-api.test.ts	82	dml	insert,values-row	no	INSERT INTO project_deployments VALUES (?, ?, ?, ?, ?)
+ST-0542	stats	cloudflare/test/deployments-api.test.ts	83	dml	insert,values-row	no	INSERT INTO project_deployment_versions VALUES (?, ?, ?, ?,
+ST-0543	stats	cloudflare/test/deployments-api.test.ts	93	dml	update	no	UPDATE project_deployments SET at_ms = ?
+ST-0544	stats	cloudflare/test/deployments/core.test.ts	41	query	fn-total_changes,select	no	SELECT total_changes() AS n
+ST-0545	stats	cloudflare/test/deployments/core.test.ts	195	ddl	column-affinity,column-type-text,create-table,rowid-table	no	CREATE TABLE hosts (id TEXT)
+ST-0546	stats	cloudflare/test/deployments/core.test.ts	196	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0547	stats	cloudflare/test/deployments/core.test.ts	223	query	select	no	SELECT * FROM project_deployments
+ST-0548	stats	cloudflare/test/deployments/core.test.ts	230	query	fn-count,select	no	SELECT COUNT(*) AS n FROM project_deployments
+ST-0549	stats	cloudflare/test/deployments/core.test.ts	302	query	select	no	SELECT * FROM project_deployment_coverage
+ST-0550	stats	cloudflare/test/fixtures/profile/src/index.ts	40	ddl	column-affinity,column-type-integer,column-type-text,create-table,if-not-exists,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE IF NOT EXISTS ledger_rows (id INTEGER PRIMARY K
+ST-0551	stats	cloudflare/test/fixtures/profile/src/index.ts	49	dml	insert,values-row	no	INSERT INTO ledger_rows (value) VALUES (?)
+ST-0552	stats	cloudflare/test/fixtures/profile/src/index.ts	62	query	limit,order-by,select	no	SELECT id, value FROM ledger_rows ORDER BY id LIMIT ?
+ST-0553	stats	cloudflare/test/history.test.ts	321	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0554	stats	cloudflare/test/history.test.ts	324	dml	insert,values-row	no	INSERT INTO rollups (host_id, resolution, bucket_ms, coverag
+ST-0555	stats	cloudflare/test/history.test.ts	337	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0556	stats	cloudflare/test/history.test.ts	342	query	fn-count,like,select	no	SELECT count(*) AS count FROM samples WHERE seq LIKE
+ST-0557	stats	cloudflare/test/history.test.ts	382	query	fn-count,select	no	SELECT (SELECT count(*) FROM rollup_pending_hours WHERE host
+ST-0558	stats	cloudflare/test/history.test.ts	390	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0559	stats	cloudflare/test/history.test.ts	391	dml	insert,values-row	no	INSERT INTO rollups (host_id, resolution, bucket_ms, coverag
+ST-0560	stats	cloudflare/test/history.test.ts	392	dml	insert,values-row	no	INSERT INTO rollups (host_id, resolution, bucket_ms, coverag
+ST-0561	stats	cloudflare/test/history.test.ts	395	query	fn-count,select	no	SELECT (SELECT count(*) FROM samples WHERE host_id = ? AND s
+ST-0562	stats	cloudflare/test/ingest-load.ts	31	dml	insert,values-row	no	INSERT INTO hosts (host_id, name, token_hash, created_at_ms)
+ST-0563	stats	cloudflare/test/ingest-load.ts	82	query	order-by,select	no	SELECT * FROM samples ORDER BY host_id, boot_id, seq
+ST-0564	stats	cloudflare/test/ingest-load.ts	83	query	order-by,select	no	SELECT * FROM rollups ORDER BY host_id, resolution, bucket_m
+ST-0565	stats	cloudflare/test/ingest-load.ts	84	query	order-by,select	no	SELECT * FROM host_system ORDER BY host_id
+ST-0566	stats	cloudflare/test/ingest-load.ts	85	query	order-by,select	no	SELECT * FROM hosts ORDER BY host_id
+ST-0567	stats	cloudflare/test/ingest-load.ts	86	query	order-by,select	no	SELECT * FROM host_history_versions ORDER BY host_id
+ST-0568	stats	cloudflare/test/ingest-rows.test.ts	48	query	order-by,select	no	SELECT resolution, bucket_ms, coverage_ms, partial, payload
+ST-0569	stats	cloudflare/test/ingest-rows.test.ts	74	query	select	no	SELECT window_count, last_received_at_ms FROM hosts WHERE ho
+ST-0570	stats	cloudflare/test/ingest.test.ts	43	query	order-by,select	no	SELECT seq, payload FROM samples WHERE host_id = ? ORDER BY
+ST-0571	stats	cloudflare/test/ingest.test.ts	49	query	fn-count,select	no	SELECT count(*) AS count FROM samples
+ST-0572	stats	cloudflare/test/ingest.test.ts	151	query	order-by,select	no	SELECT seq, elapsed_ms, delta, payload FROM samples WHERE ho
+ST-0573	stats	cloudflare/test/ingest.test.ts	197	query	order-by,select	no	SELECT seq, elapsed_ms FROM samples WHERE host_id = ? ORDER
+ST-0574	stats	cloudflare/test/ingest.test.ts	209	query	distinct,select	no	SELECT DISTINCT boot_id FROM samples WHERE host_id = ?
+ST-0575	stats	cloudflare/test/ingest.test.ts	213	query	order-by,select	no	SELECT delta FROM samples WHERE host_id = ? ORDER BY mono_ms
+ST-0576	stats	cloudflare/test/ingest.test.ts	222	query	select	no	SELECT payload FROM host_system WHERE host_id = ?
+ST-0577	stats	cloudflare/test/ingest.test.ts	303	query	fn-count,select	no	SELECT (SELECT count(*) FROM hosts WHERE host_id = ?) AS hos
+ST-0578	stats	cloudflare/test/local/collection.test.ts	311	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name =
+ST-0579	stats	cloudflare/test/local/collection.test.ts	317	query	order-by,select	no	SELECT hour_ms, value FROM project_hours WHERE project = ? A
+ST-0580	stats	cloudflare/test/metrics/metrics.test.ts	81	query	select	no	SELECT payload FROM metric_scrapes WHERE sequence=1
+ST-0581	stats	cloudflare/test/metrics/metrics.test.ts	120	dml	insert,value-class-null,values-row	no	INSERT INTO metric_scrapes VALUES
+ST-0582	stats	cloudflare/test/metrics/metrics.test.ts	128	query	select	no	SELECT value FROM metric_meta WHERE key=
+ST-0583	stats	cloudflare/test/metrics/metrics.test.ts	132	query	fn-count,select	no	SELECT count(*) AS n FROM metric_scrapes WHERE expires_at <=
+ST-0584	stats	cloudflare/test/migration.test.ts	23	dml	insert,values-row	no	INSERT INTO hosts (host_id, name, token_hash, created_at_ms)
+ST-0585	stats	cloudflare/test/migration.test.ts	24	ddl	drop-table	no	DROP TABLE host_system
+ST-0586	stats	cloudflare/test/migration.test.ts	25	dml	update	no	UPDATE schema_version SET version = 2
+ST-0587	stats	cloudflare/test/migration.test.ts	28	query	select	no	SELECT name FROM hosts
+ST-0588	stats	cloudflare/test/migration.test.ts	30	query	fn-count,select	no	SELECT count(*) AS total FROM host_system
+ST-0589	stats	cloudflare/test/migration.test.ts	38	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0590	stats	cloudflare/test/migration.test.ts	39	ddl	drop-table	no	DROP TABLE project_samples
+ST-0591	stats	cloudflare/test/migration.test.ts	40	ddl	drop-table	no	DROP TABLE project_hours
+ST-0592	stats	cloudflare/test/migration.test.ts	41	ddl	drop-table	no	DROP TABLE collector_runs
+ST-0593	stats	cloudflare/test/migration.test.ts	42	dml	update	no	UPDATE schema_version SET version = 3
+ST-0594	stats	cloudflare/test/migration.test.ts	46	query	fn-count,select	no	SELECT count(*) AS total FROM samples
+ST-0595	stats	cloudflare/test/migration.test.ts	47	query	in-list,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0596	stats	cloudflare/test/migration.test.ts	60	dml	insert,values-row	no	INSERT INTO project_samples (project, metric, bucket_ms, val
+ST-0597	stats	cloudflare/test/migration.test.ts	61	dml	insert,values-row	no	INSERT INTO project_hours (project, metric, hour_ms, value)
+ST-0598	stats	cloudflare/test/migration.test.ts	64	dml	update	no	UPDATE schema_version SET version = 4
+ST-0599	stats	cloudflare/test/migration.test.ts	67	query	order-by,select	yes	SELECT metric FROM
+ST-0600	stats	cloudflare/test/migration.test.ts	81	dml	insert,values-row	no	INSERT INTO collector_runs (at_ms, ok, detail, rows_read, du
+ST-0601	stats	cloudflare/test/migration.test.ts	82	dml	insert,values-row	no	INSERT INTO collector_runs (at_ms, ok, detail, rows_read, du
+ST-0602	stats	cloudflare/test/migration.test.ts	83	dml	update	no	UPDATE schema_version SET version = 5
+ST-0603	stats	cloudflare/test/migration.test.ts	92	query	fn-count,select	no	SELECT count(*) AS total FROM collector_runs
+ST-0604	stats	cloudflare/test/migration.test.ts	98	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0605	stats	cloudflare/test/migration.test.ts	100	ddl	drop-table	no	DROP TABLE rollups
+ST-0606	stats	cloudflare/test/migration.test.ts	101	ddl	drop-index	no	DROP INDEX samples_by_received
+ST-0607	stats	cloudflare/test/migration.test.ts	102	dml	update	no	UPDATE schema_version SET version = 0
+ST-0608	stats	cloudflare/test/migration.test.ts	105	query	in-list,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name IN
+ST-0609	stats	cloudflare/test/migration.test.ts	114	ddl	drop-table	no	DROP TABLE service_deployments
+ST-0610	stats	cloudflare/test/migration.test.ts	115	ddl	drop-table	no	DROP TABLE services
+ST-0611	stats	cloudflare/test/migration.test.ts	116	dml	update	no	UPDATE schema_version SET version = 7
+ST-0612	stats	cloudflare/test/migration.test.ts	119	query	in-list,order-by,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0613	stats	cloudflare/test/migration.test.ts	120	query	pragma-table-info,select	no	SELECT name FROM pragma_table_info
+ST-0614	stats	cloudflare/test/migration.test.ts	121	query	select	no	SELECT host_id, name, token_hash FROM hosts
+ST-0615	stats	cloudflare/test/migration.test.ts	129	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE services
+ST-0616	stats	cloudflare/test/migration.test.ts	137	dml	insert,value-class-null,values-row	no	INSERT INTO services (name, token_hash, host_ids, health_url
+ST-0617	stats	cloudflare/test/migration.test.ts	138	dml	update	no	UPDATE schema_version SET version = 8
+ST-0618	stats	cloudflare/test/migration.test.ts	139	query	select	no	SELECT ingest_token_hash FROM services
+ST-0619	stats	cloudflare/test/migration.test.ts	142	query	select	no	SELECT name, token_hash, ingest_token_hash FROM services
+ST-0620	stats	cloudflare/test/migration.test.ts	149	dml	insert,values-row	no	INSERT INTO rollups (host_id, resolution, bucket_ms, coverag
+ST-0621	stats	cloudflare/test/migration.test.ts	150	ddl	drop-table	no	DROP TABLE rollup_pending_hours
+ST-0622	stats	cloudflare/test/migration.test.ts	151	dml	update	no	UPDATE schema_version SET version = 9
+ST-0623	stats	cloudflare/test/migration.test.ts	154	query	fn-count,select	no	SELECT count(*) AS total FROM rollup_pending_hours
+ST-0624	stats	cloudflare/test/migration.test.ts	155	query	select	no	SELECT resolution, bucket_ms FROM rollups
+ST-0625	stats	cloudflare/test/node-e2e/server.test.ts	87	query	fn-count,select	no	SELECT COUNT(*) AS samples FROM samples WHERE host_id = ?
+ST-0626	stats	cloudflare/test/node/accounting.test.ts	9	ddl	column-affinity,column-type-integer,column-type-text,create-table,rowid-table	no	CREATE TABLE audit_deleted (project TEXT, metric TEXT, bucke
+ST-0627	stats	cloudflare/test/node/accounting.test.ts	10	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER deleted AFTER DELETE ON project_samples BEGIN
+ST-0628	stats	cloudflare/test/node/accounting.test.ts	11	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER hours_deleted AFTER DELETE ON project_hours B
+ST-0629	stats	cloudflare/test/node/accounting.test.ts	24	dml	delete	no	DELETE FROM project_samples
+ST-0630	stats	cloudflare/test/node/accounting.test.ts	25	dml	delete	no	DELETE FROM project_hours
+ST-0631	stats	cloudflare/test/node/accounting.test.ts	26	dml	delete	no	DELETE FROM audit_deleted
+ST-0632	stats	cloudflare/test/node/accounting.test.ts	45	query	fn-count,select	no	SELECT COUNT(*) AS n FROM audit_deleted
+ST-0633	stats	cloudflare/test/node/accounting.test.ts	80	query	fn-count,select	no	SELECT COUNT(*) AS n FROM project_samples
+ST-0634	stats	cloudflare/test/node/accounting.test.ts	81	query	fn-count,select	no	SELECT COUNT(*) AS n FROM project_hours
+ST-0635	stats	cloudflare/test/node/accounting.test.ts	96	ddl	column-affinity,column-type-text,create-table,rowid-table	no	CREATE TABLE audit_samples (host_id TEXT, boot_id TEXT, seq
+ST-0636	stats	cloudflare/test/node/accounting.test.ts	97	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER deleted AFTER DELETE ON samples BEGIN INSERT
+ST-0637	stats	cloudflare/test/node/accounting.test.ts	110	query	fn-count,select	no	SELECT COUNT(*) AS n FROM audit_samples
+ST-0638	stats	cloudflare/test/node/deployment-summary.test.ts	15	dml	insert,values-row	no	INSERT INTO services (name, token_hash, ingest_token_hash, h
+ST-0639	stats	cloudflare/test/node/deployment-summary.test.ts	33	dml	update	no	UPDATE service_deployments SET payload = ? WHERE marker_id =
+ST-0640	stats	cloudflare/test/node/health-contract.test.ts	120	query	select	no	SELECT metric, value FROM project_samples WHERE project =
+ST-0641	stats	cloudflare/test/node/health-contract.test.ts	124	dml	update,value-class-null	no	UPDATE services SET health_url = NULL WHERE name =
+ST-0642	stats	cloudflare/test/node/health-contract.test.ts	173	query	fn-count,select	no	SELECT COUNT(*) AS n FROM service_probe_transitions WHERE se
+ST-0643	stats	cloudflare/test/node/health-contract.test.ts	174	query	fn-min,select	no	SELECT MIN(at_ms) AS at FROM service_probe_transitions WHERE
+ST-0644	stats	cloudflare/test/node/health-contract.test.ts	180	query	order-by,select	no	SELECT at_ms, status FROM service_probe_transitions WHERE se
+ST-0645	stats	cloudflare/test/node/health-contract.test.ts	182	query	select	no	SELECT at_ms FROM service_probe_transitions WHERE service =
+ST-0646	stats	cloudflare/test/node/health-contract.test.ts	188	query	order-by,select	no	SELECT at_ms, status FROM service_probe_transitions WHERE se
+ST-0647	stats	cloudflare/test/node/health-contract.test.ts	234	ddl	drop-table	no	DROP TABLE service_probe_results; DROP TABLE service_probe_r
+ST-0648	stats	cloudflare/test/node/health-contract.test.ts	234	ddl	drop-table	no	DROP TABLE service_probe_results; DROP TABLE service_probe_r
+ST-0649	stats	cloudflare/test/node/health-contract.test.ts	234	dml	update	no	DROP TABLE service_probe_results; DROP TABLE service_probe_r
+ST-0650	stats	cloudflare/test/node/health-contract.test.ts	234	dml	update,value-class-null	no	DROP TABLE service_probe_results; DROP TABLE service_probe_r
+ST-0651	stats	cloudflare/test/node/host-cadence.test.ts	212	query	fn-count,select	no	SELECT count(*) AS total FROM samples WHERE host_id = ?
+ST-0652	stats	cloudflare/test/node/host-cadence.test.ts	273	query	select	no	SELECT token_hash FROM hosts
+ST-0653	stats	cloudflare/test/node/host-retirement.test.ts	38	query	fn-count,select	yes	SELECT count(*) AS n FROM
+ST-0654	stats	cloudflare/test/node/host-retirement.test.ts	111	dml	update,value-class-null	no	UPDATE hosts SET revoked_at_ms = NULL
+ST-0655	stats	cloudflare/test/node/http-parity.test.ts	116	dml	update	no	UPDATE services SET token_hash = ?, ingest_token_hash = ? WH
+ST-0656	stats	cloudflare/test/node/http-parity.test.ts	142	query	fn-count,select	no	SELECT COUNT(*) AS count FROM service_deployments
+ST-0657	stats	cloudflare/test/node/ingest-admission.test.ts	14	query	fn-count,select	no	SELECT COUNT(*) AS n FROM samples WHERE host_id = ?
+ST-0658	stats	cloudflare/test/node/ingest-admission.test.ts	15	query	select	no	SELECT window_count AS n FROM hosts WHERE host_id = ?
+ST-0659	stats	cloudflare/test/node/observations.test.ts	55	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM
+ST-0660	stats	cloudflare/test/node/observations.test.ts	59	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_external_events
+ST-0661	stats	cloudflare/test/node/observations.test.ts	104	ddl	check-constraint,column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TRIGGER interrupt_migration BEFORE INSERT ON node_obs
+ST-0662	stats	cloudflare/test/node/observations.test.ts	104	ddl	trigger,trigger-before,trigger-insert,trigger-raise-abort	no	CREATE TRIGGER interrupt_migration BEFORE INSERT ON node_obs
+ST-0663	stats	cloudflare/test/node/observations.test.ts	110	ddl	drop-trigger	no	DROP TRIGGER interrupt_migration
+ST-0664	stats	cloudflare/test/node/observations.test.ts	149	ddl	column-affinity,column-type-integer,column-type-text,create-table,primary-key,rowid-table	no	CREATE TABLE services (name TEXT PRIMARY KEY, expected_produ
+ST-0665	stats	cloudflare/test/node/observations.test.ts	150	dml	insert,values-row	no	INSERT INTO services (name, expected_producers) VALUES (?, ?
+ST-0666	stats	cloudflare/test/node/observations.test.ts	167	dml	update	no	UPDATE services SET expected_producers = ? WHERE name = ?
+ST-0667	stats	cloudflare/test/node/observations.test.ts	171	dml	update,value-class-null	no	UPDATE services SET expected_producers = NULL WHERE name = ?
+ST-0668	stats	cloudflare/test/node/observations.test.ts	175	ddl	alter-table,not-null,value-class-null	no	ALTER TABLE services ADD COLUMN lifecycle TEXT NOT NULL DEFA
+ST-0669	stats	cloudflare/test/node/observations.test.ts	177	dml	update	no	UPDATE services SET lifecycle =
+ST-0670	stats	cloudflare/test/node/ports.test.ts	8	query	fn-count,select	yes	SELECT count(*) AS total FROM
+ST-0671	stats	cloudflare/test/node/ports.test.ts	18	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,strict,value-class-null	no	CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT NOT NULL) STR
+ST-0672	stats	cloudflare/test/node/ports.test.ts	25	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0673	stats	cloudflare/test/node/ports.test.ts	26	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0674	stats	cloudflare/test/node/ports.test.ts	35	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0675	stats	cloudflare/test/node/ports.test.ts	36	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0676	stats	cloudflare/test/node/ports.test.ts	37	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0677	stats	cloudflare/test/node/ports.test.ts	39	query	order-by,select	no	SELECT v FROM t ORDER BY id
+ST-0678	stats	cloudflare/test/node/ports.test.ts	47	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0679	stats	cloudflare/test/node/ports.test.ts	56	dml	insert,values-row	no	INSERT INTO t (v) VALUES
+ST-0680	stats	cloudflare/test/node/ports.test.ts	70	dml	insert,values-row	no	INSERT INTO t (v) VALUES (?)
+ST-0681	stats	cloudflare/test/node/raw-rows.test.ts	39	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0682	stats	cloudflare/test/node/release-upgrade.test.ts	36	dml	update	no	UPDATE hosts SET token_hash = ? WHERE host_id = ?
+ST-0683	stats	cloudflare/test/node/release-upgrade.test.ts	40	query	fn-min,select	no	SELECT min(elapsed_ms) AS elapsed FROM samples WHERE host_id
+ST-0684	stats	cloudflare/test/node/runtime.test.ts	35	query	fn-count,select	no	SELECT COUNT(*) AS n FROM native_runtime_samples
+ST-0685	stats	cloudflare/test/node/runtime.test.ts	68	dml	insert,values-row	no	INSERT INTO native_runtime_samples VALUES (?
+ST-0686	stats	cloudflare/test/node/runtime.test.ts	73	query	fn-count,fn-max,fn-min,select	no	SELECT COUNT(*) AS rows, MIN(at_ms) AS oldest, MAX(at_ms) AS
+ST-0687	stats	cloudflare/test/node/runtime.test.ts	96	dml	delete	no	DELETE FROM native_runtime_samples WHERE at_ms <=
+ST-0688	stats	cloudflare/test/node/runtime.test.ts	115	query	fn-min,select	no	SELECT MIN(at_ms) AS at FROM native_runtime_samples
+ST-0689	stats	cloudflare/test/node/self-frames.test.ts	61	query	order-by,select	no	SELECT payload FROM observe_interval_frames ORDER BY sequenc
+ST-0690	stats	cloudflare/test/node/service-comparison.test.ts	28	dml	update,value-class-null	no	UPDATE services SET health_url = NULL WHERE name = ?
+ST-0691	stats	cloudflare/test/node/service-comparison.test.ts	383	dml	delete,fn-json_extract	no	DELETE FROM observe_external_events WHERE event_at < ? AND j
+ST-0692	stats	cloudflare/test/node/service-comparison.test.ts	426	query	fn-count,select	no	SELECT COUNT(*) AS count FROM project_samples WHERE project
+ST-0693	stats	cloudflare/test/node/snapshot.test.ts	23	dml	insert,values-row	no	INSERT INTO hosts (host_id, name, token_hash, created_at_ms)
+ST-0694	stats	cloudflare/test/node/snapshot.test.ts	25	dml	insert,values-row	no	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_
+ST-0695	stats	cloudflare/test/node/snapshot.test.ts	27	dml	insert,values-row	no	INSERT INTO rollup_pending_hours (host_id, hour_ms) VALUES (
+ST-0696	stats	cloudflare/test/node/snapshot.test.ts	68	query	order-by,select	yes	SELECT * FROM
+ST-0697	stats	cloudflare/test/node/snapshot.test.ts	70	query	limit,order-by,order-direction,select	no	SELECT seq FROM samples ORDER BY seq DESC LIMIT 1
+ST-0698	stats	cloudflare/test/node/snapshot.test.ts	88	query	fn-count,select	no	SELECT COUNT(*) AS n FROM samples
+ST-0699	stats	cloudflare/test/node/snapshot.test.ts	127	dml	insert,values-row	no	INSERT INTO observe_version_labels (version, label, message,
+ST-0700	stats	cloudflare/test/node/snapshot.test.ts	135	query	order-by,select	no	SELECT * FROM observe_version_labels ORDER BY version
+ST-0701	stats	cloudflare/test/node/snapshot.test.ts	142	ddl	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE canonical_events (id TEXT PRIMARY KEY, payload
+ST-0702	stats	cloudflare/test/node/snapshot.test.ts	143	ddl	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE derived_cache (id TEXT PRIMARY KEY, payload TEX
+ST-0703	stats	cloudflare/test/node/snapshot.test.ts	146	dml	insert,values-row	no	INSERT INTO canonical_events VALUES
+ST-0704	stats	cloudflare/test/node/snapshot.test.ts	150	dml	insert,values-row	no	INSERT INTO derived_cache VALUES
+ST-0705	stats	cloudflare/test/node/snapshot.test.ts	151	dml	insert,values-row	no	INSERT INTO derived_cache VALUES
+ST-0706	stats	cloudflare/test/node/snapshot.test.ts	152	ddl	trigger,trigger-after,trigger-insert,trigger-new-old,values-row	no	CREATE TRIGGER rebuild_cache AFTER INSERT ON canonical_event
+ST-0707	stats	cloudflare/test/node/snapshot.test.ts	158	query	select	no	SELECT * FROM derived_cache
+ST-0708	stats	cloudflare/test/node/snapshot.test.ts	165	query	order-by,select	no	SELECT * FROM derived_cache ORDER BY id
+ST-0709	stats	cloudflare/test/node/snapshot.test.ts	165	query	order-by,select	no	SELECT * FROM derived_cache ORDER BY id
+ST-0710	stats	cloudflare/test/node/sql-meter.test.ts	8	ddl	column-affinity,column-type-integer,column-type-text,create-table,default-value,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT NOT N
+ST-0711	stats	cloudflare/test/node/sql-meter.test.ts	9	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE audit (id INTEGER PRIMARY KEY, item INTEGER NOT
+ST-0712	stats	cloudflare/test/node/sql-meter.test.ts	10	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE plain (id INTEGER PRIMARY KEY, label TEXT NOT N
+ST-0713	stats	cloudflare/test/node/sql-meter.test.ts	13	ddl	trigger,trigger-after,trigger-insert,trigger-new-old,values-row	no	CREATE TRIGGER items_inserted AFTER INSERT ON items BEGIN IN
+ST-0714	stats	cloudflare/test/node/sql-meter.test.ts	14	ddl	trigger,trigger-after,trigger-delete,trigger-new-old,values-row	no	CREATE TRIGGER items_deleted AFTER DELETE ON items BEGIN INS
+ST-0715	stats	cloudflare/test/node/sql-meter.test.ts	51	dml	insert,values-row	no	INSERT INTO items (label, n) VALUES (?, ?), (?, ?), (?, ?)
+ST-0716	stats	cloudflare/test/node/sql-meter.test.ts	52	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO items (label, n) VALUES (?, ?)
+ST-0717	stats	cloudflare/test/node/sql-meter.test.ts	53	dml	insert,on-conflict,upsert,values-row	no	INSERT INTO items (label, n) VALUES (?, 1) ON CONFLICT (labe
+ST-0718	stats	cloudflare/test/node/sql-meter.test.ts	54	dml	like,update	no	UPDATE items SET n = n + 10 WHERE label LIKE ? AND n < ?
+ST-0719	stats	cloudflare/test/node/sql-meter.test.ts	55	dml	update	no	UPDATE items SET n = 0 WHERE label = ?
+ST-0720	stats	cloudflare/test/node/sql-meter.test.ts	56	query	select	no	SELECT * FROM items
+ST-0721	stats	cloudflare/test/node/sql-meter.test.ts	58	dml	delete,returning	no	DELETE FROM items WHERE label = ? RETURNING 1
+ST-0722	stats	cloudflare/test/node/sql-meter.test.ts	59	dml	delete,like	no	DELETE FROM items WHERE label LIKE ? AND label <> ?
+ST-0723	stats	cloudflare/test/node/sql-meter.test.ts	60	dml	insert,values-row	no	INSERT INTO items (label) VALUES (?)
+ST-0724	stats	cloudflare/test/node/sql-meter.test.ts	61	dml	delete,like	no	DELETE FROM items WHERE label LIKE ?
+ST-0725	stats	cloudflare/test/node/sql-meter.test.ts	62	dml	insert,values-row	no	INSERT INTO plain (label) VALUES (?), (?)
+ST-0726	stats	cloudflare/test/node/sql-meter.test.ts	63	dml	delete	no	DELETE FROM plain WHERE label = ?
+ST-0727	stats	cloudflare/test/node/sql-meter.test.ts	82	query	fn-count,select	no	SELECT COUNT(*) AS n FROM audit
+ST-0728	stats	cloudflare/test/node/sql-meter.test.ts	107	dml	insert,values-row	no	INSERT INTO plain (label) VALUES (?)
+ST-0729	stats	cloudflare/test/node/sql-meter.test.ts	110	dml	delete,returning	no	DELETE FROM items RETURNING 1
+ST-0730	stats	cloudflare/test/node/sql-meter.test.ts	114	ddl	trigger,trigger-after,trigger-insert,trigger-new-old,values-row	no	CREATE TRIGGER plain_inserted AFTER INSERT ON plain BEGIN IN
+ST-0731	stats	cloudflare/test/node/sql-meter.test.ts	119	ddl	alter-table	no	ALTER TABLE plain RENAME TO renamed
+ST-0732	stats	cloudflare/test/node/sql-meter.test.ts	120	dml	insert,values-row	no	INSERT INTO renamed (label) VALUES (?)
+ST-0733	stats	cloudflare/test/node/sqlite-policy.test.ts	15	pragma	pragma-journal-mode	no	PRAGMA journal_mode
+ST-0734	stats	cloudflare/test/node/sqlite-policy.test.ts	16	pragma	pragma-synchronous	no	PRAGMA synchronous
+ST-0735	stats	cloudflare/test/node/sqlite-policy.test.ts	17	pragma	pragma-busy-timeout	no	PRAGMA busy_timeout
+ST-0736	stats	cloudflare/test/node/sqlite-policy.test.ts	18	pragma	pragma-locking-mode	no	PRAGMA locking_mode
+ST-0737	stats	cloudflare/test/node/sqlite-policy.test.ts	19	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE entries (id INTEGER PRIMARY KEY); INSERT INTO e
+ST-0738	stats	cloudflare/test/node/sqlite-policy.test.ts	19	dml	insert,values-row	no	CREATE TABLE entries (id INTEGER PRIMARY KEY); INSERT INTO e
+ST-0739	stats	cloudflare/test/node/sqlite-policy.test.ts	22	query	select	no	SELECT * FROM entries
+ST-0740	stats	cloudflare/test/node/storage-fallback.test.ts	9	ddl	attach	no	CREATE TABLE states.r2CombinedStorage (bucketName TEXT, usag
+ST-0741	stats	cloudflare/test/node/storage-fallback.test.ts	9	ddl	column-affinity,column-type-integer,column-type-text,create-table,rowid-table	no	CREATE TABLE states.r2CombinedStorage (bucketName TEXT, usag
+ST-0742	stats	cloudflare/test/node/storage-fallback.test.ts	9	ddl	column-affinity,column-type-integer,column-type-text,create-table,rowid-table	no	CREATE TABLE states.r2CombinedStorage (bucketName TEXT, usag
+ST-0743	stats	cloudflare/test/node/storage-fallback.test.ts	11	dml	insert,values-row	no	INSERT INTO states.r2CombinedStorage VALUES
+ST-0744	stats	cloudflare/test/node/storage-fallback.test.ts	13	dml	insert,values-row	no	INSERT INTO states.d1Storage VALUES (?, ?, ?)
+ST-0745	stats	cloudflare/test/observe-e2e/tail.test.ts	20	query	like,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0746	stats	cloudflare/test/observe-e2e/tail.test.ts	21	query	select	yes	SELECT * FROM
+ST-0747	stats	cloudflare/test/observe/application-rollups.test.ts	19	dml	insert,values-row	no	INSERT INTO observe_external_events VALUES
+ST-0748	stats	cloudflare/test/observe/application-rollups.test.ts	30	query	cast,fn-nullif,group-by,limit,order-by,order-direction,select,union-all,value-class-affinity,value-class-null	yes	SELECT * FROM (WITH events AS MATERIALIZED (SELECT event_at,
+ST-0749	stats	cloudflare/test/observe/application-rollups.test.ts	37	query	fn-count,fn-max,fn-min,fn-sum,group-by,order-by,order-direction,select	yes	SELECT operation, COUNT(*) AS events, SUM(outcome <>
+ST-0750	stats	cloudflare/test/observe/application-rollups.test.ts	42	dml	update	no	UPDATE observe_external_events SET payload =
+ST-0751	stats	cloudflare/test/observe/application-rollups.test.ts	43	ddl	create-table,rowid-table	no	CREATE TABLE accepted_events AS SELECT * FROM observe_applic
+ST-0752	stats	cloudflare/test/observe/application-rollups.test.ts	44	dml	delete,in-list	no	DELETE FROM observe_external_events WHERE event_id IN
+ST-0753	stats	cloudflare/test/observe/application-telemetry.test.ts	60	query	select,sqlite-schema	no	SELECT rootpage FROM sqlite_master WHERE name =
+ST-0754	stats	cloudflare/test/observe/application-telemetry.test.ts	84	query	select,sqlite-schema	no	SELECT rootpage FROM sqlite_master WHERE tbl_name =
+ST-0755	stats	cloudflare/test/observe/application-telemetry.test.ts	103	query	select,sqlite-schema	no	SELECT 1 FROM sqlite_master WHERE name = ?
+ST-0756	stats	cloudflare/test/observe/application-telemetry.test.ts	122	dml	insert	yes	INSERT INTO
+ST-0757	stats	cloudflare/test/observe/application-telemetry.test.ts	124	query	like,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name = ? OR name LIKE
+ST-0758	stats	cloudflare/test/observe/application-telemetry.test.ts	126	dml	insert	yes	INSERT INTO
+ST-0759	stats	cloudflare/test/observe/application-telemetry.test.ts	128	query	like,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name = ? OR name LIKE
+ST-0760	stats	cloudflare/test/observe/application-telemetry.test.ts	141	dml	update	no	UPDATE observe_external_events SET event_at = ?
+ST-0761	stats	cloudflare/test/observe/application-telemetry.test.ts	146	dml	delete	no	DELETE FROM observe_external_events
+ST-0762	stats	cloudflare/test/observe/application-telemetry.test.ts	149	query	select	yes	SELECT * FROM
+ST-0763	stats	cloudflare/test/observe/application-telemetry.test.ts	150	query	select	yes	SELECT * FROM
+ST-0764	stats	cloudflare/test/observe/application-telemetry.test.ts	160	dml	delete	no	DELETE FROM observe_external_events WHERE event_id =
+ST-0765	stats	cloudflare/test/observe/application-telemetry.test.ts	172	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM
+ST-0766	stats	cloudflare/test/observe/application-telemetry.test.ts	173	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM
+ST-0767	stats	cloudflare/test/observe/application-telemetry.test.ts	312	dml	delete,in-list,in-subquery,limit,order-by	no	DELETE FROM observe_occurrences WHERE id IN (SELECT id FROM
+ST-0768	stats	cloudflare/test/observe/count-buffer.test.ts	213	query	fn-coalesce,fn-sum,in-list,select	no	SELECT COALESCE(SUM(kept + sampled_out), 0) AS n FROM observ
+ST-0769	stats	cloudflare/test/observe/count-buffer.test.ts	288	query	order-by,select	no	SELECT trace_id, label FROM observe_invocations ORDER BY eve
+ST-0770	stats	cloudflare/test/observe/count-buffer.test.ts	301	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_applied_flushes
+ST-0771	stats	cloudflare/test/observe/count-buffer.test.ts	344	query	fn-sum,select	no	SELECT SUM(kept + sampled_out) AS observed FROM observe_coun
+ST-0772	stats	cloudflare/test/observe/count-buffer.test.ts	347	query	fn-sum,select	no	SELECT SUM(kept) AS n FROM observe_count_entries
+ST-0773	stats	cloudflare/test/observe/count-buffer.test.ts	384	query	fn-sum,group-by,select	no	SELECT outcome, SUM(sampled_out) AS n FROM observe_count_ent
+ST-0774	stats	cloudflare/test/observe/counts.test.ts	119	query	fn-sum,group-by,select	no	SELECT stage, outcome, route, operation, SUM(kept) AS kept,
+ST-0775	stats	cloudflare/test/observe/counts.test.ts	153	query	select	no	SELECT 1 FROM observe_outcomes
+ST-0776	stats	cloudflare/test/observe/counts.test.ts	154	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_invocations WHERE failed =
+ST-0777	stats	cloudflare/test/observe/counts.test.ts	193	query	select	no	SELECT 1 FROM observe_invocations
+ST-0778	stats	cloudflare/test/observe/counts.test.ts	195	query	fn-sum,select	no	SELECT SUM(kept) AS kept, SUM(sampled_out) AS sampled_out FR
+ST-0779	stats	cloudflare/test/observe/counts.test.ts	197	query	select	no	SELECT untraced FROM observe_counts
+ST-0780	stats	cloudflare/test/observe/counts.test.ts	210	query	select	no	SELECT 1 FROM observe_counts
+ST-0781	stats	cloudflare/test/observe/counts.test.ts	211	query	fn-sum,group-by,select	no	SELECT outcome, SUM(count) AS count FROM observe_outcomes GR
+ST-0782	stats	cloudflare/test/observe/counts.test.ts	227	query	fn-sum,group-by,order-by,select	no	SELECT outcome, route, SUM(sampled_out) AS sampled_out FROM
+ST-0783	stats	cloudflare/test/observe/counts.test.ts	243	query	fn-sum,group-by,select	no	SELECT route, SUM(sampled_out) AS sampled_out FROM observe_c
+ST-0784	stats	cloudflare/test/observe/counts.test.ts	262	query	fn-sum,select	no	SELECT SUM(sampled_out) AS n FROM observe_count_entries
+ST-0785	stats	cloudflare/test/observe/counts.test.ts	268	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-json_valid,integer-primary-key,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_counts (bucket_at INTEGER PRIMARY KEY,
+ST-0786	stats	cloudflare/test/observe/counts.test.ts	269	ddl	fn-json_each,fn-json_extract,view	no	CREATE VIEW observe_count_entries AS SELECT c.bucket_at AS b
+ST-0787	stats	cloudflare/test/observe/counts.test.ts	273	dml	insert,values-row	no	INSERT INTO observe_counts (bucket_at, untraced, flushes, en
+ST-0788	stats	cloudflare/test/observe/counts.test.ts	311	query	select	no	SELECT bucket_at FROM observe_counts
+ST-0789	stats	cloudflare/test/observe/counts.test.ts	481	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_counts
+ST-0790	stats	cloudflare/test/observe/counts.test.ts	482	query	fn-sum,select	no	SELECT SUM(flushes) AS n FROM observe_counts
+ST-0791	stats	cloudflare/test/observe/counts.test.ts	484	query	select	no	SELECT bucket_at, stage, outcome, route, operation, kept, sa
+ST-0792	stats	cloudflare/test/observe/counts.test.ts	489	query	fn-sum,select	no	SELECT SUM(kept + sampled_out) AS n FROM observe_count_entri
+ST-0793	stats	cloudflare/test/observe/counts.test.ts	498	query	select	no	SELECT route, sampled_out FROM observe_count_entries
+ST-0794	stats	cloudflare/test/observe/counts.test.ts	540	query	fn-sum,group-by,select	no	SELECT outcome, SUM(kept) AS kept, SUM(sampled_out) AS sampl
+ST-0795	stats	cloudflare/test/observe/counts.test.ts	549	query	fn-sum,select	no	SELECT SUM(kept + sampled_out) AS n FROM observe_count_entri
+ST-0796	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	1	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_application_projection
+ST-0797	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	11	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_application_rollups
+ST-0798	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	18	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_applied_flushes
+ST-0799	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	22	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE observe_artifacts
+ST-0800	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	30	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-json_valid,integer-primary-key,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_counts
+ST-0801	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	36	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_external_events
+ST-0802	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	45	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_health_events
+ST-0803	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	53	ddl	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_ingest_windows
+ST-0804	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	59	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_invocations
+ST-0805	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	77	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_issues
+ST-0806	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	85	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE observe_occurrences
+ST-0807	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	102	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_operations
+ST-0808	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	137	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_outcomes
+ST-0809	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	150	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,integer-primary-key,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE observe_profile
+ST-0810	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	164	ddl	column-affinity,column-type-real,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_rollout_shares
+ST-0811	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	170	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_rollouts
+ST-0812	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	177	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_version_labels
+ST-0813	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	183	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_write_cost
+ST-0814	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	210	ddl	between,case-expression,composite-index,create-index,expression-index,fn-json_extract,fn-json_type,index	no	CREATE INDEX observe_external_events_covering ON observe_ext
+ST-0815	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	211	ddl	create-index,index	no	CREATE INDEX observe_external_events_event_at ON observe_ext
+ST-0816	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	212	ddl	create-index,index	no	CREATE INDEX observe_external_events_received_at ON observe_
+ST-0817	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	213	ddl	composite-index,create-index,index	no	CREATE INDEX observe_external_events_time ON observe_externa
+ST-0818	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	214	ddl	create-index,index	no	CREATE INDEX observe_invocations_time ON observe_invocations
+ST-0819	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	215	ddl	create-index,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX observe_invocations_trace ON observe_invocation
+ST-0820	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	216	ddl	composite-index,create-index,index	no	CREATE INDEX observe_occurrences_issue ON observe_occurrence
+ST-0821	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	217	ddl	create-index,index	no	CREATE INDEX observe_occurrences_time ON observe_occurrences
+ST-0822	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	218	ddl	create-index,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX observe_occurrences_trace ON observe_occurrence
+ST-0823	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	219	ddl	create-index,index	no	CREATE INDEX observe_profile_time ON observe_profile (observ
+ST-0824	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	220	ddl	create-index,index	no	CREATE INDEX observe_rollouts_time ON observe_rollouts (at_m
+ST-0825	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	221	ddl	trigger,trigger-after,trigger-delete,trigger-new-old	no	CREATE TRIGGER observe_projection_delete AFTER DELETE ON obs
+ST-0826	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	222	ddl	between,case-expression,fn-coalesce,fn-json_extract,fn-json_type,trigger,trigger-after,trigger-insert,trigger-new-old,trigger-when,values-row	no	CREATE TRIGGER observe_projection_insert AFTER INSERT ON obs
+ST-0827	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	223	ddl	between,case-expression,fn-coalesce,fn-json_extract,fn-json_type,trigger,trigger-after,trigger-new-old,trigger-update,trigger-when,values-row	no	CREATE TRIGGER observe_projection_update AFTER UPDATE ON obs
+ST-0828	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	224	ddl	between,case-expression,fn-coalesce,fn-max,fn-min,fn-nullif,fn-sum,group-by,insert-select,is-not-null,not-null,subquery,trigger,trigger-after,trigger-delete,trigger-new-old,trigger-when,value-class-null	no	CREATE TRIGGER observe_rollup_delete AFTER DELETE ON observe
+ST-0829	stats	cloudflare/test/observe/fixtures/store-before-external-retention.sql	227	ddl	between,case-expression,fn-coalesce,fn-max,fn-min,fn-nullif,insert-select,is-not-null,is-null,not-null,on-conflict,trigger,trigger-after,trigger-insert,trigger-new-old,trigger-when	no	CREATE TRIGGER observe_rollup_insert AFTER INSERT ON observe
+ST-0830	stats	cloudflare/test/observe/frame-digests.test.ts	130	dml	update	no	UPDATE observe_external_retention SET removed_through = ? WH
+ST-0831	stats	cloudflare/test/observe/frame-digests.test.ts	152	query	order-by,select	no	SELECT * FROM observe_frame_digests ORDER BY service, produc
+ST-0832	stats	cloudflare/test/observe/frame-digests.test.ts	155	ddl	drop-trigger	no	DROP TRIGGER observe_frame_digest_insert
+ST-0833	stats	cloudflare/test/observe/frame-digests.test.ts	156	ddl	drop-trigger	no	DROP TRIGGER observe_frame_digest_delete
+ST-0834	stats	cloudflare/test/observe/frame-digests.test.ts	157	ddl	drop-table	no	DROP TABLE observe_frame_digests
+ST-0835	stats	cloudflare/test/observe/frame-digests.test.ts	160	dml	delete	no	DELETE FROM observe_interval_frames WHERE producer_id =
+ST-0836	stats	cloudflare/test/observe/frame-digests.test.ts	163	query	select	no	SELECT * FROM observe_interval_frames
+ST-0837	stats	cloudflare/test/observe/frame-digests.test.ts	180	query	order-by,select	yes	SELECT * FROM
+ST-0838	stats	cloudflare/test/observe/frame-digests.test.ts	218	dml	delete	yes	DELETE FROM
+ST-0839	stats	cloudflare/test/observe/frame-digests.test.ts	223	query	like,select,sqlite-schema	no	SELECT 1 FROM sqlite_master WHERE type =
+ST-0840	stats	cloudflare/test/observe/frame-digests.test.ts	224	dml	delete	no	DELETE FROM observe_interval_frames WHERE producer_id =
+ST-0841	stats	cloudflare/test/observe/frame-retention.test.ts	21	dml	update	no	UPDATE observe_interval_frames SET payload_bytes = ? WHERE s
+ST-0842	stats	cloudflare/test/observe/frame-retention.test.ts	24	query	order-by,select	no	SELECT sequence FROM observe_interval_frames ORDER BY sequen
+ST-0843	stats	cloudflare/test/observe/incident.test.ts	68	dml	insert,values-row	no	INSERT INTO observe_application_rollups (service, resolution
+ST-0844	stats	cloudflare/test/observe/incident.test.ts	70	dml	insert,values-row	no	INSERT INTO observe_event_evidence (service, producer_id, sa
+ST-0845	stats	cloudflare/test/observe/ingest.test.ts	63	dml	insert	no	INSERT INTO observe_external_events
+ST-0846	stats	cloudflare/test/observe/ingest.test.ts	556	dml	insert	no	INSERT INTO observe_interval_frames
+ST-0847	stats	cloudflare/test/observe/ingest.test.ts	615	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_event_evidence WHERE sampl
+ST-0848	stats	cloudflare/test/observe/ingest.test.ts	616	query	select	no	SELECT producer_id, sampled_out, first_event_at, last_event_
+ST-0849	stats	cloudflare/test/observe/ingest.test.ts	644	query	select	no	SELECT producer_id, sampled_out, first_event_at, last_event_
+ST-0850	stats	cloudflare/test/observe/ingest.test.ts	725	query	select	no	SELECT producer_id, sampled_out, first_event_at, last_event_
+ST-0851	stats	cloudflare/test/observe/ingest.test.ts	824	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_interval_frames
+ST-0852	stats	cloudflare/test/observe/ingest.test.ts	825	query	cast,fn-coalesce,fn-length,fn-sum,select,value-class-affinity	no	SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS by
+ST-0853	stats	cloudflare/test/observe/ingest.test.ts	827	query	fn-sum,select	no	SELECT SUM(count) AS count FROM observe_health_events WHERE
+ST-0854	stats	cloudflare/test/observe/measure.ts	40	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM
+ST-0855	stats	cloudflare/test/observe/measure.ts	63	query	fn-count,select	no	SELECT COUNT(DISTINCT bucket_at) AS n FROM observe_write_cos
+ST-0856	stats	cloudflare/test/observe/operations.test.ts	141	query	select	no	SELECT * FROM observe_operations
+ST-0857	stats	cloudflare/test/observe/operations.test.ts	157	query	select	no	SELECT bucket_at, count, lag_ms_max, lag_ms_sum FROM observe
+ST-0858	stats	cloudflare/test/observe/operations.test.ts	170	query	order-by,select	no	SELECT operation, workload_class, count FROM observe_operati
+ST-0859	stats	cloudflare/test/observe/operations.test.ts	171	query	fn-count,select	no	SELECT COUNT(DISTINCT bucket_at) AS n FROM observe_operation
+ST-0860	stats	cloudflare/test/observe/operations.test.ts	182	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_operations
+ST-0861	stats	cloudflare/test/observe/operations.test.ts	196	dml	insert,values-row	no	INSERT INTO observe_operations (bucket_at, version, operatio
+ST-0862	stats	cloudflare/test/observe/operations.test.ts	197	dml	insert,values-row	no	INSERT INTO observe_operations (bucket_at, version, operatio
+ST-0863	stats	cloudflare/test/observe/operations.test.ts	201	query	select	no	SELECT count, persisted FROM observe_operations
+ST-0864	stats	cloudflare/test/observe/operations.test.ts	219	ddl	drop-table	no	DROP TABLE observe_operations
+ST-0865	stats	cloudflare/test/observe/operations.test.ts	220	query	order-by,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0866	stats	cloudflare/test/observe/operations.test.ts	222	query	fn-count,select	yes	SELECT COUNT(*) AS n FROM
+ST-0867	stats	cloudflare/test/observe/operations.test.ts	234	query	select	no	SELECT 1 FROM observe_operations
+ST-0868	stats	cloudflare/test/observe/operations.test.ts	237	query	insert-select,recursive-cte,select,union-all	yes	INSERT INTO observe_operations (bucket_at, version, operatio
+ST-0869	stats	cloudflare/test/observe/outcomes.test.ts	29	query	order-by,select	no	SELECT * FROM observe_outcomes ORDER BY outcome, route, stag
+ST-0870	stats	cloudflare/test/observe/outcomes.test.ts	125	ddl	drop-table	no	DROP TABLE observe_outcomes
+ST-0871	stats	cloudflare/test/observe/outcomes.test.ts	144	query	insert-select,recursive-cte,select,union-all	yes	INSERT INTO observe_outcomes (bucket_at, version, stage, out
+ST-0872	stats	cloudflare/test/observe/producer-package.test.ts	135	query	select	no	SELECT * FROM observe_external_producers
+ST-0873	stats	cloudflare/test/observe/store-expiry.test.ts	29	query	select	no	SELECT event_id FROM observe_external_events
+ST-0874	stats	cloudflare/test/observe/store-expiry.test.ts	48	query	select	no	SELECT * FROM observe_application_rollups
+ST-0875	stats	cloudflare/test/observe/store-expiry.test.ts	58	query	fn-coalesce,fn-hex,fn-json_object,fn-substr,fn-zeroblob,insert-select,recursive-cte,select,union-all	no	SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
+ST-0876	stats	cloudflare/test/observe/store-expiry.test.ts	64	query	order-by,select	no	SELECT event_id FROM observe_application_projection WHERE op
+ST-0877	stats	cloudflare/test/observe/store-expiry.test.ts	105	query	select	no	SELECT removed_through FROM observe_external_retention WHERE
+ST-0878	stats	cloudflare/test/observe/store-expiry.test.ts	129	dml	delete,in-list	no	DELETE FROM observe_external_events WHERE event_id IN
+ST-0879	stats	cloudflare/test/observe/store-expiry.test.ts	146	query	fn-json_object,insert-select,recursive-cte,select,union-all	no	INSERT INTO observe_external_events SELECT
+ST-0880	stats	cloudflare/test/observe/store-expiry.test.ts	147	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_application_rollups WHERE
+ST-0881	stats	cloudflare/test/observe/store-expiry.test.ts	150	query	select	no	SELECT 1 FROM observe_application_rollups WHERE resolution =
+ST-0882	stats	cloudflare/test/observe/store-expiry.test.ts	213	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_external_events (service TEXT NOT NULL,
+ST-0883	stats	cloudflare/test/observe/store-expiry.test.ts	214	dml	insert,values-row	no	INSERT INTO observe_external_events VALUES
+ST-0884	stats	cloudflare/test/observe/store-expiry.test.ts	219	query	in-list,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name IN
+ST-0885	stats	cloudflare/test/observe/store-migration.test.ts	18	dml	insert,values-row	no	INSERT INTO observe_external_events VALUES (?, ?, ?, ?
+ST-0886	stats	cloudflare/test/observe/store-migration.test.ts	23	query	order-by,select,sqlite-schema	no	SELECT type, name, sql FROM sqlite_master ORDER BY type, nam
+ST-0887	stats	cloudflare/test/observe/store-migration.test.ts	29	query	fn-count,fn-max,fn-min,fn-sum,group-by,order-by,order-direction,select	no	SELECT operation, COUNT(*) AS events, SUM(outcome <>
+ST-0888	stats	cloudflare/test/observe/store-migration.test.ts	34	query	order-by,select	no	SELECT * FROM observe_external_retention ORDER BY service
+ST-0889	stats	cloudflare/test/observe/store-migration.test.ts	35	query	fn-count,fn-octet_length,fn-sum,group-by,order-by,select	no	SELECT service, COUNT(*) AS events, SUM(octet_length(payload
+ST-0890	stats	cloudflare/test/observe/store-migration.test.ts	64	query	fn-json_object,insert-select,recursive-cte,select,union-all	no	INSERT INTO observe_external_events SELECT
+ST-0891	stats	cloudflare/test/observe/store.test.ts	97	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE observe_health (bucket_at INTEGER PRIMARY KEY,
+ST-0892	stats	cloudflare/test/observe/store.test.ts	98	dml	insert,values-row	yes	INSERT INTO observe_health VALUES
+ST-0893	stats	cloudflare/test/observe/store.test.ts	106	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name =
+ST-0894	stats	cloudflare/test/observe/store.test.ts	111	dml	insert	no	INSERT INTO observe_issues
+ST-0895	stats	cloudflare/test/observe/store.test.ts	169	query	fn-sum,select	no	SELECT SUM(occurrence_total) AS total FROM observe_issues
+ST-0896	stats	cloudflare/test/observe/store.test.ts	239	dml	delete	no	DELETE FROM observe_occurrences
+ST-0897	stats	cloudflare/test/observe/store.test.ts	255	dml	delete,in-list,in-subquery,limit	no	DELETE FROM observe_issues WHERE fingerprint IN (SELECT fing
+ST-0898	stats	cloudflare/test/observe/store.test.ts	276	ddl	alter-table	yes	ALTER TABLE observe_issues DROP COLUMN
+ST-0899	stats	cloudflare/test/observe/store.test.ts	286	dml	update,value-class-null	no	UPDATE observe_issues SET occurrence_total = NULL, first_see
+ST-0900	stats	cloudflare/test/observe/store.test.ts	493	query	order-by,select	no	SELECT id FROM observe_rollouts ORDER BY at_ms
+ST-0901	stats	cloudflare/test/observe/store.test.ts	494	query	fn-count,select	no	SELECT COUNT(*) AS n FROM observe_rollout_shares WHERE rollo
+ST-0902	stats	cloudflare/test/observe/store.test.ts	500	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_issues (fingerprint TEXT PRIMARY KEY, n
+ST-0903	stats	cloudflare/test/observe/store.test.ts	501	dml	insert,value-class-null,values-row	no	INSERT INTO observe_issues VALUES
+ST-0904	stats	cloudflare/test/observe/store.test.ts	511	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE observe_occurrences
+ST-0905	stats	cloudflare/test/observe/store.test.ts	518	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,value-class-null,without-rowid	no	CREATE TABLE observe_issues (fingerprint TEXT PRIMARY KEY, n
+ST-0906	stats	cloudflare/test/observe/store.test.ts	520	dml	insert,value-class-null,values-row	yes	INSERT INTO observe_issues VALUES
+ST-0907	stats	cloudflare/test/observe/store.test.ts	521	dml	insert,value-class-null,values-row	yes	INSERT INTO observe_occurrences VALUES (7
+ST-0908	stats	cloudflare/test/observe/store.test.ts	522	dml	insert,value-class-null,values-row	yes	INSERT INTO observe_occurrences VALUES (12
+ST-0909	stats	cloudflare/test/observe/store.test.ts	524	query	order-by,select	no	SELECT * FROM observe_occurrences ORDER BY id
+ST-0910	stats	cloudflare/test/observe/store.test.ts	528	query	order-by,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type =
+ST-0911	stats	cloudflare/test/observe/store.test.ts	531	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name =
+ST-0912	stats	cloudflare/test/observe/store.test.ts	537	query	order-by,select	no	SELECT id, source FROM observe_occurrences ORDER BY id
+ST-0913	stats	cloudflare/test/observe/two-service-trace.test.ts	139	query	fn-count,group-by,order-by,select	no	SELECT service, COUNT(*) AS n FROM observe_external_events G
+ST-0914	stats	cloudflare/test/observe/workloads.test.ts	27	dml	insert,values-row	no	INSERT INTO observe_external_events (event_id, service, rece
+ST-0915	stats	cloudflare/test/observe/workloads.test.ts	88	dml	delete	no	DELETE FROM observe_external_events WHERE service =
+ST-0916	stats	cloudflare/test/operations.test.ts	224	dml	insert,values-row	no	INSERT INTO project_samples (project, metric, bucket_ms, val
+ST-0917	stats	cloudflare/test/projects-api.test.ts	331	dml	delete	no	DELETE FROM collector_runs
+ST-0918	stats	cloudflare/test/projects-collector.test.ts	92	query	order-by,select	no	SELECT ok FROM collector_runs ORDER BY id
+ST-0919	stats	cloudflare/test/projects-collector.test.ts	93	query	select	no	SELECT rows_read FROM collector_runs
+ST-0920	stats	cloudflare/test/projects-collector.test.ts	108	query	fn-sum,select	no	SELECT SUM(value) AS value FROM project_samples WHERE metric
+ST-0921	stats	cloudflare/test/projects-collector.test.ts	158	query	select	no	SELECT *\n  FROM big_read
+ST-0922	stats	cloudflare/test/projects-collector.test.ts	159	dml	update	no	UPDATE hot   SET a = ?
+ST-0923	stats	cloudflare/test/projects-collector.test.ts	161	dml	insert,values-row	yes	INSERT INTO t
+ST-0924	stats	cloudflare/test/projects-collector.test.ts	245	query	fn-count,select	no	SELECT count(*) AS total FROM project_samples
+ST-0925	stats	cloudflare/test/projects-collector.test.ts	246	query	fn-count,select	no	SELECT count(*) AS total FROM project_hours
+ST-0926	stats	cloudflare/test/projects-collector.test.ts	247	query	select	no	SELECT ok, detail FROM collector_runs
+ST-0927	stats	cloudflare/test/projects-collector.test.ts	257	query	select	no	SELECT ok, detail FROM collector_runs WHERE ok = 0
+ST-0928	stats	cloudflare/test/projects-collector.test.ts	291	query	fn-count,select	no	SELECT count(*) AS total FROM collector_runs WHERE ok = 0
+ST-0929	stats	cloudflare/test/projects-probes.test.ts	133	query	like,order-by,select	no	SELECT metric, value FROM project_samples WHERE metric LIKE
+ST-0930	stats	cloudflare/test/projects-probes.test.ts	144	query	fn-count,like,select	no	SELECT count(*) AS total FROM project_samples WHERE metric L
+ST-0931	stats	cloudflare/test/projects-store.test.ts	35	query	select	no	SELECT value FROM project_hours WHERE project =
+ST-0932	stats	cloudflare/test/projects-store.test.ts	61	query	select	no	SELECT value FROM project_samples WHERE bucket_ms = ?
+ST-0933	stats	cloudflare/test/projects-store.test.ts	161	query	fn-count,select	no	SELECT count(*) AS total FROM project_hours WHERE hour_ms >=
+ST-0934	stats	cloudflare/test/projects-store.test.ts	171	query	order-by,select	no	SELECT at_ms FROM collector_runs ORDER BY id
+ST-0935	stats	cloudflare/test/services.test.ts	42	query	fn-count,select	no	SELECT COUNT(*) AS count FROM service_deployments WHERE serv
+ST-0936	stats	cloudflare/test/services.test.ts	105	query	select	no	SELECT token_hash, ingest_token_hash FROM services WHERE nam
+ST-0937	stats	cloudflare/test/ui/dashboard.spec.ts	149	query	select	no	SELECT * FROM big_read
+ST-0938	stats	cloudflare/test/ui/dashboard.spec.ts	150	dml	insert,values-row	no	INSERT INTO log VALUES (?)
+ST-0939	stats	cloudflare/test/ui/services.spec.ts	114	dml	update,value-class-null	no	UPDATE services SET health_url = NULL WHERE name =
+ST-0940	stats	deploy/native/drop-frame-digests.mjs	7	ddl	drop-trigger	no	DROP TRIGGER IF EXISTS observe_frame_digest_insert
+ST-0941	stats	deploy/native/drop-frame-digests.mjs	8	ddl	drop-trigger	no	DROP TRIGGER IF EXISTS observe_frame_digest_delete
+ST-0942	stats	deploy/native/drop-frame-digests.mjs	9	ddl	drop-table	no	DROP TABLE IF EXISTS observe_frame_digests
+ST-0943	stats	deploy/native/drop-frame-digests.mjs	11	query	in-list,order-by,select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE name IN
+ST-0944	stats	deploy/node/restore-registrations.mjs	19	query	select,sqlite-schema	no	SELECT name FROM sqlite_master WHERE type=
+ST-0945	stats	deploy/node/restore-registrations.mjs	20	query	fn-count,select	no	SELECT count(*) AS n FROM hosts
+ST-0946	stats	deploy/node/restore-registrations.mjs	20	query	fn-count,select	no	SELECT count(*) AS n FROM hosts
+ST-0947	stats	deploy/orange/fixtures/lifecycle.mjs	7	ddl	column-affinity,column-type-text,create-table,if-not-exists,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS records (identity TEXT PRIMARY KE
+ST-0948	stats	deploy/orange/fixtures/lifecycle.mjs	17	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO records VALUES (?, ?)
+ST-0949	stats	deploy/orange/fixtures/lifecycle.mjs	18	query	order-by,select	no	SELECT identity, value FROM records ORDER BY identity
+ST-0950	stats	deploy/orange/fixtures/lifecycle.mjs	27	dml	insert,insert-or-ignore,values-row	no	INSERT OR IGNORE INTO records VALUES
+LP-0001	laputa	mirror/src/db.rs	103	api	api-bind-params,api-execute-prepared,rusqlite	no	conn.execute("DELETE FROM registration_authority
+LP-0002	laputa	mirror/src/db.rs	103	dml	delete,fn-datetime,in-list,in-subquery	no	DELETE FROM registration_authority WHERE session_id IN (SELE
+LP-0003	laputa	mirror/src/db.rs	104	dml	delete,fn-datetime	no	DELETE FROM sessions WHERE datetime
+LP-0004	laputa	mirror/src/db.rs	109	api	api-query-row,rusqlite	no	conn.query_row("SELECT count(*) FROM sessions
+LP-0005	laputa	mirror/src/db.rs	109	query	fn-count,select	no	SELECT count(*) FROM sessions WHERE status =
+LP-0006	laputa	mirror/src/db.rs	110	api	api-bind-params,rusqlite	no	params![user_id]
+LP-0007	laputa	mirror/src/db.rs	110	query	fn-count,select	no	SELECT count(*) FROM sessions WHERE status =
+LP-0008	laputa	mirror/src/db.rs	116	api	api-open,rusqlite	no	Connection::open(path)
+LP-0009	laputa	mirror/src/db.rs	117	api	api-batch-execute,rusqlite	no	conn.execute_batch(
+LP-0010	laputa	mirror/src/db.rs	118	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	PRAGMA journal_mode=WAL
+LP-0011	laputa	mirror/src/db.rs	119	pragma	pragma-foreign-keys,pragma-foreign-keys-on	no	PRAGMA foreign_keys=ON
+LP-0012	laputa	mirror/src/db.rs	120	ddl	column-affinity,column-type-text,create-table,default-value,fn-datetime,if-not-exists,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE IF NOT EXISTS users
+LP-0013	laputa	mirror/src/db.rs	125	ddl	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,if-not-exists,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS credentials
+LP-0014	laputa	mirror/src/db.rs	131	ddl	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,if-not-exists,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE IF NOT EXISTS tokens
+LP-0015	laputa	mirror/src/db.rs	140	ddl	column-affinity,column-type-text,create-table,default-value,fn-datetime,if-not-exists,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS sessions
+LP-0016	laputa	mirror/src/db.rs	148	ddl	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,if-not-exists,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE IF NOT EXISTS browser_sessions
+LP-0017	laputa	mirror/src/db.rs	155	ddl	column-affinity,column-type-text,create-table,foreign-keys,if-not-exists,not-null,primary-key,rowid-table,unique-constraint,value-class-null	no	CREATE TABLE IF NOT EXISTS enrollment_authorizations
+LP-0018	laputa	mirror/src/db.rs	160	ddl	column-affinity,column-type-text,create-table,foreign-keys,if-not-exists,not-null,primary-key,rowid-table,value-class-null	no	CREATE TABLE IF NOT EXISTS registration_authority
+LP-0019	laputa	mirror/src/db.rs	167	ddl	alter-table	no	ALTER TABLE tokens ADD COLUMN expires_at TEXT
+LP-0020	laputa	mirror/src/db.rs	168	ddl	alter-table	no	ALTER TABLE browser_sessions ADD COLUMN authenticated_at TEX
+LP-0021	laputa	mirror/src/db.rs	169	api	api-transaction,rusqlite	no	conn.unchecked_transaction()
+LP-0022	laputa	mirror/src/db.rs	171	api	api-prepare,rusqlite	no	tx.prepare("SELECT token FROM sessions
+LP-0023	laputa	mirror/src/db.rs	171	query	is-not-null,not-null,select,value-class-null	no	SELECT token FROM sessions WHERE token IS NOT NULL
+LP-0024	laputa	mirror/src/db.rs	172	api	api-query-map,rusqlite	no	stmt.query_map([], |row| row.get(0))
+LP-0025	laputa	mirror/src/db.rs	176	dml	delete	no	DELETE FROM tokens WHERE token_hash = ?1
+LP-0026	laputa	mirror/src/db.rs	178	dml	is-not-null,not-null,update,value-class-null	no	UPDATE sessions SET token = NULL WHERE token IS NOT NULL
+LP-0027	laputa	mirror/src/db.rs	194	dml	fn-datetime,insert,insert-or-replace,values-row	no	INSERT OR REPLACE INTO enrollment_authorizations (user_id, v
+LP-0028	laputa	mirror/src/db.rs	201	dml	delete	no	DELETE FROM enrollment_authorizations WHERE user_id = (SELEC
+LP-0029	laputa	mirror/src/db.rs	206	query	join,order-by,select,union-all	no	SELECT u.name
+LP-0030	laputa	mirror/src/db.rs	212	api	api-optional-row,rusqlite	no	use rusqlite::OptionalExtension;
+LP-0031	laputa	mirror/src/db.rs	213	query	fn-datetime,is-not-null,not-null,select,value-class-null	no	SELECT user_id FROM browser_sessions WHERE session_hash = ?1
+LP-0032	laputa	mirror/src/db.rs	218	dml	fn-datetime,update	no	UPDATE browser_sessions SET authenticated_at = datetime
+LP-0033	laputa	mirror/src/db.rs	231	query	exists-subquery,fn-datetime,select	no	SELECT EXISTS(SELECT 1 FROM enrollment_authorizations WHERE
+LP-0034	laputa	mirror/src/db.rs	242	dml	insert,values-row	no	INSERT INTO sessions (id, user_id, challenge) VALUES (?1, ?2
+LP-0035	laputa	mirror/src/db.rs	243	dml	insert,values-row	no	INSERT INTO registration_authority (session_id, kind, verifi
+LP-0036	laputa	mirror/src/db.rs	250	query	exists-subquery,fn-datetime,is-not-null,join,not-exists,not-null,select	no	SELECT EXISTS(SELECT 1 FROM sessions s JOIN registration_aut
+LP-0037	laputa	mirror/src/db.rs	252	dml	delete	no	DELETE FROM enrollment_authorizations WHERE user_id = ?1 AND
+LP-0038	laputa	mirror/src/db.rs	253	dml	insert,values-row	no	INSERT INTO credentials (id, user_id, passkey) VALUES (?1, ?
+LP-0039	laputa	mirror/src/db.rs	254	query	exists-subquery,select	no	SELECT EXISTS(SELECT 1 FROM tokens WHERE user_id = ?1)
+LP-0040	laputa	mirror/src/db.rs	257	dml	insert,values-row	no	INSERT INTO tokens (id, user_id, token_hash, name) VALUES (?
+LP-0041	laputa	mirror/src/db.rs	261	dml	insert,values-row	no	INSERT INTO browser_sessions (id, user_id, session_hash) VAL
+LP-0042	laputa	mirror/src/db.rs	262	dml	update,value-class-null	no	UPDATE sessions SET status =
+LP-0043	laputa	mirror/src/db.rs	263	dml	delete	no	DELETE FROM registration_authority WHERE session_id = ?1
+LP-0044	laputa	mirror/src/db.rs	272	api	api-prepare-cached,rusqlite	no	.prepare_cached("SELECT id FROM users
+LP-0045	laputa	mirror/src/db.rs	272	query	select	no	SELECT id FROM users WHERE name = ?1
+LP-0046	laputa	mirror/src/db.rs	282	dml	insert,values-row	no	INSERT INTO users (id, name) VALUES (?1, ?2)
+LP-0047	laputa	mirror/src/db.rs	290	dml	insert,insert-or-replace,values-row	no	INSERT OR REPLACE INTO credentials (id, user_id, passkey) VA
+LP-0048	laputa	mirror/src/db.rs	300	query	select	no	SELECT id, passkey FROM credentials WHERE user_id = ?1
+LP-0049	laputa	mirror/src/db.rs	309	dml	update	no	UPDATE credentials SET passkey = ?1 WHERE id = ?2
+LP-0050	laputa	mirror/src/db.rs	328	dml	fn-datetime,insert,values-row	yes	INSERT INTO tokens (id, user_id, token_hash, name, expires_a
+LP-0051	laputa	mirror/src/db.rs	335	dml	insert,values-row	no	INSERT INTO tokens (id, user_id, token_hash, name) VALUES (?
+LP-0052	laputa	mirror/src/db.rs	345	query	fn-count,select	no	SELECT COUNT(*) FROM tokens WHERE user_id = ?1
+LP-0053	laputa	mirror/src/db.rs	355	query	order-by,select	no	SELECT id, name, created_at, last_used, expires_at
+LP-0054	laputa	mirror/src/db.rs	372	dml	delete	no	DELETE FROM tokens WHERE id = ?1 AND user_id = ?2
+LP-0055	laputa	mirror/src/db.rs	382	query	fn-datetime,is-null,select,value-class-null	no	SELECT user_id FROM tokens WHERE token_hash = ?1
+LP-0056	laputa	mirror/src/db.rs	390	dml	fn-datetime,update	no	UPDATE tokens SET last_used = datetime
+LP-0057	laputa	mirror/src/db.rs	415	query	fn-datetime,join,select	no	SELECT u.name FROM browser_sessions bs JOIN users u ON bs.us
+LP-0058	laputa	mirror/src/db.rs	428	dml	delete	no	DELETE FROM browser_sessions WHERE session_hash = ?1
+LP-0059	laputa	mirror/src/db.rs	454	query	fn-datetime,select	no	SELECT user_id, challenge, token, status FROM sessions
+LP-0060	laputa	mirror/src/db.rs	470	dml	exists-subquery,fn-datetime,not-exists,update,value-class-null	no	UPDATE sessions SET status =
+LP-0061	laputa	mirror/src/db.rs	474	query	fn-max,fn-unixepoch,select	no	SELECT max(0, unixepoch(created_at
+LP-0062	laputa	mirror/src/db.rs	480	dml	update,value-class-null	no	UPDATE sessions SET token = NULL, status =
+LP-0063	laputa	mirror/src/db.rs	486	query	exists-subquery,fn-datetime,select	no	SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1 AND statu
+LP-0064	laputa	mirror/src/db.rs	489	dml	update	no	UPDATE sessions SET status =
+LP-0065	laputa	mirror/src/db.rs	500	dml	insert,insert-or-replace,values-row	no	INSERT OR REPLACE INTO tokens (id, user_id, token_hash, name
+LP-0066	laputa	mirror/src/db.rs	546	dml	update	no	UPDATE sessions SET created_at =
+LP-0067	laputa	mirror/src/db.rs	553	query	fn-count,select	no	SELECT count(*) FROM sessions WHERE id = ?1
+LP-0068	laputa	mirror/src/db.rs	554	query	fn-count,select	no	SELECT count(*) FROM registration_authority WHERE session_id
+LP-0069	laputa	mirror/src/db.rs	564	query	select	no	SELECT token FROM sessions WHERE id = ?1
+LP-0070	laputa	mirror/src/db.rs	603	dml	insert,values-row	no	INSERT INTO sessions (id, token, status) VALUES
+LP-0071	laputa	mirror/src/db.rs	607	query	select	no	SELECT token FROM sessions WHERE id =
+LP-0072	laputa	mirror/src/db.rs	652	dml	update	no	UPDATE browser_sessions SET authenticated_at =
+LP-0073	laputa	mirror/src/db.rs	661	dml	update	no	UPDATE enrollment_authorizations SET expires_at =
+LP-0074	laputa	mirror/src/db.rs	708	dml	update	no	UPDATE tokens SET expires_at =
+LP-0075	laputa	mirror/tests/api.rs	1231	dml	is-not-null,not-null,update,value-class-null	no	UPDATE browser_sessions SET authenticated_at =
+TS-0001	tinysentry	patches/taskbroker/receipts.sql	1	txn	begin-immediate	no	BEGIN IMMEDIATE
+TS-0002	tinysentry	patches/taskbroker/receipts.sql	3	ddl	column-affinity,column-type-integer,column-type-text,create-table,default-value,if-not-exists,integer-primary-key,not-null,primary-key,rowid-table,strict,unique-constraint,value-class-null	no	CREATE TABLE IF NOT EXISTS tinysentry_receipts
+TS-0003	tinysentry	patches/taskbroker/receipts.sql	13	query	limit,select	no	SELECT id, taskname, partition, offset, status FROM inflight
+TS-0004	tinysentry	patches/taskbroker/receipts.sql	14	query	limit,select	no	SELECT sequence, id, taskname, partition, offset, replays FR
+TS-0005	tinysentry	patches/taskbroker/receipts.sql	16	ddl	drop-trigger	no	DROP TRIGGER IF EXISTS tinysentry_record_retirement
+TS-0006	tinysentry	patches/taskbroker/receipts.sql	17	ddl	drop-trigger	no	DROP TRIGGER IF EXISTS tinysentry_skip_replay
+TS-0007	tinysentry	patches/taskbroker/receipts.sql	19	ddl	case-expression,fn-last_insert_rowid,in-list,trigger,trigger-after,trigger-delete,trigger-new-old,trigger-raise-abort,trigger-when,values-row	no	CREATE TRIGGER tinysentry_record_retirement
+TS-0008	tinysentry	patches/taskbroker/receipts.sql	30	ddl	case-expression,fn-changes,trigger,trigger-before,trigger-insert,trigger-new-old,trigger-raise-ignore,trigger-when	no	CREATE TRIGGER tinysentry_skip_replay
+TS-0009	tinysentry	patches/taskbroker/receipts.sql	39	txn	commit	no	COMMIT
+TS-0010	tinysentry	patches/taskbroker/remove-receipts.sql	4	ddl	drop-table	no	DROP TABLE IF EXISTS tinysentry_receipts
+TS-0011	tinysentry	scripts/receipts.xsh	15	query	order-by,select	no	SELECT version,success FROM _sqlx_migrations ORDER BY versio
+TS-0012	tinysentry	scripts/receipts.xsh	16	api	cli-bail,cli-readonly,cli-timeout,sqlite3-cli	no	sqlite3 -init /dev/null -batch -bail -nofollow -readonly
+TS-0013	tinysentry	scripts/receipts.xsh	19	api	cli-bail,cli-timeout,sqlite3-cli	no	run sqlite3 -init /dev/null -batch -bail -nofollow $db
+TS-0014	tinysentry	scripts/receipts.xsh	19	pragma	pragma-trusted-schema,pragma-trusted-schema-off	no	PRAGMA trusted_schema=OFF
+TS-0015	tinysentry	scripts/receipts.xsh	25	query	fn-coalesce,fn-count,fn-sum,select	yes	SELECT count(*),count(DISTINCT id),coalesce(sum(replays),0)
+TS-0016	tinysentry	scripts/receipts.xsh	26	api	busy-timeout,cli-bail,cli-readonly,cli-timeout,sqlite3-cli	no	".timeout 5000"
+TS-0017	tinysentry	scripts/receipts.xsh	37	query	fn-count,select	yes	SELECT count(*),count(DISTINCT id) FROM tinysentry_receipts
+TS-0018	tinysentry	scripts/reference/concurrency.xsh	22	api	open-mode-memory,sqlite3-cli	no	sqlite3 -init /dev/null -batch -bail -nofollow ":memory:"
+TS-0019	tinysentry	scripts/reference/concurrency.xsh	22	ddl	column-affinity,column-type-integer,create-table,rowid-table,strict	no	CREATE TABLE probe(n INTEGER) STRICT
+TS-0020	tinysentry	tests/receipts_test.xsh	7	ddl	column-affinity,column-type-integer,column-type-text,create-table,primary-key,rowid-table	no	CREATE TABLE _sqlx_migrations(version INTEGER PRIMARY KEY, s
+TS-0021	tinysentry	tests/receipts_test.xsh	7	ddl	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE _sqlx_migrations(version INTEGER PRIMARY KEY, s
+TS-0022	tinysentry	tests/receipts_test.xsh	7	dml	insert,values-row	no	CREATE TABLE _sqlx_migrations(version INTEGER PRIMARY KEY, s
+TS-0023	tinysentry	tests/receipts_test.xsh	9	dml	insert,values-row	no	INSERT INTO _sqlx_migrations VALUES(7,1)
+TS-0024	tinysentry	tests/receipts_test.xsh	11	dml	insert	no	INSERT INTO inflight_taskactivations VALUES
+TS-0025	tinysentry	tests/receipts_test.xsh	11	dml	insert,values-row	yes	INSERT INTO inflight_taskactivations
+TS-0026	tinysentry	tests/receipts_test.xsh	13	dml	delete	no	DELETE FROM inflight_taskactivations WHERE id=
+TS-0027	tinysentry	tests/receipts_test.xsh	15	dml	delete	no	DELETE FROM inflight_taskactivations
+TS-0028	tinysentry	tests/receipts_test.xsh	16	query	fn-count,select	no	SELECT count(*) FROM inflight_taskactivations; SELECT count(
+TS-0029	tinysentry	tests/receipts_test.xsh	16	query	fn-count,select	no	SELECT count(*) FROM inflight_taskactivations; SELECT count(
+TS-0030	tinysentry	tests/receipts_test.xsh	18	ddl	trigger,trigger-before,trigger-insert,trigger-raise-abort	no	CREATE TRIGGER inject BEFORE INSERT ON tinysentry_receipts B
+TS-0031	tinysentry	tests/receipts_test.xsh	19	api	cli-bail,sqlite3-cli	no	run.capture --text sqlite3 -bail
+TS-0032	tinysentry	tests/receipts_test.xsh	22	ddl	drop-trigger	no	DROP TRIGGER inject; UPDATE inflight_taskactivations SET sta
+TS-0033	tinysentry	tests/receipts_test.xsh	22	dml	update	no	DROP TRIGGER inject; UPDATE inflight_taskactivations SET sta
+TS-0034	tinysentry	tests/receipts_test.xsh	25	dml	update	no	UPDATE inflight_taskactivations SET status=
+TS-0035	tinysentry	tests/receipts_test.xsh	27	dml	insert,on-conflict,on-conflict-do-nothing,upsert,values-row	yes	ON CONFLICT(id) DO NOTHING
+TS-0036	tinysentry	tests/receipts_test.xsh	29	query	order-by,select	no	SELECT id FROM inflight_taskactivations ORDER BY id; SELECT
+TS-0037	tinysentry	tests/receipts_test.xsh	29	query	select	no	SELECT id FROM inflight_taskactivations ORDER BY id; SELECT
+TS-0038	tinysentry	tests/receipts_test.xsh	30	dml	update	no	DELETE FROM inflight_taskactivations
+TS-0039	tinysentry	tests/receipts_test.xsh	31	dml	insert,values-row	no	INSERT INTO inflight_taskactivations VALUES
+TS-0040	tinysentry	tests/receipts_test.xsh	34	dml	insert,values-row	yes	let attempts = insert
+TS-0041	tinysentry	tests/receipts_test.xsh	39	dml	insert,values-row	yes	run sqlite3 $db f"{insert}{first}"
+TS-0042	tinysentry	tests/receipts_test.xsh	48	query	recursive-cte,select,union-all	no	SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<65537)
+TS-0043	tinysentry	tests/receipts_test.xsh	49	dml	insert,insert-select	no	INSERT INTO inflight_taskactivations SELECT i,0,i
+TS-0044	tinysentry	tests/receipts_test.xsh	49	dml	insert,insert-select,recursive-cte	yes	INSERT INTO inflight_taskactivations SELECT
+TS-0045	tinysentry	tests/receipts_test.xsh	51	query	fn-count,fn-max,fn-min,select	no	SELECT count(*),min(sequence),max(sequence) FROM tinysentry_
+TS-0046	tinysentry	tests/receipts_test.xsh	52	dml	insert,values-row	no	INSERT INTO inflight_taskactivations VALUES
+TS-0047	tinysentry	tests/receipts_test.xsh	53	dml	insert,insert-select	no	INSERT INTO inflight_taskactivations SELECT id,partition+1,o

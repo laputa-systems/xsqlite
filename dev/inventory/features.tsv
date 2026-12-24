@@ -1,0 +1,387 @@
+feature	uses	projects	unlisted_use	disposition	reason
+allow-extension-false	0		yes	required	used by a consumer not listed here
+alter-table	14	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+api-batch-execute	1	laputa	yes	required	used by laputa; used by a consumer not listed here
+api-bind-params	6	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+api-busy-retry	0		no	required	busy_timeout and BUSY retry semantics required across consumers
+api-busy-timeout	0		yes	required	used by a consumer not listed here
+api-changes-count	0		no	required	changes()/last_insert_rowid()/total_changes() used by tinysentry/stats
+api-close	0		no	required	connection close semantics required by all drivers
+api-database-size	1	stats	no	conditional	stats databaseBytes for DO databaseSize; file/page-size reporting useful but not core SQL surface
+api-execute-prepared	4	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+api-extension-load-refused	0		no	required	allowExtension:false / loadable extension exclusion must fail closed
+api-in-transaction	1	boxes	yes	required	used by boxes and by a consumer not listed here
+api-iterate	1	stats	no	conditional	stats node:sqlite streaming iterate; engine row iteration API can cover it
+api-online-backup	0		no	required	used by a consumer not listed here
+api-open	4	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+api-open-flags	0		yes	required	used by a consumer not listed here
+api-optional-row	1	laputa	no	conditional	laputa OptionalExtension is rusqlite convenience around query_row returning no rows
+api-parameter-binding	0		no	required	prepared parameter binding required by every consumer
+api-pragma-query	0		yes	required	used by a consumer not listed here
+api-pragma-update	0		yes	required	used by a consumer not listed here
+api-prepare	2	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+api-prepare-cached	1	laputa	yes	required	used by laputa; used by a consumer not listed here
+api-query-map	1	laputa	no	conditional	laputa query_map over prepared statement; engine binding/step API covers semantics
+api-query-prepared	4	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+api-query-row	1	laputa	no	required	used by laputa
+api-read-bigints	0		yes	required	used by a consumer not listed here
+api-result-blob	0		yes	required	used by a consumer not listed here
+api-return-arrays	0		yes	conditional	seen only in tests or as driver convenience
+api-row-values	0		no	required	result rows with typed values required
+api-rows-read-written	1	stats	no	conditional	Cloudflare DO cursor rowsRead/rowsWritten telemetry; engine may expose statistics but not required for SQL correctness
+api-schema-inspection	0		no	required	sqlite_schema/sqlite_master inspection used for schema validation and introspection
+api-transaction	6	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+api-transaction-control	0		no	required	explicit begin/commit/rollback/savepoint control required
+api-transaction-sync	1	stats	no	conditional	stats Cloudflare DO transactionSync wrapper; engine explicit transaction API covers semantics
+attach	1	stats	no	conditional	appears only in a stats node storage-fallback test; no production multi-database ATTACH is used
+autoincrement	0		yes	required	used by a consumer not listed here
+backup-api	0		yes	required	used by a consumer not listed here
+begin	0		yes	required	used by a consumer not listed here
+begin-deferred	0		yes	required	used by a consumer not listed here
+begin-exclusive	0		yes	conditional	seen only in tests or as driver convenience
+begin-immediate	3	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+between	7	stats	yes	required	used by stats; used by a consumer not listed here
+blob-api	0		no	conditional	zero uses of incremental blob I/O (sqlite3_blob_open); storage-class BLOB is required via blob-literal/value-class-blob
+blob-literal	0		yes	required	BLOB value class required by roadmap; x-literals used by usr export-cookies tests and schema BLOB columns
+busy-timeout	1	tinysentry	yes	required	busy timeout values and API used across consumers (0/1000/5000 ms, 30s rusqlite, 10s node:sqlite)
+busy-timeout-option	0		yes	required	used by a consumer not listed here
+byte-values	0		yes	required	byte-exact BLOB handling
+c-api	0		yes	excluded	the SQLite C ABI is out of scope
+case-expression	15	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+cast	4	stats	yes	required	used by stats; used by a consumer not listed here
+check-constraint	43	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+cli-bail	4	tinysentry	no	conditional	sqlite3 -bail/-batch used by tinysentry scripts; CLI error-stop behavior, not engine contract
+cli-json-output	0		yes	conditional	sqlite3 -json output used by usr export-cookies; CLI convenience, not engine SQL semantics
+cli-readonly	2	tinysentry	no	conditional	sqlite3 -readonly used by tinysentry receipt checks; CLI flag, library has read-only open
+cli-timeout	3	tinysentry	no	conditional	sqlite3 .timeout 5000 used by tinysentry scripts; equivalent busy_timeout pragma/API required
+collate-binary	0		yes	required	used by a consumer not listed here
+collate-nocase	0		yes	required	used by a consumer not listed here
+collate-other	0		no	conditional	zero uses; custom or unknown collations must fail closed before mutation
+collate-rtrim	0		no	required	roadmap explicitly requires BINARY/NOCASE/RTRIM collations; zero explicit RTRIM use
+column-affinity	119	boxes,laputa,stats,tinysentry	yes	required	SQLite dynamic affinity and coercion required by roadmap
+column-type-blob	0		yes	required	used by a consumer not listed here
+column-type-integer	103	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+column-type-real	4	stats	yes	required	used by stats; used by a consumer not listed here
+column-type-text	106	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+commit	3	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+composite-index	19	stats	yes	required	used by stats; used by a consumer not listed here
+composite-primary-key	40	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+create-index	46	stats	yes	required	used by stats; used by a consumer not listed here
+create-table	120	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+cte	0		yes	required	used by a consumer not listed here
+custom-collation	0		no	conditional	zero uses; no consumer registers custom collations; refuse
+custom-function	0		no	conditional	zero uses; no consumer registers custom SQL functions; refuse registration surface
+default-value	12	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+defer-foreign-keys	0		no	conditional	zero uses; FK checks are immediate in consumers
+delete	116	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+detach	0		no	conditional	zero uses; ATTACH appears only in a stats test; no production multi-database use
+disable-wal-option	0		yes	required	used by a consumer not listed here
+distinct	5	stats	yes	required	used by stats; used by a consumer not listed here
+driver-durable-object-sqlite	0		no	excluded	Cloudflare Durable Objects storage binding is platform-specific and out of scope; SQL/schema semantics captured
+driver-effect-sql	0		no	conditional	consumer Effect SQL tag binding; semantics captured as SQL, binding out of engine core
+driver-node-sqlite	0		no	conditional	consumer Node driver binding; engine exposes native XSH library; adapter deferred
+driver-rusqlite	0		no	conditional	consumer Rust driver binding; engine exposes native XSH library; adapter deferred
+driver-sqlite3-cli	0		no	conditional	sqlite3 CLI is used by usr/tinysentry operational scripts; engine library contract is primary, minimal CLI only for tests
+drop-index	2	stats	yes	required	used by stats; used by a consumer not listed here
+drop-table	24	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+drop-trigger	9	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+drop-view	1	stats	yes	required	used by stats; used by a consumer not listed here
+durable-object-sqlite	4	stats	no	excluded	Cloudflare Durable Objects storage binding is platform-specific and out of scope; stats SQL/schema/transaction semantics captured
+effect-sql	0		yes	conditional	Effect SQL tagged-template driver binding is consumer-side; SQL semantics captured
+encoding-utf16be	0		no	conditional	zero uses; unsupported encoding must fail closed before mutation
+encoding-utf16le	0		no	conditional	zero uses; unsupported encoding must fail closed before mutation
+encoding-utf8	0		no	required	SQLite default text encoding; required baseline for admitted files even with zero PRAGMA encoding uses
+exists-subquery	8	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+expression-index	3	stats	yes	required	used by stats; used by a consumer not listed here
+fk-action-cascade	0		yes	required	used by a consumer not listed here
+fk-action-no-action	0		no	conditional	zero uses in named projects; default NO ACTION semantics covered by foreign key checks
+fk-action-restrict	0		no	conditional	zero uses in named projects; fail closed until admitted
+fk-action-set-default	0		no	conditional	zero uses in named projects; fail closed until admitted
+fk-action-set-null	0		no	conditional	zero uses in named projects; only ON DELETE/UPDATE CASCADE is used; fail closed otherwise
+fn-abs	0		yes	required	used by a consumer not listed here
+fn-avg	0		no	conditional	zero uses
+fn-ceil	0		no	conditional	zero uses
+fn-changes	1	tinysentry	no	required	used by tinysentry
+fn-char	0		yes	required	used by a consumer not listed here
+fn-coalesce	24	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+fn-count	100	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+fn-cume_dist	0		no	conditional	zero uses window function
+fn-date	0		no	conditional	zero uses
+fn-datetime	19	laputa	no	required	used by laputa
+fn-dense_rank	0		no	conditional	zero uses window function
+fn-distinct-aggregate	0		no	conditional	zero uses; distinct used in select projections
+fn-exp	0		no	conditional	zero uses
+fn-first_value	0		no	conditional	zero uses window function
+fn-floor	0		no	conditional	zero uses
+fn-format	0		no	conditional	zero uses
+fn-group_concat	0		yes	required	used by a consumer not listed here
+fn-hex	1	stats	yes	required	used by stats; used by a consumer not listed here
+fn-ifnull	0		no	conditional	zero uses; coalesce/nulled used
+fn-iif	0		no	conditional	zero uses
+fn-instr	0		yes	required	used by a consumer not listed here
+fn-json	1	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_array	1	stats	no	required	used by stats
+fn-json_array_length	1	stats	no	required	used by stats
+fn-json_each	15	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_error_position	0		no	conditional	zero uses
+fn-json_extract	23	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_group_array	1	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_group_object	0		no	conditional	zero uses; JSON1 subset required
+fn-json_insert	0		no	conditional	zero uses; JSON1 subset required
+fn-json_object	3	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_patch	0		yes	required	used by a consumer not listed here
+fn-json_pretty	0		no	conditional	zero uses
+fn-json_quote	0		no	conditional	zero uses; JSON1 subset required
+fn-json_remove	0		yes	required	used by a consumer not listed here
+fn-json_replace	0		no	conditional	zero uses; JSON1 subset required
+fn-json_set	0		yes	required	used by a consumer not listed here
+fn-json_tree	0		no	conditional	zero uses; JSON1 subset required; json_tree refused until admitted
+fn-json_type	4	stats	yes	required	used by stats; used by a consumer not listed here
+fn-json_valid	3	stats	yes	required	used by stats; used by a consumer not listed here
+fn-jsonb	0		no	conditional	zero uses; JSONB excluded from initial scope
+fn-julianday	0		no	conditional	zero uses
+fn-lag	0		no	conditional	zero uses window function; lead/row_number used
+fn-last_insert_rowid	1	tinysentry	no	required	used by tinysentry
+fn-last_value	0		no	conditional	zero uses window function
+fn-lead	0		yes	required	used by a consumer not listed here
+fn-length	1	stats	yes	required	used by stats; used by a consumer not listed here
+fn-likelihood	0		no	conditional	zero uses
+fn-likely	0		no	conditional	zero uses
+fn-ln	0		no	conditional	zero uses
+fn-log	0		no	conditional	zero uses
+fn-lower	0		yes	required	used by a consumer not listed here
+fn-ltrim	0		no	conditional	zero uses
+fn-max	30	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+fn-min	34	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+fn-mod	0		no	conditional	zero uses
+fn-nth_value	0		no	conditional	zero uses window function
+fn-ntile	0		no	conditional	zero uses window function
+fn-nullif	3	stats	no	required	used by stats
+fn-octet_length	1	stats	no	required	used by stats
+fn-percent_rank	0		no	conditional	zero uses window function
+fn-pow	0		no	conditional	zero uses
+fn-printf	0		no	conditional	zero uses
+fn-quote	5	stats	no	required	used by stats
+fn-randomblob	0		yes	required	used by a consumer not listed here
+fn-rank	0		no	conditional	zero uses window function
+fn-replace	1	stats	no	required	used by stats
+fn-round	0		no	conditional	zero uses
+fn-row_number	0		yes	required	used by a consumer not listed here
+fn-rtrim	0		no	conditional	zero uses
+fn-sign	0		no	conditional	zero uses
+fn-sqlite_compileoption_used	0		no	conditional	zero uses
+fn-sqlite_source_id	0		no	conditional	zero uses in named projects; oracle probes it at C0
+fn-sqlite_version	0		yes	required	used by a consumer not listed here
+fn-sqrt	0		no	conditional	zero uses
+fn-strftime	0		no	conditional	zero uses
+fn-string_agg	0		no	conditional	zero uses
+fn-substr	1	stats	yes	required	used by stats; used by a consumer not listed here
+fn-substring	1	stats	no	required	used by stats
+fn-sum	46	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+fn-time	0		yes	required	used by a consumer not listed here
+fn-total	0		no	conditional	zero uses; sum/count/max/min/avg used
+fn-total_changes	2	stats	no	required	used by stats
+fn-trim	0		no	conditional	zero uses
+fn-trunc	0		no	conditional	zero uses
+fn-typeof	0		no	conditional	zero uses; value classes still required
+fn-unixepoch	1	laputa	yes	required	used by laputa; used by a consumer not listed here
+fn-unlikely	0		no	conditional	zero uses
+fn-upper	0		no	conditional	zero uses; lower used
+fn-zeroblob	1	stats	no	required	used by stats
+foreign-keys	7	boxes,laputa	yes	required	used by boxes,laputa; used by a consumer not listed here
+fts5	0		yes	required	used by a consumer not listed here
+fts5-bm25	0		yes	required	used by a consumer not listed here
+fts5-columnsize	0		no	conditional	zero uses; fail closed until admitted
+fts5-content-rowid	0		no	conditional	zero uses; fail closed until admitted
+fts5-contentless	0		no	conditional	zero uses; fail closed until admitted
+fts5-detail	0		no	conditional	zero uses; fail closed until admitted
+fts5-external-content	0		no	conditional	zero uses; fail closed until admitted
+fts5-highlight	0		no	conditional	zero uses; fail closed until admitted
+fts5-match	0		yes	required	used by a consumer not listed here
+fts5-prefix	0		no	conditional	zero uses; fail closed until admitted
+fts5-rank	0		no	conditional	zero uses
+fts5-snippet	0		no	conditional	zero uses; fail closed until admitted
+fts5-tokenize-ascii	0		no	conditional	zero uses; fail closed until admitted
+fts5-tokenize-porter	0		no	conditional	zero uses; required FTS5 subset uses unicode61 with remove_diacritics 2
+fts5-tokenize-unicode61	0		yes	required	used by a consumer not listed here
+fts5-tokenize-unicode61-remove-diacritics	0		yes	required	used by a consumer not listed here
+fts5-unindexed	0		yes	required	used by a consumer not listed here
+generated-column	0		no	conditional	zero uses in named projects; refuse generated columns explicitly until admitted
+glob	0		yes	required	used by a consumer not listed here
+group-by	43	stats	yes	required	used by stats; used by a consumer not listed here
+having	4	stats	yes	required	used by stats; used by a consumer not listed here
+if-not-exists	89	laputa,stats,tinysentry	yes	required	used by laputa,stats,tinysentry; used by a consumer not listed here
+in-list	100	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+in-subquery	44	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+index	47	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+insert	180	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+insert-or-ignore	8	stats	yes	required	used by stats; used by a consumer not listed here
+insert-or-replace	7	laputa,stats	no	required	used by laputa,stats
+insert-select	24	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+integer-primary-key	28	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+is-not-null	23	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+is-null	18	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+join	21	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+journal-mode-delete	0		yes	required	used by a consumer not listed here
+journal-mode-memory	0		no	excluded	zero uses; unsafe journal mode refused (roadmap)
+journal-mode-off	0		no	excluded	zero uses; unsafe journal mode refused (roadmap)
+journal-mode-persist	0		no	excluded	zero uses; unsupported journal mode must be refused before mutation
+journal-mode-truncate	0		no	excluded	zero uses; unsupported journal mode must be refused before mutation
+journal-mode-wal	3	boxes,laputa,stats	yes	required	WAL is used by every named consumer with a schema; required by roadmap after rollback journal
+json-operator-arrow	0		no	conditional	zero uses
+json-operator-arrow2	0		yes	required	used by a consumer not listed here
+json-operator-hash	0		no	conditional	zero uses of #>; JSON operators required subset is ->>
+left-join	2	stats	yes	required	used by stats; used by a consumer not listed here
+like	12	stats	yes	required	used by stats; used by a consumer not listed here
+limit	91	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
+node-sqlite	6	stats	yes	conditional	Node driver binding is consumer-side; engine exposes native XSH library and Node adapter is deferred; SQL semantics captured
+node-sqlite-backup-api	0		yes	required	used by a consumer not listed here
+not-exists	3	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
+not-null	124	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+offset	5	stats	yes	required	used by stats; used by a consumer not listed here
+on-conflict	25	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+on-conflict-do-nothing	2	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+open-mode-create	1	boxes	yes	required	default/create open used by boxes and usr tests
+open-mode-memory	1	tinysentry	yes	required	used by tinysentry and by a consumer not listed here
+open-mode-read-only	0		yes	required	used by a consumer not listed here
+open-mode-read-write	1	boxes	yes	required	used by boxes and by a consumer not listed here
+order-by	150	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+order-direction	46	stats	yes	required	used by stats; used by a consumer not listed here
+page-size-16384	0		no	conditional	zero uses; no consumer writes non-default page size; explicit refusal until admitted
+page-size-32768	0		no	conditional	zero uses; no consumer writes non-default page size; explicit refusal until admitted
+page-size-4096	0		no	required	default SQLite page size; required baseline for admitted files with zero explicit page_size sets
+page-size-65536	0		no	conditional	zero uses; no consumer writes non-default page size; explicit refusal until admitted
+page-size-8192	0		no	conditional	zero uses; no consumer writes non-default page size; explicit refusal until admitted
+partial-index	9	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+pragma-application-id	0		yes	required	used by a consumer not listed here
+pragma-application-id-dynamic	0		no	conditional	zero uses
+pragma-auto-vacuum	0		no	conditional	zero uses; auto_vacuum not configured by consumers; refuse before mutation
+pragma-busy-timeout	5	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+pragma-busy-timeout-0	1	boxes	yes	required	used by boxes; used by a consumer not listed here
+pragma-busy-timeout-1000	1	stats	no	required	used by stats
+pragma-busy-timeout-5000	0		yes	required	used by a consumer not listed here
+pragma-busy-timeout-dynamic	1	boxes	no	required	PRAGMA busy_timeout restored from a queried limit in boxes
+pragma-busy-timeout-query	0		no	required	used by a consumer not listed here
+pragma-cache-size	3	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-cache-size--65536	0		yes	required	used by a consumer not listed here
+pragma-cache-size-dynamic	2	stats	no	required	PRAGMA cache_size temporarily changed and restored in stats node observations
+pragma-compile-options	0		no	conditional	zero uses in named projects; xsh install probe queries sqlite_version only in C0 target, not consumers
+pragma-database-list	1	stats	no	conditional	used only by a bench script; not required by production consumers
+pragma-defer-foreign-keys	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-encoding	0		no	conditional	zero uses; encoding is not set or queried by named projects
+pragma-encoding-set	0		no	conditional	zero uses; engine admits UTF-8 default and refuses other encodings initially
+pragma-foreign-key-check	0		yes	required	used by a consumer not listed here
+pragma-foreign-key-check-query	0		no	conditional	zero uses
+pragma-foreign-key-list	0		no	conditional	zero uses
+pragma-foreign-keys	1	laputa	yes	required	used by laputa; used by a consumer not listed here
+pragma-foreign-keys-off	0		yes	required	used by a consumer not listed here
+pragma-foreign-keys-on	1	laputa	yes	required	used by laputa; used by a consumer not listed here
+pragma-foreign-keys-query	0		no	conditional	zero uses of bare PRAGMA foreign_keys query; ON/OFF settings and reads used
+pragma-ignore-check-constraints	0		yes	required	used by a consumer not listed here
+pragma-ignore-check-constraints-on	0		yes	conditional	seen only in tests or as driver convenience
+pragma-index-info	0		no	conditional	zero uses
+pragma-index-list	0		no	conditional	zero uses; catalog introspection used only through sqlite_master/sqlite_schema and table_info
+pragma-integrity-check	0		yes	required	used by a consumer not listed here
+pragma-integrity-check-query	0		no	conditional	zero uses of standalone PRAGMA integrity_check without table arg; integrity_check and quick_check are required
+pragma-journal-mode	5	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+pragma-journal-mode-delete	0		yes	required	used by a consumer not listed here
+pragma-journal-mode-memory	0		no	excluded	zero uses; journal mode set refused
+pragma-journal-mode-off	0		no	excluded	zero uses; journal mode set refused
+pragma-journal-mode-persist	0		no	excluded	zero uses; journal mode set refused
+pragma-journal-mode-query	0		no	required	journal_mode is read to verify WAL after enabling
+pragma-journal-mode-truncate	0		no	excluded	zero uses; journal mode set refused
+pragma-journal-mode-wal	3	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
+pragma-journal-size-limit	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-locking-mode	2	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-locking-mode-exclusive	1	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-max-page-count	0		yes	required	used by a consumer not listed here
+pragma-max-page-count-2	0		yes	conditional	used only in a test resource-bound check; max_page_count enforcement is resource-bound correctness but the PRAGMA is not a production consumer setting
+pragma-mmap-size	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-page-count	1	stats	no	required	used by stats
+pragma-page-size	1	stats	no	required	used by stats
+pragma-page-size-set	0		no	conditional	zero uses; no consumer sets page_size; engine default 4096 and explicit refusal for others
+pragma-query-only	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-quick-check	0		yes	required	used by a consumer not listed here
+pragma-recursive-triggers	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-schema-version	0		no	conditional	zero uses; schema_version pragma not used by consumers; refuse or implement later
+pragma-synchronous	4	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+pragma-synchronous-extra	0		no	conditional	zero uses; not required by consumers; fail closed unless admitted
+pragma-synchronous-full	1	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-synchronous-normal	1	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-synchronous-off	0		no	excluded	zero uses; unsafe synchronous mode refused
+pragma-synchronous-query	0		no	required	synchronous is read to verify FULL/NORMAL settings
+pragma-table-info	6	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-table-info-dynamic	2	stats	no	required	PRAGMA table_info with an interpolated table identifier is used in migration checks
+pragma-temp-store	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-trusted-schema	1	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
+pragma-trusted-schema-off	1	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
+pragma-user-version	3	boxes	yes	required	used by boxes; used by a consumer not listed here
+pragma-user-version-1	1	boxes	yes	required	used by boxes; used by a consumer not listed here
+pragma-user-version-dynamic	1	boxes	yes	required	used by boxes and by a consumer not listed here
+pragma-user-version-set	0		no	required	used by a consumer not listed here
+pragma-wal-autocheckpoint	0		yes	required	used by a consumer not listed here
+pragma-wal-autocheckpoint-0	0		yes	required	used by a consumer not listed here
+pragma-wal-autocheckpoint-1000	0		yes	required	used by a consumer not listed here
+pragma-wal-checkpoint	1	stats	yes	required	used by stats; used by a consumer not listed here
+pragma-wal-checkpoint-full	0		no	conditional	zero uses; PASSIVE and TRUNCATE required; other modes refused until admitted
+pragma-wal-checkpoint-passive	0		yes	required	used by a consumer not listed here
+pragma-wal-checkpoint-restart	0		no	conditional	zero uses; PASSIVE and TRUNCATE required; other modes refused until admitted
+pragma-wal-checkpoint-truncate	1	stats	yes	required	used by stats; used by a consumer not listed here
+primary-key	107	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+recursive-cte	7	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+release-savepoint	1	stats	yes	required	used by stats; used by a consumer not listed here
+returning	3	stats	yes	required	used by stats; used by a consumer not listed here
+rollback	2	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+rollback-to-savepoint	1	stats	no	required	used by stats
+rowid-table	71	boxes,laputa,stats,tinysentry	yes	required	ordinary rowid tables are the base storage form required by roadmap and used tables
+rusqlite	10	laputa	yes	conditional	Rust rusqlite driver binding is consumer-side; engine exposes native XSH library and Rust adapter is deferred; SQL semantics captured
+rusqlite-ffi	0		yes	excluded	the SQLite C ABI is out of scope
+savepoint	2	stats	yes	required	used by stats; used by a consumer not listed here
+select	457	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+sqlite-schema	32	stats	yes	required	used by stats; used by a consumer not listed here
+sqlite-sequence	0		yes	required	used by a consumer not listed here
+sqlite3-cli	5	tinysentry	yes	conditional	usr/tinysentry operational scripts invoke host sqlite3 CLI; engine library contract is primary and CLI matches only a test/inspection subset
+strict	24	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+subquery	9	stats	yes	required	used by stats; used by a consumer not listed here
+table-alter-rename	0		no	conditional	zero uses of ALTER TABLE RENAME; boxes uses RENAME TO in migration bytecode strings? see statements
+trigger	29	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-after	25	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-before	4	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-delete	14	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-if-not-exists	1	stats	yes	required	used by stats; used by a consumer not listed here
+trigger-insert	13	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-new-old	21	stats,tinysentry	yes	required	triggers reference OLD/NEW rows
+trigger-raise-abort	4	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+trigger-raise-ignore	1	tinysentry	no	required	tinysentry trigger uses RAISE(IGNORE) to suppress redelivery
+trigger-update	2	stats	yes	required	used by stats; used by a consumer not listed here
+trigger-when	9	stats,tinysentry	yes	required	used by stats,tinysentry and by a consumer not listed here
+union	2	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
+union-all	9	laputa,stats,tinysentry	yes	required	used by laputa,stats,tinysentry; used by a consumer not listed here
+unique-constraint	12	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+unique-index	1	boxes	yes	required	used by boxes; used by a consumer not listed here
+update	70	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+upsert	22	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
+vacuum	0		yes	required	used by a consumer not listed here
+vacuum-in-place	0		no	conditional	plain VACUUM not used; VACUUM INTO is used for backup
+vacuum-into	0		yes	required	used by a consumer not listed here
+value-class-affinity	4	stats	yes	required	used by stats and by a consumer not listed here
+value-class-blob	0		yes	required	byte-exact BLOB value class required
+value-class-integer	0		yes	required	signed 64-bit integer value class required; node:sqlite readBigInts used
+value-class-null	155	boxes,laputa,stats,tinysentry	yes	required	NULL value class and three-valued logic required by roadmap
+value-class-real	0		yes	required	IEEE double value class required
+value-class-text	0		yes	required	UTF-8 text value class required
+values-row	168	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
+view	2	stats	yes	required	used by stats; used by a consumer not listed here
+virtual-table	0		yes	required	required for FTS5 virtual table creation
+vtab-csv	0		no	conditional	zero uses; csv virtual table excluded
+vtab-dbstat	0		no	conditional	zero uses; dbstat virtual table excluded
+vtab-fts3	0		no	conditional	zero uses; legacy FTS3 excluded
+vtab-fts4	0		no	conditional	zero uses; legacy FTS4 excluded
+vtab-generate-series	0		no	conditional	zero uses; generate_series extension excluded
+vtab-rtree	0		no	conditional	zero uses; other virtual table modules excluded from initial scope
+vtab-sqlite-dbdata	0		no	conditional	zero uses; sqlite_dbdata excluded
+vtab-sqlite-dbpage	0		no	conditional	zero uses; sqlite_dbpage excluded
+window-function	0		yes	required	used by a consumer not listed here
+without-rowid	49	stats	yes	required	used by stats; used by a consumer not listed here
+without-rowid-default	0		no	conditional	zero uses; WITHOUT ROWID is used only where explicitly declared
+xsh-sqlite-module	8	boxes	yes	required	native XSH sqlite module surface used by usr/boxes; engine library boundary must serve these calls
