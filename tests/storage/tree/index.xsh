@@ -337,3 +337,30 @@ test index_rejects_corrupt_structures_and_stops_early { |_|
   }
   assert corrupt, "a full index scan reaches the out-of-range right child and fails Corrupt naming it"
 }
+
+test index_large_leaf_seek_binary_search { |_|
+  var records: List[List[value.Value]] = []
+  var n = 0
+  while n < 20 {
+    records += [int_key(n * 2 + 1)]
+    n += 1
+  }
+  var overlay: Map[Bytes] = {}
+  overlay["2"] = index_leaf_image(2, records)?
+  let snap = make_snapshot(overlay, 2)
+  let keys = [binary_part()]
+  let found = index.seek(snap, 2, keys, [value.SqlInt(20)], 1000)?
+  assert found != null, "large leaf seek finds the next entry"
+  let entry = found ?? index.KeyRecord(values: [])
+  assert int_at(entry.values, 0) == 21, "large leaf seek binary search lands on 21"
+  let first = index.seek(snap, 2, keys, [value.SqlNull], 1000)?
+  assert first != null, "large leaf seek before first finds an entry"
+  let first_entry = first ?? index.KeyRecord(values: [])
+  assert int_at(first_entry.values, 0) == 1, "large leaf seek before first lands on 1"
+  let last = index.seek(snap, 2, keys, [value.SqlInt(39)], 1000)?
+  assert last != null, "large leaf seek exact last finds it"
+  let last_entry = last ?? index.KeyRecord(values: [])
+  assert int_at(last_entry.values, 0) == 39, "large leaf seek exact last lands on 39"
+  let after = index.seek(snap, 2, keys, [value.SqlInt(41)], 1000)?
+  assert after == null, "large leaf seek after last returns null"
+}
