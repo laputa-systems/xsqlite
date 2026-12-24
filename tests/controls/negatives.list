@@ -1,0 +1,9 @@
+changed_type_int_to_float
+changed_type_int_to_text
+changed_type_float_to_text
+missing_row
+reordered_ordered_rows
+truncated_result
+missing_mutation_after_reopen
+wrong_rollback
+missing_case
