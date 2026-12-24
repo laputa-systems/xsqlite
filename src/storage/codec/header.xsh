@@ -28,7 +28,8 @@ export type DbHeader = {
   sqlite_version: Int
 }
 
-## Decodes and validates the first 100 bytes of a database image.
+## Decodes the first 100 bytes of a database image, accepting what SQLite opens for reading.
+## Schema format and text encoding are zero until the first table is created.
 export pure decode(data: Bytes) -> Result[DbHeader, failure.DbError] {
   if data.len() < 100 {
     return Err(failure.DbError.Corrupt(page: 1, message: "truncated database header"))
@@ -38,7 +39,7 @@ export pure decode(data: Bytes) -> Result[DbHeader, failure.DbError] {
   }
   for i in range(72, 92) {
     if (data.byte_at(i) ?? 0) != 0 {
-      return Err(failure.DbError.Corrupt(page: 1, message: "reserved header bytes are not zero"))
+      return Err(failure.DbError.Unsupported(feature: "reserved header bytes", message: "reserved header bytes are not zero"))
     }
   }
   let raw_size = read_u16(data, 16)
@@ -73,7 +74,7 @@ export pure decode(data: Bytes) -> Result[DbHeader, failure.DbError] {
   Ok(header)
 }
 
-## Validates a header for writing, refusing auto_vacuum and incremental_vacuum databases.
+## Validates a header for writing, refusing auto_vacuum, incremental_vacuum and newer write versions.
 export pure validate_for_write(header: DbHeader) -> Result[Unit, failure.DbError] {
   validate_header(header, true)
 }
@@ -111,7 +112,7 @@ export pure encode(header: DbHeader) -> Result[Bytes, failure.DbError] {
 
 pure validate_header(header: DbHeader, for_write: Bool) -> Result[Unit, failure.DbError] {
   if !page_size_is_valid(header.page_size) {
-    return Err(failure.DbError.Corrupt(page: 1, message: f"invalid page size {header.page_size}"))
+    return Err(failure.DbError.NotADatabase(message: f"invalid page size {header.page_size}"))
   }
   if header.reserved_bytes < 0 or header.reserved_bytes > 255 {
     return Err(failure.DbError.Corrupt(page: 1, message: "reserved byte count is outside 0 to 255"))
@@ -120,34 +121,31 @@ pure validate_header(header: DbHeader, for_write: Bool) -> Result[Unit, failure.
     return Err(failure.DbError.Corrupt(page: 1, message: "usable size does not match page size and reserved bytes"))
   }
   if header.usable_size < 480 {
-    return Err(failure.DbError.Corrupt(page: 1, message: f"usable size {header.usable_size} is less than 480"))
+    return Err(failure.DbError.NotADatabase(message: f"usable size {header.usable_size} is less than 480"))
   }
   if header.max_embedded_payload != 64 or header.min_embedded_payload != 32 or header.leaf_payload_fraction != 32 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "payload fractions must be 64, 32 and 32"))
+    return Err(failure.DbError.NotADatabase(message: "payload fractions must be 64, 32 and 32"))
   }
-  if header.write_version < 1 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "file format write version must be positive"))
+  if header.write_version < 0 or header.write_version > 255 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "file format write version is outside 0 to 255"))
   }
-  if header.write_version > 2 {
+  if for_write and header.write_version > 2 {
     return Err(failure.DbError.Unsupported(feature: "file format write version", message: f"write version {header.write_version} is newer than supported"))
   }
-  if header.read_version < 1 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "file format read version must be positive"))
+  if header.read_version < 0 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "file format read version is negative"))
   }
   if header.read_version > 2 {
-    return Err(failure.DbError.Unsupported(feature: "file format read version", message: f"read version {header.read_version} is newer than supported"))
+    return Err(failure.DbError.NotADatabase(message: f"read version {header.read_version} is newer than supported"))
   }
-  if header.read_version > header.write_version {
-    return Err(failure.DbError.Corrupt(page: 1, message: "file format read version exceeds write version"))
-  }
-  if header.schema_format < 1 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "schema format must be at least 1"))
+  if header.schema_format < 0 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "schema format is negative"))
   }
   if header.schema_format > 4 {
     return Err(failure.DbError.Unsupported(feature: "schema format", message: f"schema format {header.schema_format} is newer than format 4"))
   }
-  if header.text_encoding < 1 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "text encoding must be 1, 2 or 3"))
+  if header.text_encoding < 0 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "text encoding is negative"))
   }
   if header.text_encoding == 2 or header.text_encoding == 3 {
     return Err(failure.DbError.Unsupported(feature: "text encoding", message: "UTF-16 database encoding is not supported"))
@@ -155,8 +153,8 @@ pure validate_header(header: DbHeader, for_write: Bool) -> Result[Unit, failure.
   if header.text_encoding > 3 {
     return Err(failure.DbError.Unsupported(feature: "text encoding", message: f"unknown text encoding {header.text_encoding}"))
   }
-  if header.incremental_vacuum < 0 or header.incremental_vacuum > 1 {
-    return Err(failure.DbError.Corrupt(page: 1, message: "incremental vacuum flag must be 0 or 1"))
+  if header.incremental_vacuum < 0 or header.incremental_vacuum > 4294967295 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "incremental vacuum flag is outside the unsigned 32-bit range"))
   }
   if header.default_cache_size < -2147483648 or header.default_cache_size > 2147483647 {
     return Err(failure.DbError.Corrupt(page: 1, message: "default cache size is outside the signed 32-bit range"))

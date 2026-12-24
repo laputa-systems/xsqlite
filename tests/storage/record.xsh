@@ -78,6 +78,13 @@ test record_zero_length_and_float_extremes { |_|
   assert !same_value(decoded[3], decoded[4]), "negative and positive zero remain distinct values"
 }
 
+test record_nan_is_null { |_|
+  let stored = record.decode(bytes.from_ints([2, 7, 127, 248, 0, 0, 0, 0, 0, 0])?)?
+  assert same_value(stored[0], value.SqlNull), "a stored NaN reads as NULL"
+  let nan = bytes.unpack_float(bytes.from_ints([127, 248, 0, 0, 0, 0, 0, 0])?, offset: 0, format: "binary64", endian: "big")?
+  assert record.encode([value.SqlReal(nan)])?.hex() == "0200", "NaN is written as NULL"
+}
+
 test record_rejects_bad_serial_and_bounds { |_|
   assert record.decode(bytes.from_text("")) is Err(_), "empty record fails"
   assert record.decode(bytes.from_ints([0])?) is Err(_), "zero header size fails"

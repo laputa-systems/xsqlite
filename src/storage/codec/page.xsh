@@ -41,6 +41,9 @@ export type OverflowPage = {next_page: Int, data: Bytes}
 ## One freelist trunk page: the next trunk link and the leaf page numbers it carries.
 export type FreelistTrunk = {next_trunk: Int, leaves: List[Int]}
 
+# SQLite allocates at least this many bytes for every cell, so shorter cells are padded.
+const MIN_CELL_SIZE = 4
+
 type Span = {start: Int, end: Int}
 type ParsedCell = {cell: Cell, length: Int}
 
@@ -189,11 +192,12 @@ export pure decode(data: Bytes, page_number: Int, usable_size: Int) -> Result[BT
       LeafTable => parse_table_leaf(usable, cell_offset, page_number, usable_size, lock)
     }
     let parsed = parsed_result?
-    if parsed.length <= 0 or parsed.length > usable_size - cell_offset {
+    let allocated = if parsed.length < MIN_CELL_SIZE { MIN_CELL_SIZE } else { parsed.length }
+    if parsed.length <= 0 or allocated > usable_size - cell_offset {
       return Err(failure.DbError.Corrupt(page: page_number, message: f"cell {i} length is outside the page"))
     }
     cells += [parsed.cell]
-    spans += [Span(start: cell_offset, end: cell_offset + parsed.length)]
+    spans += [Span(start: cell_offset, end: cell_offset + allocated)]
   }
   for block in freeblocks {
     spans += [Span(start: block.offset, end: block.offset + block.size)]
@@ -290,7 +294,11 @@ export pure encode(content: PageContent, page_number: Int, page_size: Int, usabl
         else => Err(failure.DbError.Misuse(message: "cell kind does not match a leaf table page"))
       }
     }
-    cell_chunks += [encoded_result?]
+    var chunk = encoded_result?
+    while chunk.len() < MIN_CELL_SIZE {
+      chunk = bytes.concat([chunk, bytes_of([0])])
+    }
+    cell_chunks += [chunk]
   }
   let ncell = cell_chunks.len()
   if ncell > 65535 {

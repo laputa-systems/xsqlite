@@ -5,6 +5,7 @@ use src.contracts.value
 use src.storage.codec.varint
 
 ## Encodes values as one SQLite record with minimal serial types and big-endian bodies.
+## NaN is stored as NULL, as SQLite does.
 export pure encode(values: List[value.Value]) -> Result[Bytes, failure.DbError] {
   var serials: List[Int] = []
   var bodies: List[Bytes] = []
@@ -22,6 +23,10 @@ export pure encode(values: List[value.Value]) -> Result[Bytes, failure.DbError] 
         } else {
           bodies += [int_body(number, serial_width(serial))]
         }
+      }
+      value.SqlReal(number) if number != number => {
+        serials += [0]
+        bodies += [bytes.from_text("")]
       }
       value.SqlReal(number) => {
         match bytes.pack_float(number, "binary64", "big") {
@@ -73,7 +78,7 @@ export pure encode(values: List[value.Value]) -> Result[Bytes, failure.DbError] 
   Ok(bytes.concat(chunks))
 }
 
-## Decodes one complete SQLite record into values.
+## Decodes one complete SQLite record into values, reading a stored NaN as NULL.
 export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
   let total = data.len()
   let head = varint.decode_at(data, 0)?
@@ -112,7 +117,7 @@ export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
       let body = data[body_cursor..body_cursor + 8]
       body_cursor += 8
       match bytes.unpack_float(body, offset: 0, format: "binary64", endian: "big") {
-        Ok(number) => { values += [value.SqlReal(number)] }
+        Ok(number) => { values += [if number != number { value.SqlNull } else { value.SqlReal(number) }] }
         Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "invalid float bits")) }
       }
     } else if serial == 8 {

@@ -61,24 +61,24 @@ test header_rejects_invalid_fields { |_|
     let bad = patched(raw, offset, [1])
     assert header.decode(bad) is Err(_), f"payload fraction at {offset} must be validated"
   }
-  let write_future = patched(raw, 18, [3])
-  let write_result = match header.decode(write_future) {
+  let write_future = header.decode(patched(raw, 18, [3]))?
+  let write_result = match header.validate_for_write(write_future) {
     Err(failure.DbError.Unsupported {..}) => true
     else => false
   }
-  assert write_result, "future write version is Unsupported"
+  assert write_result, "future write version is readable but refused for writing"
   let read_future = patched(raw, 19, [3])
   let read_result = match header.decode(read_future) {
-    Err(failure.DbError.Unsupported {..}) => true
+    Err(failure.DbError.NotADatabase {..}) => true
     else => false
   }
-  assert read_result, "future read version is Unsupported"
-  assert header.decode(patched(raw, 18, [0])) is Err(_), "zero write version fails"
-  assert header.decode(patched(raw, 19, [0])) is Err(_), "zero read version fails"
-  assert header.decode(patched(raw, 19, [2])) is Err(_), "read version above write version fails"
+  assert read_result, "future read version is NotADatabase"
+  assert header.decode(patched(raw, 18, [0]))?.write_version == 0, "zero write version is readable"
+  assert header.decode(patched(raw, 19, [0]))?.read_version == 0, "zero read version is readable"
+  assert header.decode(patched(raw, 19, [2]))?.read_version == 2, "read version above write version is readable"
   let accepted_wal = header.decode(patched(patched(raw, 18, [2]), 19, [2]))?
   assert accepted_wal.write_version == 2 and accepted_wal.read_version == 2, "write-ahead log versions are accepted"
-  assert header.decode(patched(raw, 44, [0, 0, 0, 0])) is Err(_), "schema format 0 fails"
+  assert header.decode(patched(raw, 44, [0, 0, 0, 0]))?.schema_format == 0, "schema format 0 marks a database without a schema"
   let schema_future = header.decode(patched(raw, 44, [0, 0, 0, 5]))
   let schema_result = match schema_future {
     Err(failure.DbError.Unsupported {..}) => true
@@ -97,7 +97,7 @@ test header_rejects_invalid_fields { |_|
     }
     assert unsupported, "UTF-16 and unknown future encodings are Unsupported"
   }
-  assert header.decode(patched(raw, 56, [0, 0, 0, 0])) is Err(_), "zero text encoding fails"
+  assert header.decode(patched(raw, 56, [0, 0, 0, 0]))?.text_encoding == 0, "text encoding 0 marks a database without a schema"
   assert header.decode(patched(raw, 72, [1])) is Err(_), "nonzero reserved header byte fails"
 }
 
@@ -122,7 +122,7 @@ test header_refuses_unsupported_writes { |_|
     else => false
   }
   assert incremental_result, "encoding an incremental-vacuum header is Unsupported"
-  assert header.decode(patched(raw, 64, [0, 0, 0, 2])) is Err(_), "incremental vacuum flag above 1 fails"
+  assert header.decode(patched(raw, 64, [0, 0, 0, 2]))?.incremental_vacuum == 2, "any nonzero incremental vacuum flag is readable"
 }
 
 test header_random_round_trips { |_|
