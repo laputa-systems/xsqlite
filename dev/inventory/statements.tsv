@@ -1145,3 +1145,281 @@ TS-0044	tinysentry	tests/receipts_test.xsh	49	dml	insert,insert-select,recursive
 TS-0045	tinysentry	tests/receipts_test.xsh	51	query	fn-count,fn-max,fn-min,select	no	SELECT count(*),min(sequence),max(sequence) FROM tinysentry_
 TS-0046	tinysentry	tests/receipts_test.xsh	52	dml	insert,values-row	no	INSERT INTO inflight_taskactivations VALUES
 TS-0047	tinysentry	tests/receipts_test.xsh	53	dml	insert,insert-select	no	INSERT INTO inflight_taskactivations SELECT id,partition+1,o
+EX-0001	extensions	letterboxd-archive-cli/src/sqlite-store.ts	14	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS meta (
+EX-0002	extensions	letterboxd-archive-cli/src/sqlite-store.ts	18	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS films (
+EX-0003	extensions	letterboxd-archive-cli/src/sqlite-store.ts	51	ddl	create-index,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS films_imdb ON films(imdb_id) WHERE imdb_id IS NOT NULL;
+EX-0004	extensions	letterboxd-archive-cli/src/sqlite-store.ts	52	ddl	create-index,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS films_tmdb ON films(tmdb_id, tmdb_type) WHERE tmdb_id IS NOT NULL;
+EX-0005	extensions	letterboxd-archive-cli/src/sqlite-store.ts	53	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS films_year_rating ON films(year, rating DESC);
+EX-0006	extensions	letterboxd-archive-cli/src/sqlite-store.ts	54	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS people (
+EX-0007	extensions	letterboxd-archive-cli/src/sqlite-store.ts	59	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS roles (
+EX-0008	extensions	letterboxd-archive-cli/src/sqlite-store.ts	63	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS genres (
+EX-0009	extensions	letterboxd-archive-cli/src/sqlite-store.ts	67	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS themes (
+EX-0010	extensions	letterboxd-archive-cli/src/sqlite-store.ts	71	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS studios (
+EX-0011	extensions	letterboxd-archive-cli/src/sqlite-store.ts	75	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS countries (
+EX-0012	extensions	letterboxd-archive-cli/src/sqlite-store.ts	79	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS languages (
+EX-0013	extensions	letterboxd-archive-cli/src/sqlite-store.ts	83	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS release_types (
+EX-0014	extensions	letterboxd-archive-cli/src/sqlite-store.ts	87	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS authors (
+EX-0015	extensions	letterboxd-archive-cli/src/sqlite-store.ts	92	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS film_genres (
+EX-0016	extensions	letterboxd-archive-cli/src/sqlite-store.ts	93	dml	delete	no	film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE,
+EX-0017	extensions	letterboxd-archive-cli/src/sqlite-store.ts	98	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS film_genres_by_genre ON film_genres(genre_id, film_id);
+EX-0018	extensions	letterboxd-archive-cli/src/sqlite-store.ts	99	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS film_themes (
+EX-0019	extensions	letterboxd-archive-cli/src/sqlite-store.ts	100	dml	delete	no	film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE,
+EX-0020	extensions	letterboxd-archive-cli/src/sqlite-store.ts	105	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS film_themes_by_theme ON film_themes(theme_id, film_id);
+EX-0021	extensions	letterboxd-archive-cli/src/sqlite-store.ts	106	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS film_studios (
+EX-0022	extensions	letterboxd-archive-cli/src/sqlite-store.ts	107	dml	delete	no	film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE,
+EX-0023	extensions	letterboxd-archive-cli/src/sqlite-store.ts	112	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS film_studios_by_studio ON film_studios(studio_id, film_id);
+EX-0024	extensions	letterboxd-archive-cli/src/sqlite-store.ts	113	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS film_countries (
+EX-0025	extensions	letterboxd-archive-cli/src/sqlite-store.ts	114	dml	delete	no	film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE,
+HX-0001	hickory-dns	crates/server/src/store/sqlite/persistence.rs	90	dml	insert	no	"INSERT
+HX-0002	hickory-dns	crates/server/src/store/sqlite/persistence.rs	145	query	select	no	"SELECT _rowid_, record
+HX-0003	hickory-dns	crates/server/src/store/sqlite/persistence.rs	187	query	select	no	"SELECT name
+HX-0004	hickory-dns	crates/server/src/store/sqlite/persistence.rs	208	query	select	no	"SELECT version
+HX-0005	hickory-dns	crates/server/src/store/sqlite/persistence.rs	227	dml	update,value-class-integer	no	.execute("UPDATE tdns_schema SET version = $1", [&new_version])?;
+HX-0006	hickory-dns	crates/server/src/store/sqlite/persistence.rs	252	ddl	create-table,rowid-table	no	"CREATE TABLE tdns_schema (
+HX-0007	hickory-dns	crates/server/src/store/sqlite/persistence.rs	266	dml	insert,value-class-integer,values-row	no	.execute("INSERT INTO tdns_schema (version) VALUES (0)", [])?;
+HX-0008	hickory-dns	crates/server/src/store/sqlite/persistence.rs	278	ddl	create-table,rowid-table	no	"CREATE TABLE records (
+KC-0001	kache	crates/kache-store/src/store.rs	1793	pragma	value-class-integer	no	let generation: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+KC-0002	kache	crates/kache-store/src/store.rs	1799	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS entries (
+KC-0003	kache	crates/kache-store/src/store.rs	1811	ddl	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN crate_type TEXT NOT NULL DEFAULT ''");
+KC-0004	kache	crates/kache-store/src/store.rs	1812	ddl	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN profile TEXT NOT NULL DEFAULT ''");
+KC-0005	kache	crates/kache-store/src/store.rs	1814	ddl	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null	no	db.execute_batch("ALTER TABLE entries ADD COLUMN num_features INTEGER NOT NULL DEFAULT 0");
+KC-0006	kache	crates/kache-store/src/store.rs	1815	ddl	alter-table,column-affinity,column-type-text	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN content_hash TEXT");
+KC-0007	kache	crates/kache-store/src/store.rs	1816	ddl	alter-table,column-affinity,column-type-text	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN metadata_hash TEXT");
+KC-0008	kache	crates/kache-store/src/store.rs	1819	ddl	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN durable INTEGER NOT NULL DEFAULT 1");
+KC-0009	kache	crates/kache-store/src/store.rs	1821	ddl	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null	no	"ALTER TABLE entries ADD COLUMN durability_attempts INTEGER NOT NULL DEFAULT 0",
+KC-0010	kache	crates/kache-store/src/store.rs	1829	ddl	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null	no	.execute_batch("ALTER TABLE entries ADD COLUMN compile_time_ms INTEGER NOT NULL DEFAULT 0");
+KC-0011	kache	crates/kache-store/src/store.rs	1835	ddl	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null	no	db.execute_batch("ALTER TABLE entries ADD COLUMN key_schema INTEGER NOT NULL DEFAULT 0");
+KC-0012	kache	crates/kache-store/src/store.rs	1838	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS blobs (
+KC-0013	kache	crates/kache-store/src/store.rs	1857	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS entry_blobs (
+KC-0014	kache	crates/kache-store/src/store.rs	1863	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS idx_entry_blobs_hash ON entry_blobs(hash);",
+KC-0015	kache	crates/kache-store/src/store.rs	1870	ddl	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN unit_id TEXT NOT NULL DEFAULT ''");
+KC-0016	kache	crates/kache-store/src/store.rs	1874	ddl	alter-table,column-affinity,column-type-integer	no	let _ = db.execute_batch("ALTER TABLE entries ADD COLUMN imported_at INTEGER");
+KC-0017	kache	crates/kache-store/src/store.rs	1876	ddl	create-index,index	no	"CREATE INDEX IF NOT EXISTS idx_entries_crate_name ON entries(crate_name);
+KC-0018	kache	crates/kache-store/src/store.rs	1877	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS idx_entries_crate_unit ON entries(crate_name, unit_id);
+KC-0019	kache	crates/kache-store/src/store.rs	1878	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS idx_entries_durability_attempts ON entries(durability_attempts, created_at);",
+KC-0020	kache	crates/kache-store/src/store.rs	1890	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS eviction_tombstones (
+KC-0021	kache	crates/kache-store/src/store.rs	1905	ddl	alter-table,column-affinity,column-type-text	no	let _ = db.execute_batch("ALTER TABLE eviction_tombstones ADD COLUMN shadow_policy TEXT");
+KC-0022	kache	crates/kache-store/src/store.rs	1907	ddl	alter-table,column-affinity,column-type-integer	no	db.execute_batch("ALTER TABLE eviction_tombstones ADD COLUMN shadow_would_evict INTEGER");
+KC-0023	kache	crates/kache-store/src/store.rs	1915	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS shadow_victims (
+KC-0024	kache	crates/kache-store/src/store.rs	1980	dml	update	no	"UPDATE blobs
+KC-0025	kache	crates/kache-store/src/store.rs	1982	query	fn-sum,select	no	SELECT SUM(refs) FROM entry_blobs WHERE hash = blobs.hash
+TN-0001	tansu	src/migrations/0001_baseline.sql	1	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vault_meta (
+TN-0002	tansu	src/migrations/0001_baseline.sql	5	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS notes (
+TN-0003	tansu	src/migrations/0001_baseline.sql	25	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX IF NOT EXISTS notes_live_path_key_unique
+TN-0004	tansu	src/migrations/0001_baseline.sql	28	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX IF NOT EXISTS notes_provenance_unique
+TN-0005	tansu	src/migrations/0001_baseline.sql	31	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS assets (
+TN-0006	tansu	src/migrations/0001_baseline.sql	37	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS note_events (
+TN-0007	tansu	src/migrations/0001_baseline.sql	47	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS conflict_drafts (
+TN-0008	tansu	src/migrations/0001_baseline.sql	55	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS settings (
+TN-0009	tansu	src/migrations/0001_baseline.sql	59	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS mutation_operations (
+TN-0010	tansu	src/migrations/0001_baseline.sql	73	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vault_events (
+TN-0011	tansu	src/migrations/0001_baseline.sql	78	dml	insert,insert-or-ignore,value-class-integer,value-class-text,values-row	no	INSERT OR IGNORE INTO vault_meta(key, value) VALUES('sync_version', '0');
+TN-0012	tansu	src/migrations/0001_baseline.sql	79	dml	insert,insert-or-ignore,value-class-text,values-row	no	INSERT OR IGNORE INTO vault_meta(key, value) VALUES('search_dirty', 'false');
+TN-0013	tansu	src/migrations/0001_baseline.sql	80	dml	insert,insert-or-ignore,value-class-text,values-row	no	INSERT OR IGNORE INTO vault_meta(key, value) VALUES('search_degraded', 'false');
+TN-0014	tansu	src/migrations/0002_ingest.sql	1	ddl	alter-table,column-affinity,column-type-text	no	ALTER TABLE notes ADD COLUMN imported_hash TEXT;
+TN-0015	tansu	src/migrations/0002_ingest.sql	3	ddl	create-index,index	no	CREATE INDEX notes_provenance_lookup
+TN-0016	tansu	src/migrations/0002_ingest.sql	7	ddl	create-table,rowid-table	no	CREATE TABLE api_clients (
+TN-0017	tansu	src/migrations/0002_ingest.sql	16	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX api_clients_live_name
+TN-0018	tansu	src/migrations/0002_ingest.sql	20	ddl	create-table,rowid-table	no	CREATE TABLE imports (
+TN-0019	tansu	src/migrations/0002_ingest.sql	38	ddl	composite-index,create-index,index	no	CREATE INDEX imports_claim ON imports(state, host, available_at_ms);
+TN-0020	tansu	src/migrations/0003_search_hunts.sql	1	ddl	create-table,rowid-table	no	CREATE TABLE search_hunts (
+TN-0021	tansu	src/migrations/0004_sources.sql	1	ddl	create-table,rowid-table	no	CREATE TABLE sources (
+TN-0022	tansu	src/migrations/0005_epochs.sql	1	ddl	create-table,rowid-table	no	CREATE TABLE vault_epochs (
+TN-0023	tansu	src/migrations/0005_epochs.sql	7	ddl	create-table,rowid-table	no	CREATE TABLE epoch_bases (
+TN-0024	tansu	src/migrations/0005_epochs.sql	8	dml	delete	no	epoch TEXT NOT NULL REFERENCES vault_epochs(epoch) ON DELETE CASCADE,
+TN-0025	tansu	src/migrations/0005_epochs.sql	15	dml	insert	no	INSERT INTO vault_epochs(epoch, started_at_ms)
+SV-0001	smolvm	src/db.rs	292	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+SV-0002	smolvm	src/db.rs	296	ddl	create-table,rowid-table	no	"CREATE TABLE IF NOT EXISTS vms (
+SV-0003	smolvm	src/db.rs	300	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vm_create_reservations (
+SV-0004	smolvm	src/db.rs	306	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vm_pause_operations (
+SV-0005	smolvm	src/db.rs	312	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX IF NOT EXISTS vm_pause_active
+SV-0006	smolvm	src/db.rs	314	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS workload_transfer_admission (
+SV-0007	smolvm	src/db.rs	319	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vm_launch_admission (
+SV-0008	smolvm	src/db.rs	323	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS config (
+SV-0009	smolvm	src/db.rs	327	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vm_resize_intents (
+SV-0010	smolvm	src/db.rs	331	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS vm_resize_receipts (
+SV-0011	smolvm	src/db.rs	337	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS workload_transfer_preparations (
+SV-0012	smolvm	src/db.rs	341	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS workload_preparation_recovery (
+SV-0013	smolvm	src/db.rs	345	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS fork_pools (
+SV-0014	smolvm	src/db.rs	349	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS fork_pool_snapshots (
+SV-0015	smolvm	src/db.rs	353	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS fork_pool_slots (
+SV-0016	smolvm	src/db.rs	359	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS fork_pool_slots_pool_state
+SV-0017	smolvm	src/db.rs	361	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS fork_leases (
+SV-0018	smolvm	src/db.rs	369	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS fork_leases_pool_state
+SV-0019	smolvm	src/db.rs	390	pragma	pragma-query-only	no	conn.execute_batch("PRAGMA query_only=ON; PRAGMA synchronous=NORMAL;")
+SV-0020	smolvm	src/db.rs	491	query	select,value-class-integer	no	.query_row("SELECT data FROM vms WHERE name = ?1", params![name], |row| row.get(0))
+SV-0021	smolvm	src/db.rs	506	dml	insert	no	"INSERT INTO vms (name, data)
+SV-0022	smolvm	src/db.rs	507	query	exists-subquery,not-exists,select,value-class-integer	no	SELECT ?1, ?2 WHERE NOT EXISTS (
+SV-0023	smolvm	src/db.rs	508	query	select,value-class-integer	no	SELECT 1 FROM vm_create_reservations WHERE name = ?1
+SV-0024	smolvm	src/db.rs	510	dml	update	no	ON CONFLICT(name) DO UPDATE SET data = excluded.data",
+SV-0025	smolvm	src/db.rs	562	dml	insert,insert-or-ignore	no	"INSERT OR IGNORE INTO vms (name, data)
+SM-0001	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	27	query	select	no	SELECT p.id, p.body, p.created_at, u.username,
+SM-0002	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	28	query	fn-count,select	no	(SELECT count(*) FROM likes l WHERE l.post_id = p.id) AS like_count
+SM-0003	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	35	query	select	no	SELECT p.id, p.body, p.created_at, u.username,
+SM-0004	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	36	query	fn-count,select	no	(SELECT count(*) FROM likes l WHERE l.post_id = p.id) AS like_count
+SM-0005	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	42	dml	insert,returning,value-class-integer,values-row	no	"INSERT INTO posts (user_id, body) VALUES (?1, ?2) RETURNING id, created_at";
+SM-0006	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	44	query	select,value-class-integer	no	const POST_EXISTS_SQL: &str = "SELECT id FROM posts WHERE id = ?1";
+SM-0007	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	47	dml	insert,on-conflict,on-conflict-do-nothing,value-class-integer,values-row	no	"INSERT INTO likes (user_id, post_id) VALUES (?1, ?2) ON CONFLICT (user_id, post_id) DO NOTHING";
+SM-0008	smolith	benchmarks/twelve-dollar/crates/app-core/src/store.rs	49	query	select,value-class-integer	no	const HEALTH_SQL: &str = "SELECT 1";
+OX-0001	omlx	omlx/usage_history.py	119	pragma	value-class-integer	no	if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+OX-0002	omlx	omlx/usage_history.py	150	pragma	value-class-integer	no	version = connection.execute("PRAGMA user_version").fetchone()[0]
+OX-0003	omlx	omlx/usage_history.py	154	pragma	pragma-auto-vacuum,pragma-auto-vacuum-incremental	no	connection.execute("PRAGMA auto_vacuum=INCREMENTAL")
+OX-0004	omlx	omlx/usage_history.py	155	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	connection.execute("PRAGMA journal_mode=WAL")
+OX-0005	omlx	omlx/usage_history.py	156	pragma	pragma-synchronous,pragma-synchronous-normal	no	connection.execute("PRAGMA synchronous=NORMAL")
+OX-0006	omlx	omlx/usage_history.py	159	txn	begin,begin-immediate	no	connection.execute("BEGIN IMMEDIATE")
+OX-0007	omlx	omlx/usage_history.py	161	ddl	create-table,rowid-table	no	CREATE TABLE model_usage_hourly (
+OX-0008	omlx	omlx/usage_history.py	175	pragma	pragma-user-version,pragma-user-version-1,pragma-user-version-set,value-class-integer	no	connection.execute("PRAGMA user_version=1")
+OX-0009	omlx	omlx/usage_history.py	260	dml	insert,values-row	no	"INSERT INTO model_usage_hourly VALUES (?,?,?,?,?,?,?,?,?,?) "
+OX-0010	omlx	omlx/usage_history.py	261	dml	update	no	"ON CONFLICT(timestamp_hour, model_id) DO UPDATE SET "
+OX-0011	omlx	omlx/usage_history.py	270	dml	delete	no	"DELETE FROM model_usage_hourly WHERE timestamp_hour < ?",
+OX-0012	omlx	omlx/usage_history.py	277	pragma	pragma-incremental-vacuum,value-class-integer	no	connection.execute("PRAGMA incremental_vacuum(100)")
+OX-0013	omlx	omlx/usage_history.py	330	query	select	no	"SELECT * FROM model_usage_hourly WHERE timestamp_hour >= ? "
+SD-0001	shadowdriver	grab/src/grab/seen.py	804	pragma	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	PRAGMA journal_mode = WAL;
+SD-0002	shadowdriver	grab/src/grab/seen.py	805	pragma	pragma-synchronous,pragma-synchronous-normal	no	PRAGMA synchronous = NORMAL;
+SD-0003	shadowdriver	grab/src/grab/seen.py	806	pragma	pragma-busy-timeout,pragma-busy-timeout-5000,value-class-integer	no	PRAGMA busy_timeout = 5000;
+SD-0004	shadowdriver	grab/src/grab/seen.py	807	pragma	pragma-user-version,pragma-user-version-set	no	PRAGMA user_version = {SCHEMA_VERSION};
+SD-0005	shadowdriver	grab/src/grab/seen.py	808	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS pages (
+SD-0006	shadowdriver	grab/src/grab/seen.py	823	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS assets (
+SD-0007	shadowdriver	grab/src/grab/seen.py	836	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS capture_manifest (
+SD-0008	shadowdriver	grab/src/grab/seen.py	864	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS capture_manifest_status_idx
+SD-0009	shadowdriver	grab/src/grab/seen.py	866	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS capture_manifest_local_path_idx
+SD-0010	shadowdriver	grab/src/grab/seen.py	868	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS capture_manifest_referer_idx
+SD-0011	shadowdriver	grab/src/grab/seen.py	870	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS meta (
+SD-0012	shadowdriver	grab/src/grab/seen.py	874	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS crawl_runs (
+SD-0013	shadowdriver	grab/src/grab/seen.py	893	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS crawl_runs_started_idx ON crawl_runs(started_at);
+SD-0014	shadowdriver	grab/src/grab/seen.py	900	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS browser_sessions (
+SD-0015	shadowdriver	grab/src/grab/seen.py	923	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS browser_extensions (
+SD-0016	shadowdriver	grab/src/grab/seen.py	934	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS browser_observed_extension_ids (
+SD-0017	shadowdriver	grab/src/grab/seen.py	939	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS browser_capture_components (
+SD-0018	shadowdriver	grab/src/grab/seen.py	947	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS capture_attempts (
+SD-0019	shadowdriver	grab/src/grab/seen.py	978	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS capture_attempts_current_idx
+SD-0020	shadowdriver	grab/src/grab/seen.py	980	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS discovery_events (
+SD-0021	shadowdriver	grab/src/grab/seen.py	995	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS discovery_events_key_idx
+SD-0022	shadowdriver	grab/src/grab/seen.py	997	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS platform_detections (
+SD-0023	shadowdriver	grab/src/grab/seen.py	1008	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS platform_detections_run_idx
+SD-0024	shadowdriver	grab/src/grab/seen.py	1010	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS verification_runs (
+SD-0025	shadowdriver	grab/src/grab/seen.py	1021	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS verification_pages (
+PG-0001	porygon	tools/kb.py	21	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS shards (
+PG-0002	porygon	tools/kb.py	30	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS decisions (
+PG-0003	porygon	tools/kb.py	37	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS idx_decisions_choice ON decisions(choice);
+PG-0004	porygon	tools/kb.py	38	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS shard_receipts (
+PG-0005	porygon	tools/kb.py	101	query	select	no	prior = conn.execute("SELECT * FROM shards WHERE match_id=?", (match_id,)).fetchone()
+PG-0006	porygon	tools/kb.py	103	query	select	no	receipt = conn.execute("SELECT sha256 FROM shard_receipts WHERE match_id=?", (match_id,)).fetchone()
+PG-0007	porygon	tools/kb.py	109	query	order-by,select	no	"SELECT * FROM decisions WHERE match_id=? ORDER BY request,side", (match_id,)
+PG-0008	porygon	tools/kb.py	114	dml	insert,values-row	no	conn.execute("INSERT INTO shards VALUES (?,?,?,?,?,?,?)", record)
+PG-0009	porygon	tools/kb.py	115	dml	insert,values-row	no	conn.executemany("INSERT INTO decisions VALUES (?,?,?,?)", decisions)
+PG-0010	porygon	tools/kb.py	116	dml	insert,values-row	no	conn.execute("INSERT INTO shard_receipts VALUES (?,?)", (match_id, digest))
+PG-0011	porygon	tools/kb.py	125	pragma	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on	no	conn.execute("PRAGMA foreign_keys = ON")
+PG-0012	porygon	tools/kb.py	126	txn	begin,begin-immediate	no	conn.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+PG-0013	porygon	tools/kb.py	172	query	fn-count,group-by,order-by,select	no	for row in query(args.db, "SELECT outcome, COUNT(*) FROM shards GROUP BY outcome ORDER BY outcome"):
+PG-0014	porygon	tools/kb.py	174	query	fn-coalesce,fn-count,fn-sum,select,value-class-integer	no	total = query(args.db, "SELECT COALESCE(SUM(turns),0), COUNT(*) FROM shards")[0]
+PG-0015	porygon	tools/kb.py	177	query	fn-count,group-by,limit,order-by,order-direction,select,value-class-integer	no	for row in query(args.db, "SELECT choice, COUNT(*) c FROM decisions GROUP BY choice ORDER BY c DESC LIMIT 10")
+PG-0016	porygon	tools/opening_catalog.py	19	pragma	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on	no	PRAGMA foreign_keys=ON;
+PG-0017	porygon	tools/opening_catalog.py	20	ddl	create-table,rowid-table	no	CREATE TABLE source (
+PG-0018	porygon	tools/opening_catalog.py	30	ddl	create-table,rowid-table	no	CREATE TABLE games (
+PG-0019	porygon	tools/opening_catalog.py	37	ddl	create-table,rowid-table	no	CREATE TABLE seats (
+PG-0020	porygon	tools/opening_catalog.py	48	ddl	create-table,rowid-table	no	CREATE TABLE species (
+PG-0021	porygon	tools/opening_catalog.py	56	ddl	view	no	CREATE VIEW openings AS
+PG-0022	porygon	tools/opening_catalog.py	57	query	select	no	SELECT g.seed, g.pair, s.seat, s.lead, r.lead AS rival, s.choice,
+PG-0023	porygon	tools/opening_catalog.py	91	query	select	no	SELECT g.pair, g.outcome, s.seat, s.lead, s.second, s.third, s.fourth, s.fifth, s.sixth
+PG-0024	porygon	tools/opening_catalog.py	141	dml	insert,value-class-integer,values-row	no	db.executemany("INSERT INTO games VALUES (?,?,?,?,?,?)", (r[:6] for r in batch))
+PG-0025	porygon	tools/opening_catalog.py	142	dml	insert,values-row	no	db.executemany("INSERT INTO seats VALUES (?,?,?,?,?,?,?,?,?)",
+IP-0001	iphone	src/catalogue.rs	157	pragma	value-class-integer	no	let user_version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+IP-0002	iphone	src/catalogue.rs	168	query	limit,select,value-class-integer	no	.query_row("SELECT db_pid,primary_container_pid FROM db_info LIMIT 1", [], |row| {
+IP-0003	iphone	src/catalogue.rs	175	query	select,value-class-text	no	"SELECT value FROM _MLDatabaseProperties WHERE key='MLSyncClientSyncAnchor'",
+IP-0004	iphone	src/catalogue.rs	186	query	join,left-join,order-by,select,value-class-integer	no	"SELECT s.sync_id,e.title,ia.item_artist,al.album,ar.album_artist,e.sort_title,ia.sort_item_artist,al.sort_alb
+IP-0005	iphone	src/catalogue.rs	272	query	fn-count,select	no	db_info_rows: count("SELECT count(*) FROM db_info")?,
+IP-0006	iphone	src/catalogue.rs	273	query	fn-count,select,value-class-integer	no	synced_items: count("SELECT count(*) FROM item_store WHERE sync_id<>0")?,
+IP-0007	iphone	src/catalogue.rs	274	query	fn-count,select,value-class-integer	no	synced_containers: count("SELECT count(*) FROM container WHERE sync_id<>0")?,
+IP-0008	iphone	src/photos/metadata.rs	90	pragma	pragma-table-info	yes	.prepare(&format!("PRAGMA table_info({})", quoted(table)))
+IP-0009	iphone	src/photos/metadata.rs	119	query	api-schema-inspection,like,select,sqlite-schema,value-class-text	no	.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'Z%ASSETS'")?;
+IP-0010	iphone	src/photos/metadata.rs	167	query	select,value-class-integer	no	"SELECT a.{}, a.{}, a.\"ZFAVORITE\" FROM \"ZASSET\" a WHERE a.\"ZFAVORITE\" = 1{untrashed}",
+IP-0011	iphone	src/photos/metadata.rs	185	query	select	no	"SELECT a.{}, a.{}, b.{} FROM \"ZASSET\" a \
+IP-0012	iphone	src/photos/metadata.rs	225	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table	no	"CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZFILENAME TEXT, ZDIRECTORY TEXT, \
+IP-0013	iphone	src/photos/metadata.rs	227	ddl	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table	no	CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZTITLE TEXT, ZKIND INTEGER); \
+IP-0014	iphone	src/photos/metadata.rs	228	ddl	column-affinity,column-type-integer,create-table,join,rowid-table	no	CREATE TABLE {join} ({asset_column} INTEGER, {album_column} INTEGER); \
+IP-0015	iphone	src/photos/metadata.rs	229	dml	insert,value-class-integer,value-class-text,values-row	no	INSERT INTO ZASSET VALUES (1,'IMG_1.HEIC','DCIM/107APPLE',1,0,0); \
+IP-0016	iphone	src/photos/metadata.rs	230	dml	insert,value-class-integer,value-class-text,values-row	no	INSERT INTO ZASSET VALUES (2,'IMG_2.HEIC','DCIM/107APPLE',1,1,0); \
+IP-0017	iphone	src/photos/metadata.rs	231	dml	insert,value-class-integer,value-class-text,values-row	no	INSERT INTO ZASSET VALUES (3,'IMG_3.MOV','DCIM/108APPLE',0,0,1); \
+IP-0018	iphone	src/photos/metadata.rs	232	dml	insert,value-class-integer,value-class-text,values-row	no	INSERT INTO ZGENERICALBUM VALUES (10,'Trip',2); \
+IP-0019	iphone	src/photos/metadata.rs	233	dml	insert,value-class-integer,value-class-text,values-row	no	INSERT INTO ZGENERICALBUM VALUES (11,'Smart',0); \
+IP-0020	iphone	src/photos/metadata.rs	234	dml	insert,value-class-integer,value-class-null,values-row	no	INSERT INTO ZGENERICALBUM VALUES (12,NULL,2); \
+IP-0021	iphone	src/photos/metadata.rs	235	dml	insert,join,value-class-integer,values-row	no	INSERT INTO {join} VALUES (1,10); \
+IP-0022	iphone	src/photos/metadata.rs	236	dml	insert,join,value-class-integer,values-row	no	INSERT INTO {join} VALUES (1,11); \
+IP-0023	iphone	src/photos/metadata.rs	237	dml	insert,join,value-class-integer,values-row	no	INSERT INTO {join} VALUES (2,10); \
+IP-0024	iphone	src/photos/metadata.rs	238	dml	insert,join,value-class-integer,values-row	no	INSERT INTO {join} VALUES (3,10);"
+SY-0001	syncthing	internal/db/sqlite/sql/schema/common/10-schema.sql	8	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS schemamigrations (
+SY-0002	syncthing	internal/db/sqlite/sql/schema/common/70-kv.sql	9	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS kv (
+SY-0003	syncthing	internal/db/sqlite/sql/schema/folder/00-devices.sql	8	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS devices (
+SY-0004	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	24	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS files (
+SY-0005	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	36	dml	delete	no	FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE,
+SY-0006	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	41	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS file_names (
+SY-0007	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	46	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS file_versions (
+SY-0008	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	53	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS fileinfos (
+SY-0009	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	56	dml	delete	no	FOREIGN KEY(sequence) REFERENCES files(sequence) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED
+SY-0010	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	60	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX IF NOT EXISTS files_remote_sequence ON files (device_idx, remote_sequence)
+SY-0011	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	64	ddl	create-index,index,unique-constraint,unique-index	no	CREATE UNIQUE INDEX IF NOT EXISTS files_device_name ON files (device_idx, name_idx)
+SY-0012	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	67	ddl	create-index,index,is-not-null,not-null,partial-index,value-class-null	no	CREATE INDEX IF NOT EXISTS files_blocklist_hash_only ON files (blocklist_hash, device_idx) WHERE blocklist_has
+SY-0013	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	72	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS files_name_idx_only ON files (name_idx)
+SY-0014	syncthing	internal/db/sqlite/sql/schema/folder/20-files.sql	76	ddl	create-index,index	no	CREATE INDEX IF NOT EXISTS files_version_idx_only ON files (version_idx)
+SY-0015	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	8	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS indexids (
+SY-0016	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	12	dml	delete	no	FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE
+SY-0017	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	15	ddl	trigger,trigger-after,trigger-if-not-exists,trigger-insert	no	CREATE TRIGGER IF NOT EXISTS indexids_seq AFTER INSERT ON files
+SY-0018	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	16	txn	begin,begin-deferred	no	BEGIN
+SY-0019	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	17	dml	insert	no	INSERT INTO indexids (device_idx, index_id, sequence)
+SY-0020	syncthing	internal/db/sqlite/sql/schema/folder/30-indexids.sql	19	dml	fn-coalesce,update	no	ON CONFLICT DO UPDATE SET sequence = COALESCE(NEW.remote_sequence, NEW.sequence);
+SY-0021	syncthing	internal/db/sqlite/sql/schema/folder/40-counts.sql	11	ddl	create-table,rowid-table	no	CREATE TABLE IF NOT EXISTS counts (
+SY-0022	syncthing	internal/db/sqlite/sql/schema/folder/40-counts.sql	19	dml	delete	no	FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE
+SY-0023	syncthing	internal/db/sqlite/sql/schema/folder/40-counts.sql	25	ddl	trigger,trigger-after,trigger-if-not-exists,trigger-insert	no	CREATE TRIGGER IF NOT EXISTS counts_insert AFTER INSERT ON files
+SY-0024	syncthing	internal/db/sqlite/sql/schema/folder/40-counts.sql	26	txn	begin,begin-deferred	no	BEGIN
+SY-0025	syncthing	internal/db/sqlite/sql/schema/folder/40-counts.sql	27	dml	insert	no	INSERT INTO counts (device_idx, type, local_flags, deleted, count, size)
+SF-0001	stuff	crates/stuff-worker/src/coordinator.ts	85	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null	no	sql.exec("CREATE TABLE IF NOT EXISTS current (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, g
+SF-0002	stuff	crates/stuff-worker/src/coordinator.ts	86	ddl	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null	no	sql.exec("CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY CHECK(id=1), kind TEXT NOT NULL, token TEXT
+SF-0003	stuff	crates/stuff-worker/src/coordinator.ts	87	ddl	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null	no	sql.exec("CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, payload TEXT NOT NULL, revision INTEGER N
+SF-0004	stuff	crates/stuff-worker/src/coordinator.ts	88	ddl	column-affinity,column-type-text,create-table,primary-key,rowid-table	no	sql.exec("CREATE TABLE IF NOT EXISTS retired_generations (generation TEXT PRIMARY KEY)");
+SF-0005	stuff	crates/stuff-worker/src/coordinator.ts	89	ddl	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null	no	sql.exec("CREATE TABLE IF NOT EXISTS retired_versions (key TEXT NOT NULL, version_id TEXT NOT NULL, PRIMARY KE
+SF-0006	stuff	crates/stuff-worker/src/coordinator.ts	90	ddl	check-constraint,column-affinity,column-type-integer,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null	no	sql.exec("CREATE TABLE IF NOT EXISTS frozen (id INTEGER PRIMARY KEY CHECK(id=1), value INTEGER NOT NULL)");
+SF-0007	stuff	crates/stuff-worker/src/coordinator.ts	93	query	select,value-class-integer	no	private isFrozen(): boolean { return this.one<{ value: number }>("SELECT value FROM frozen WHERE id=1")?.value
+SF-0008	stuff	crates/stuff-worker/src/coordinator.ts	94	dml	insert,on-conflict,upsert,value-class-integer,values-row	no	private setFrozen(value: boolean): void { this.state.storage.sql.exec("INSERT INTO frozen VALUES (1, ?) ON CON
+SF-0009	stuff	crates/stuff-worker/src/coordinator.ts	96	query	select,value-class-integer	no	return !!this.one("SELECT id FROM current WHERE id=1")
+SF-0010	stuff	crates/stuff-worker/src/coordinator.ts	97	query	select,value-class-integer	no	|| !!this.one("SELECT id FROM lease WHERE id=1")
+SF-0011	stuff	crates/stuff-worker/src/coordinator.ts	98	query	limit,select,value-class-integer	no	|| !!this.one("SELECT key FROM receipts LIMIT 1")
+SF-0012	stuff	crates/stuff-worker/src/coordinator.ts	99	query	limit,select,value-class-integer	no	|| !!this.one("SELECT generation FROM retired_generations LIMIT 1")
+SF-0013	stuff	crates/stuff-worker/src/coordinator.ts	100	query	limit,select,value-class-integer	no	|| !!this.one("SELECT key FROM retired_versions LIMIT 1");
+SF-0014	stuff	crates/stuff-worker/src/coordinator.ts	116	query	select,value-class-integer	no	let row = this.one<Current>("SELECT revision, generation, manifest, pending FROM current WHERE id=1");
+SF-0015	stuff	crates/stuff-worker/src/coordinator.ts	122	dml	insert,value-class-integer,values-row	no	this.state.storage.sql.exec("INSERT INTO current VALUES (1, 0, ?, ?, 0)", generation, manifest);
+SF-0016	stuff	crates/stuff-worker/src/coordinator.ts	130	dml	update,value-class-integer	no	this.state.storage.sql.exec("UPDATE current SET pending=0 WHERE id=1 AND revision=?", row.revision);
+SF-0017	stuff	crates/stuff-worker/src/coordinator.ts	136	query	select,value-class-integer	no	const lease = this.one<Lease>("SELECT kind, token, expires FROM lease WHERE id=1");
+SF-0018	stuff	crates/stuff-worker/src/coordinator.ts	140	query	limit,select,value-class-integer	no	if (!this.one("SELECT version_id FROM retired_versions WHERE key=? LIMIT 1", key)) return true;
+SF-0019	stuff	crates/stuff-worker/src/coordinator.ts	145	query	select	no	return !this.one("SELECT version_id FROM retired_versions WHERE key=? AND version_id=?", key, version);
+SF-0020	stuff	crates/stuff-worker/src/coordinator.ts	152	dml	insert,on-conflict,on-conflict-do-nothing,values-row	no	for (const version of versions) this.state.storage.sql.exec("INSERT INTO retired_versions VALUES (?, ?) ON CON
+SF-0021	stuff	crates/stuff-worker/src/coordinator.ts	157	dml	delete	no	const deleted = await storeRequest(this.env, "DELETE", bucket, key, { query: new URLSearchParams({ versionId:
+SF-0022	stuff	crates/stuff-worker/src/coordinator.ts	204	query	select,value-class-integer	no	const existing = this.one<Lease>("SELECT kind, token, expires FROM lease WHERE id=1");
+SF-0023	stuff	crates/stuff-worker/src/coordinator.ts	210	query	order-by,select	no	receipts: Array.from(sql.exec<ReceiptRow>("SELECT key, payload, revision, generation, manifest FROM receipts O
+SF-0024	stuff	crates/stuff-worker/src/coordinator.ts	211	query	order-by,select	no	retired_generations: Array.from(sql.exec<{ generation: string }>("SELECT generation FROM retired_generations O
+SF-0025	stuff	crates/stuff-worker/src/coordinator.ts	212	query	order-by,select	no	retired_versions: Array.from(sql.exec<{ key: string; version_id: string }>("SELECT key, version_id FROM retire
+NB-0001	node-build	tests/fixtures/smoke/sqlite-packet.mjs	12	ddl	fts5,fts5-tokenize-unicode61,virtual-table	no	const passagesTable = "CREATE VIRTUAL TABLE passages USING fts5(" +
+NB-0002	node-build	tests/fixtures/smoke/sqlite-packet.mjs	26	pragma	begin,begin-deferred,journal-mode-delete,pragma-journal-mode,pragma-journal-mode-delete	yes	db.exec(`PRAGMA journal_mode = DELETE; BEGIN; ${passagesTable};`);
+NB-0003	node-build	tests/fixtures/smoke/sqlite-packet.mjs	27	dml	insert,values-row	no	const insert = db.prepare("INSERT INTO passages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+NB-0004	node-build	tests/fixtures/smoke/sqlite-packet.mjs	38	pragma	begin,begin-deferred,pragma-trusted-schema,pragma-trusted-schema-off	no	db.exec("PRAGMA trusted_schema = OFF; BEGIN");
+NB-0005	node-build	tests/fixtures/smoke/sqlite-packet.mjs	39	pragma	pragma-integrity-check,value-class-text	no	assert.equal(db.prepare("PRAGMA integrity_check('passages')").get().integrity_check, "ok");
+NB-0006	node-build	tests/fixtures/smoke/sqlite-packet.mjs	41	query	case-expression,fn-octet_length,select,value-class-integer	no	SELECT CASE WHEN octet_length(passageId) = 64 THEN passageId END AS passageId, body
+NB-0007	node-build	tests/fixtures/smoke/sqlite-packet.mjs	46	query	fn-sqlite_version,select	no	const { sqlite } = db.prepare("SELECT sqlite_version() AS sqlite").get();
+NB-0008	node-build	tests/fixtures/smoke/sqlite-packet.mjs	20	api	api-open,driver-node-sqlite,open-mode-create	no	const db = new DatabaseSync(join(packet, "index.sqlite"), {
+NB-0009	node-build	tests/fixtures/smoke/sqlite-packet.mjs	21	api	driver-node-sqlite,open-mode-read-only	no	readOnly: operation === "query",
+NB-0010	node-build	tests/fixtures/smoke/sqlite-packet.mjs	22	api	allow-extension-false,driver-node-sqlite	no	allowExtension: false,
+IP-0025	iphone	src/catalogue.rs	155	api	api-open,open-mode-read-only	no	let connection = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+SY-0026	syncthing	internal/db/sqlite/db_open_cgo.go	17	api	begin-immediate,pragma-foreign-keys-on,pragma-recursive-triggers,pragma-synchronous-normal	no	commonOptions = "_fk=true&_rt=true&_sync=1&_txlock=immediate"
+SY-0027	syncthing	internal/db/sqlite/db_open_nocgo.go	18	api	begin-immediate,pragma-foreign-keys-on,pragma-recursive-triggers,pragma-synchronous-normal	no	commonOptions = "_pragma=foreign_keys(1)&_pragma=recursive_triggers(1)&_pragma=synchronous(1)&_txlock=immediat
+KC-0026	kache	crates/kache-store/src/store.rs	1777	api	pragma-busy-timeout,pragma-busy-timeout-5000	no	db.pragma_update(None, "busy_timeout", "5000")?;
+KC-0027	kache	crates/kache-store/src/store.rs	1778	api	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal	no	db.pragma_update(None, "journal_mode", "WAL")?;
+KC-0028	kache	crates/kache-store/src/store.rs	1779	api	pragma-journal-size-limit	no	db.pragma_update(None, "journal_size_limit", 16 * 1024 * 1024)?;
+KC-0029	kache	crates/kache-store/src/store.rs	1780	api	pragma-synchronous,pragma-synchronous-normal	no	db.pragma_update(None, "synchronous", "NORMAL")?;
+KC-0030	kache	crates/kache-store/src/store.rs	1927	api	pragma-user-version,pragma-user-version-set	no	db.pragma_update(None, "user_version", INDEX_SCHEMA_GENERATION)?;
+KC-0031	kache	crates/kache-store/src/store.rs	1793	pragma	pragma-user-version	no	let generation: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+KC-0032	kache	crates/kache-store/src/cc_memo.rs	771	pragma	pragma-wal-autocheckpoint,pragma-wal-autocheckpoint-0	no	cache.db().execute_batch("PRAGMA wal_autocheckpoint = 0").unwrap();
+KC-0033	kache	crates/kache-store/src/cc_memo.rs	778	pragma	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate	no	cache.db().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
+BB-0001	bun-build	tests/qualification/sqlite.ts	2	api	api-open,open-mode-memory	no	const db = new Database(":memory:");
+BB-0002	bun-build	tests/qualification/sqlite.ts	3	ddl	column-affinity,column-type-text,create-table,rowid-table	no	db.run("create table t (v text)");
+BB-0003	bun-build	tests/qualification/sqlite.ts	4	dml	insert,values-row	no	db.run("insert into t values (?)", ["sqlite ok"]);
+BB-0004	bun-build	tests/qualification/sqlite.ts	5	query	select	no	console.log((db.query("select v from t").get() as { v: string }).v);
