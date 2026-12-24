@@ -4,11 +4,11 @@
 
 Tier 2; C0 in progress. No engine, native score or qualified harness exists yet. Production SQLite remains authoritative.
 
-- Landed: Apache-2.0 for original work; shared contracts in src/contracts at eae7c74, checked by make check (3 contract tests, no conformance claim). The syntax tree recurses through enums because XSH rejects recursive records. A database view is an immutable snapshot value, so savepoints and rollback are retained values.
+- Landed: Apache-2.0 for original work; shared contracts in src/contracts, checked by make check (7 contract tests, no conformance claim). The syntax tree recurses through enums because XSH rejects recursive records. A database view is an immutable snapshot value, so savepoints and rollback are retained values. Live locks sit in a separate session that procedures borrow, and rows come from a pulled cursor.
 - Reference: SQLite 3.54.1, the version XSH bundles and the fleet runs. 3.50.4 stays as a secondary corpus. sqllogictest is pinned.
 - Active lanes, each on its branch: hill/oracle, hill/census, hill/toolchain, hill/parser, hill/codec. The parser and codec are pure code and started before toolchain admission; they are not accepted until it is.
 - Shared prerequisite: XSH has only whole-file flock locks. Interoperable rollback and WAL locking needs byte-range open file description locks. The owner authorized the generic addition in laputa-systems/xsh; it is in progress on its branch feat/fs-range-locks. The vfs unit then needs a new exact xsh/xsht pin.
-- Next: review and land the C0 lanes, freeze the scope from the census, then dispatch values, vfs and catalog.
+- Next: review and land the C0 lanes and freeze the scope from the census. Then take the first native slice: codec, read-tree and catalog read a database that SQLite created and match the oracle row for row. It needs no locks, so it does not wait for vfs. Values and vfs run beside it.
 - Hosts: only macOS arm64 has been used. Linux amd64 and arm64 musl are unqualified.
 
 ## Mission
@@ -28,6 +28,8 @@ See [pins](../sources.lock.json). SQLite 3.54.1 is the product reference because
 ## Architecture / shared contracts
 
 One XSH module tree. SQL input -> tokenizer/parser -> AST -> name/affinity/nullability analysis -> compact plan -> iterator execution -> catalog/B-tree -> pager/journal/VFS. Start with a deliberately simple plan interpreter rather than a second general VM/JIT. Use a single value representation with byte-exact BLOBs and SQL-specific comparison/NULL rules, one schema model, one binding API, one pager, one transaction state machine. Keep rowid/index ordering and record serialization centralized. Page IDs and offsets validated; no implicit global connection, hidden writes, unbounded allocation from disk metadata, or unsafe string conversion. Native engine cannot call sqlite even for schema discovery. In-memory and disk backends share SQL semantics; a fixture backend may exist only for isolated tests. Generic byte buffers, positioned IO, fsync, locks, monotonic clocks and cancellation must use existing XSH primitives or small general-purpose upstream fixes, not an engine escape hatch.
+
+XSH cannot enforce unique ownership of a handle stored in a record: a copy aliases it. So write authority is never read from a value. A commit takes it from the lock handle and then compares the snapshot's base generation with the file, which makes a stale connection or snapshot fail instead of committing. Rows are pulled from a stream over one snapshot; only operators that need all input, such as sorting, buffer, within a limit.
 
 Library boundary: open/close, prepare/bind, step/rows, execute, transaction/savepoint, errors incl. relevant SQLite primary/extended categories; connection-local schema and limits. C0 freezes actual names/types only after xsht API inspection. No arbitrary SQL string interpolation for user data. Typed SQL/record mapping/migrations ship independently against today's SQLite in Tier 1; xsqlite exports one thin adapter against that contract once available, never invents a competing ORM or blocks Tier 1. Checker-side static schema analysis stays out of runtime when possible.
 
