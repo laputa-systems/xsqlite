@@ -11,6 +11,8 @@ controls: oracle
 interop:
 	$(XSH) tests/storage/interop.xsh
 	$(XSH) tests/storage/reference_edges.xsh
+	$(XSH) tests/storage/tree/shapes.xsh
+	$(XSH) tests/storage/tree/reference.xsh
 check: check-ledger
 	$(XSHT) check src tests
 	$(XSHT) test

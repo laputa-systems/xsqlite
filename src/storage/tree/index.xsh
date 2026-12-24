@@ -6,7 +6,6 @@ use src.contracts.value
 use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
 use src.storage.codec.record
-use src.storage.codec.varint
 use src.storage.tree.payload
 use src.storage.tree.source
 use src.storage.tree.types as tree
@@ -18,8 +17,6 @@ type KeyBounds = {has_lo: Bool, lo: List[value.Value], has_hi: Bool, hi: List[va
 type Frame = {page_number: Int, data: pagecodec.BTreePage, records: List[List[value.Value]], next: Int, bounds: KeyBounds}
 type Descent = {stack: List[Frame], remaining: Int}
 type SeekFrame = {page_number: Int, has_candidate: Bool, candidate: List[value.Value]}
-type RawPage = {page_number: Int, leaf: Bool, cell_count: Int, ptr_start: Int, content_start: Int, usable_size: Int, right_child: Int, image: Bytes, bytes: Bytes, bounds: KeyBounds}
-type RawCell = {values: List[value.Value], child: Int}
 
 pure no_values() -> List[value.Value] {
   []
@@ -66,31 +63,6 @@ proc decode_cell_record(snapshot: page.Snapshot, page_number: Int, payload_size:
     Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: page_number, message: message))
     Err(other) => Err(other)
   }
-}
-
-pure validate_record(record: List[value.Value], keys: List[ordering.KeyPart], bounds: KeyBounds, has_prev: Bool, prev: List[value.Value], page_number: Int) -> Result[Unit, failure.DbError] {
-  if record.len() < keys.len() {
-    return Err(failure.DbError.Corrupt(page: page_number, message: f"index record has {record.len()} values, fewer than {keys.len()} key parts"))
-  }
-  if bounds.has_lo {
-    let order = compare_full(record, bounds.lo, keys, page_number)?
-    if order <= 0 {
-      return Err(failure.DbError.Corrupt(page: page_number, message: "index key is at or below its parent lower bound"))
-    }
-  }
-  if bounds.has_hi {
-    let order = compare_full(record, bounds.hi, keys, page_number)?
-    if order >= 0 {
-      return Err(failure.DbError.Corrupt(page: page_number, message: "index key is at or above its parent upper bound"))
-    }
-  }
-  if has_prev {
-    let order = compare_full(prev, record, keys, page_number)?
-    if order >= 0 {
-      return Err(failure.DbError.Corrupt(page: page_number, message: "index keys are not strictly increasing"))
-    }
-  }
-  Ok(())
 }
 
 pure validate_sequence(records: List[List[value.Value]], keys: List[ordering.KeyPart], bounds: KeyBounds, page_number: Int) -> Result[Unit, failure.DbError] {
@@ -189,142 +161,6 @@ pure child_page(frame: Frame, child_index: Int) -> Result[Int, failure.DbError] 
       Ok(right)
     }
   }
-}
-
-pure raw_u8(data: Bytes, offset: Int) -> Int {
-  data.byte_at(offset) ?? 0
-}
-
-pure raw_u16(data: Bytes, offset: Int, page_number: Int) -> Result[Int, failure.DbError] {
-  if offset < 0 or offset > data.len() - 2 {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index page header is truncated"))
-  }
-  Ok(raw_u8(data, offset) * 256 + raw_u8(data, offset + 1))
-}
-
-pure raw_u32(data: Bytes, offset: Int, page_number: Int) -> Result[Int, failure.DbError] {
-  if offset < 0 or offset > data.len() - 4 {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index page header is truncated"))
-  }
-  let a = raw_u8(data, offset)
-  let b = raw_u8(data, offset + 1)
-  let c = raw_u8(data, offset + 2)
-  let d = raw_u8(data, offset + 3)
-  Ok(a * 16777216 + b * 65536 + c * 256 + d)
-}
-
-proc raw_page(snapshot: page.Snapshot, page_number: Int, bounds: KeyBounds) -> Result[RawPage, failure.DbError] {
-  let image = source.read_page(snapshot, page_number)?
-  let page_size = image.len()
-  let usable = snapshot.format.usable_size
-  if usable < 480 or usable > page_size or page_size - usable > 255 {
-    return Err(failure.DbError.Corrupt(page: page_number, message: f"invalid usable size {usable} for page size {page_size}"))
-  }
-  let bytes = image[..usable]
-  let header = pagecodec.header_offset(page_number)
-  if header + 8 > usable {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index b-tree header exceeds usable size"))
-  }
-  let raw_type = raw_u8(bytes, header)
-  let leaf = if raw_type == 10 { true } else if raw_type == 2 { false } else {
-    return Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not an index b-tree page"))
-  }
-  let header_size = if leaf { 8 } else { 12 }
-  if header + header_size > usable {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index b-tree header exceeds usable size"))
-  }
-  let cell_count = raw_u16(bytes, header + 3, page_number)?
-  let content_raw = raw_u16(bytes, header + 5, page_number)?
-  let content_start = if content_raw == 0 { 65536 } else { content_raw }
-  let ptr_start = header + header_size
-  if cell_count > (usable - ptr_start) / 2 {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index cell count exceeds the pointer array"))
-  }
-  let ptr_end = ptr_start + cell_count * 2
-  if content_start < ptr_end or content_start > usable {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index cell content offset is outside the page"))
-  }
-  if raw_u8(bytes, header + 7) > 60 {
-    return Err(failure.DbError.Corrupt(page: page_number, message: "index fragmented byte count exceeds 60"))
-  }
-  var right_child = 0
-  if !leaf {
-    right_child = raw_u32(bytes, header + 8, page_number)?
-    if right_child <= 0 or right_child == page_number or pagecodec.is_lock_byte_page(right_child, page_size) {
-      return Err(failure.DbError.Corrupt(page: page_number, message: "interior index page has an invalid right child"))
-    }
-  }
-  Ok(RawPage(
-    page_number: page_number,
-    leaf: leaf,
-    cell_count: cell_count,
-    ptr_start: ptr_start,
-    content_start: content_start,
-    usable_size: usable,
-    right_child: right_child,
-    image: image,
-    bytes: bytes,
-    bounds: bounds,
-  ))
-}
-
-proc raw_decode_cell(snapshot: page.Snapshot, raw: RawPage, index: Int, keys: List[ordering.KeyPart], max_payload: Int) -> Result[RawCell, failure.DbError] {
-  if index < 0 or index >= raw.cell_count {
-    return Err(failure.DbError.Corrupt(page: raw.page_number, message: f"index cell index {index} is outside the page"))
-  }
-  let cell_offset = raw_u16(raw.bytes, raw.ptr_start + index * 2, raw.page_number)?
-  if cell_offset < raw.content_start or cell_offset >= raw.usable_size {
-    return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index cell offset is outside the cell content area"))
-  }
-  var pos = cell_offset
-  var child = 0
-  if !raw.leaf {
-    child = raw_u32(raw.bytes, pos, raw.page_number)?
-    if child <= 0 or child == raw.page_number or pagecodec.is_lock_byte_page(child, snapshot.format.page_size) {
-      return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index interior cell has an invalid left child"))
-    }
-    pos += 4
-  }
-  if pos < 0 or pos >= raw.usable_size {
-    return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index cell payload header is outside the page"))
-  }
-  let payload_var = match varint.decode_at(raw.bytes, pos) {
-    Ok(decoded) => decoded
-    Err(_) => { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "truncated varint in index cell")) }
-  }
-  let payload_size = payload_var.value
-  if payload_size < 0 {
-    return Err(failure.DbError.Corrupt(page: raw.page_number, message: "negative index payload size"))
-  }
-  let local_len = match pagecodec.index_local_length(raw.usable_size, payload_size) {
-    Ok(length) => length
-    Err(_) => { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "invalid index payload size")) }
-  }
-  let body_start = payload_var.next
-  if local_len < 0 or local_len > raw.usable_size or body_start > raw.usable_size - local_len {
-    return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index cell payload exceeds the page"))
-  }
-  let body_end = body_start + local_len
-  var overflow_page: Int? = null
-  if local_len < payload_size {
-    if body_end > raw.usable_size - 4 {
-      return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index overflow link exceeds the page"))
-    }
-    let next_page = raw_u32(raw.bytes, body_end, raw.page_number)?
-    if next_page <= 0 or next_page == raw.page_number or pagecodec.is_lock_byte_page(next_page, snapshot.format.page_size) {
-      return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index cell has an invalid overflow link"))
-    }
-    overflow_page = next_page
-  }
-  let local_payload = raw.bytes[body_start..body_end]
-  let full = payload.assemble_payload(snapshot, raw.page_number, payload_size, local_payload, overflow_page, max_payload)?
-  let values = match record.decode(full) {
-    Ok(decoded) => decoded
-    Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: raw.page_number, message: message)) }
-    Err(other) => { return Err(other) }
-  }
-  validate_record(values, keys, raw.bounds, false, no_values(), raw.page_number)?
-  Ok(RawCell(values: values, child: child))
 }
 
 proc descend_leftmost(snapshot: page.Snapshot, root: Int, bounds: KeyBounds, keys: List[ordering.KeyPart], direction: tree.Direction, max_payload: Int, stack_prefix: List[Frame], remaining_in: Int) -> Result[Descent, failure.DbError] {
@@ -463,109 +299,45 @@ export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart
     if depth > tree.max_depth() {
       return Err(failure.DbError.Corrupt(page: current, message: f"index tree depth {depth} exceeds {tree.max_depth()}"))
     }
-    let raw = raw_page(snapshot, current, bounds)?
-    if raw.cell_count <= 16 {
-      let decoded = pagecodec.decode(raw.image, current, snapshot.format.usable_size)?
-      let records = decode_page_records(snapshot, decoded, current, keys, bounds, max_payload)?
-      match decoded.kind {
-        pagecodec.LeafIndex => {
-          for record in records {
-            let order = compare_prefix(record, target, keys, current)?
-            if order >= 0 {
-              let found: KeyRecord? = KeyRecord(values: record)
-              return Ok(found)
-            }
+    let image = source.read_page(snapshot, current)?
+    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
+    let records = decode_page_records(snapshot, decoded, current, keys, bounds, max_payload)?
+    match decoded.kind {
+      pagecodec.LeafIndex => {
+        for record in records {
+          let order = compare_prefix(record, target, keys, current)?
+          if order >= 0 {
+            let found: KeyRecord? = KeyRecord(values: record)
+            return Ok(found)
           }
-          return Ok(ascend_candidate(stack))
         }
-        pagecodec.InteriorIndex => {
-          let frame = Frame(page_number: current, data: decoded, records: records, next: 0, bounds: bounds)
-          let count = records.len()
-          var chosen = count
-          var has_candidate = false
-          var candidate: List[value.Value] = no_values()
-          var found = false
-          for i in range(count) {
-            let order = compare_prefix(records[i], target, keys, current)?
-            if !found and order >= 0 {
-              chosen = i
-              has_candidate = true
-              candidate = records[i]
-              found = true
-            }
+        return Ok(ascend_candidate(stack))
+      }
+      pagecodec.InteriorIndex => {
+        let frame = Frame(page_number: current, data: decoded, records: records, next: 0, bounds: bounds)
+        let count = records.len()
+        var chosen = count
+        var has_candidate = false
+        var candidate: List[value.Value] = no_values()
+        var found = false
+        for i in range(count) {
+          let order = compare_prefix(records[i], target, keys, current)?
+          if !found and order >= 0 {
+            chosen = i
+            has_candidate = true
+            candidate = records[i]
+            found = true
           }
-          let bounds_next = child_bounds(frame, chosen)
-          let child = child_page(frame, chosen)?
-          stack += [SeekFrame(page_number: current, has_candidate: has_candidate, candidate: candidate)]
-          current = child
-          bounds = bounds_next
         }
-        else => {
-          return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not an index b-tree page"))
-        }
+        let bounds_next = child_bounds(frame, chosen)
+        let child = child_page(frame, chosen)?
+        stack += [SeekFrame(page_number: current, has_candidate: has_candidate, candidate: candidate)]
+        current = child
+        bounds = bounds_next
       }
-    } else if raw.leaf {
-      var lo = 0
-      var hi = raw.cell_count
-      while lo < hi {
-        let mid = (lo + hi) / 2
-        let cell = raw_decode_cell(snapshot, raw, mid, keys, max_payload)?
-        let order = compare_prefix(cell.values, target, keys, current)?
-        if order < 0 {
-          lo = mid + 1
-        } else {
-          hi = mid
-        }
+      else => {
+        return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not an index b-tree page"))
       }
-      if lo < raw.cell_count {
-        let cell = raw_decode_cell(snapshot, raw, lo, keys, max_payload)?
-        let found: KeyRecord? = KeyRecord(values: cell.values)
-        return Ok(found)
-      }
-      return Ok(ascend_candidate(stack))
-    } else {
-      var lo = 0
-      var hi = raw.cell_count
-      while lo < hi {
-        let mid = (lo + hi) / 2
-        let cell = raw_decode_cell(snapshot, raw, mid, keys, max_payload)?
-        let order = compare_prefix(cell.values, target, keys, current)?
-        if order < 0 {
-          lo = mid + 1
-        } else {
-          hi = mid
-        }
-      }
-      let chosen = lo
-      var prev_values: List[value.Value] = no_values()
-      if chosen > 0 {
-        let prev = raw_decode_cell(snapshot, raw, chosen - 1, keys, max_payload)?
-        prev_values = prev.values
-      }
-      var chosen_values: List[value.Value] = no_values()
-      var chosen_child = raw.right_child
-      if chosen < raw.cell_count {
-        let selected = raw_decode_cell(snapshot, raw, chosen, keys, max_payload)?
-        chosen_values = selected.values
-        chosen_child = selected.child
-      }
-      var has_lo = bounds.has_lo
-      var lo_value = bounds.lo
-      var has_hi = bounds.has_hi
-      var hi_value = bounds.hi
-      if chosen > 0 {
-        has_lo = true
-        lo_value = prev_values
-      }
-      var has_candidate = false
-      if chosen < raw.cell_count {
-        has_hi = true
-        hi_value = chosen_values
-        has_candidate = true
-      }
-      stack += [SeekFrame(page_number: current, has_candidate: has_candidate, candidate: chosen_values)]
-      current = chosen_child
-      bounds = KeyBounds(has_lo: has_lo, lo: lo_value, has_hi: has_hi, hi: hi_value)
     }
   }
 }

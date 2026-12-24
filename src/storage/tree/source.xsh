@@ -42,17 +42,21 @@ export proc read_page(snapshot: page.Snapshot, page_number: Int) -> Result[Bytes
   }
 }
 
-## Builds a read-only Snapshot of a quiescent database file without taking any lock; refuses Unsupported for non-empty -journal or -wal sidecars and WAL read version 2; a zero-length file is an empty database with page_count 0 and no pages.
+## Builds a read-only Snapshot of a quiescent database file without taking any lock; refuses Unsupported for non-empty -journal or -wal sidecars and WAL read version 2; a zero-length file is an empty database with page_count 0 and no pages. Symbolic links are resolved first because SQLite keeps the sidecar files beside the target.
 export proc open_quiescent(path: Path) -> Result[page.Snapshot, failure.DbError] {
-  refuse_sidecar(path, "-journal", "rollback journal")?
-  refuse_sidecar(path, "-wal", "WAL")?
-  let meta = match fs.stat(path, follow_symlinks: true) {
-    Ok(stat) => stat
-    Err(error) => { return Err(failure.DbError.Io(operation: "stat database", message: error.message)) }
+  let real = match path.resolve() {
+    Ok(found) => found
+    Err(error) => { return Err(failure.DbError.CantOpen(message: error.message)) }
   }
+  let meta = match fs.stat(real, follow_symlinks: true) {
+    Ok(stat) => stat
+    Err(error) => { return Err(failure.DbError.CantOpen(message: error.message)) }
+  }
+  refuse_sidecar(real, "-journal", "rollback journal")?
+  refuse_sidecar(real, "-wal", "WAL")?
   if meta.size == 0 {
     return Ok(page.Snapshot(
-      path: path,
+      path: real,
       base: page.Generation(change_counter: 0, page_count: 0, wal_salt: null, wal_frame: 0),
       format: page.PageFormat(page_size: 4096, usable_size: 4096),
       page_count: 0,
@@ -62,7 +66,7 @@ export proc open_quiescent(path: Path) -> Result[page.Snapshot, failure.DbError]
     ))
   }
   let header_len = if meta.size < 100 { meta.size } else { 100 }
-  let head = match bytes.read_at(path, offset: 0, length: header_len, regular: true) {
+  let head = match bytes.read_at(real, offset: 0, length: header_len, regular: true) {
     Ok(data) => data
     Err(error) => { return Err(failure.DbError.Io(operation: "read header", message: error.message)) }
   }
@@ -80,7 +84,7 @@ export proc open_quiescent(path: Path) -> Result[page.Snapshot, failure.DbError]
     return Err(failure.DbError.Corrupt(page: 1, message: f"database of {meta.size} bytes is shorter than {page_count} pages"))
   }
   Ok(page.Snapshot(
-    path: path,
+    path: real,
     base: page.Generation(change_counter: db_header.change_counter, page_count: page_count, wal_salt: null, wal_frame: 0),
     format: page.PageFormat(page_size: db_header.page_size, usable_size: db_header.usable_size),
     page_count: page_count,

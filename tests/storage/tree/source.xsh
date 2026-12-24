@@ -230,3 +230,18 @@ test source_reserved_bytes_keep_full_image { |_|
     assert (source.read_page(snap, 1)?) == image, "reserved-byte page image round trips"
   }
 }
+
+test a_symlinked_database_uses_the_sidecars_of_its_target { |_|
+  tempdir dir {
+    (dir / "real").mkdir()?
+    (dir / "links").mkdir()?
+    let target = dir / "real" / "data.db"
+    target.write("")?
+    let link = dir / "links" / "data.db"
+    link.symlink(to: target)?
+    assert source.open_quiescent(link) is Ok(_), "a link to a quiescent database opens"
+    (dir / "real" / "data.db-journal").write("pending")?
+    assert source.open_quiescent(link) is Err(failure.DbError.Unsupported {..}), "the journal beside the target is seen through the link"
+    assert source.open_quiescent(dir / "missing.db") is Err(failure.DbError.CantOpen {..}), "a missing database cannot be opened"
+  }
+}
