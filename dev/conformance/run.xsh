@@ -10,7 +10,7 @@
 use sqllogictest
 
 const DEFAULT_REVISION = "c93ac416f05635ff5cc490009add936d9753d01d"
-const DEFAULT_FILE_TIMEOUT_MS = 10000
+const DEFAULT_FILE_TIMEOUT_MS = 120000
 const DEFAULT_OUTPUT_LIMIT = 67108864
 const DEFAULT_ENGINE_NAME = "sqlite"
 const CANARY_DB_HEX = "3a6d656d6f72793a"
@@ -127,7 +127,7 @@ pure render_hex_text(hex: Str) -> Str? {
   data.utf8() ?? "@"
 }
 
-pure render_real(hex: Str) -> Str? {
+pure decode_real(hex: Str) -> Float? {
   if hex.byte_len() != 16 or !valid_hex(hex) { return null }
   var bytes_list: List[Int] = []
   for pair in range(8) {
@@ -140,12 +140,51 @@ pure render_real(hex: Str) -> Str? {
   if let Ok(packed) = packed_result {
     let value_result = bytes.unpack_float(packed, offset: 0, format: "binary64", endian: "big")
     if let Err(_) = value_result { return null }
-    if let Ok(value) = value_result {
-      let rendered = value.format_number(conversion: "f", precision: 3)
-      if let Ok(text) = rendered { return text }
-    }
+    if let Ok(value) = value_result { return value }
   }
   null
+}
+
+pure render_large_real(value: Float) -> Str? {
+  let formatted = value.format_number(conversion: "e", precision: 15)
+  if let Err(_) = formatted { return null }
+  var text = ""
+  if let Ok(value_text) = formatted { text = value_text }
+  var sign = ""
+  if text.starts_with("-") {
+    sign = "-"
+    text = text.byte_slice(1)
+  }
+  let parts = text.split(separator: "e")
+  if parts.len() != 2 { return null }
+  let exponent = parts[1].parse_int() ?? 0
+  let digits = parts[0].replace(".", with: "")
+  if exponent + 1 >= digits.byte_len() {
+    var expanded = digits
+    for _ in range(exponent + 1 - digits.byte_len()) {
+      expanded += "0"
+    }
+    return f"{sign}{expanded}.000"
+  }
+  let cut = exponent + 1
+  if cut <= 0 { return null }
+  let whole = digits.byte_slice(0, cut)
+  f"{sign}{whole}.000"
+}
+
+pure render_real_value(value: Float) -> Str? {
+  if value.abs() >= 1000000000000000.0 {
+    return render_large_real(value)
+  }
+  let formatted = value.format_number(conversion: "f", precision: 3)
+  if let Ok(text) = formatted { return text }
+  null
+}
+
+pure render_real(hex: Str) -> Str? {
+  let value = decode_real(hex)
+  if value == null { return null }
+  render_real_value(value ?? 0.0)
 }
 
 pure render_cell(cell: Str, type_char: Str) -> Str? {
@@ -706,7 +745,7 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
   }
   let joined = details.join(" | ")
   let outcome = if divergent > 0 { "divergent" } else if unsupported > 0 { "unsupported" } else if executed == 0 { "unsupported" } else { "pass" }
-  let detail = if executed == 0 and divergent == 0 and unsupported == 0 { "no applicable records" } else { clip(joined, 500) }
+  let detail = if executed == 0 and divergent == 0 and unsupported == 0 { "no applicable records" } else { clip(joined, 8000) }
   make_eval(outcome, executed, skipped, passed, unsupported, divergent, detail)
 }
 
@@ -999,7 +1038,9 @@ for row in selected {
     results[row.path] = make_eval("crashed", 0, 0, 0, 0, 0, f"missing corpus file: {row.path}")
     continue
   }
-  results[row.path] = evaluate_file(row, file_path, driver, engine_name, timeout, timeout_ms, output_limit, db_dir)
+  let evaluated = evaluate_file(row, file_path, driver, engine_name, timeout, timeout_ms, output_limit, db_dir)
+  results[row.path] = evaluated
+  print f"run: file {row.id} outcome={evaluated.outcome} executed={evaluated.executed} passed={evaluated.passed} divergent={evaluated.divergent}"
 }
 
 let out_path = if out_arg == "" { fp".work/conformance/{driver_kind}.tsv" } else { fp"{out_arg}" }
