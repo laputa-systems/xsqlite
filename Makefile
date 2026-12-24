@@ -1,6 +1,8 @@
 # Planning bootstrap, not engine qualification.
 XSHT ?= .work/tools/xsht
-.PHONY: oracle controls check check-ledger status next brief
+.PHONY: probes oracle controls check check-ledger status next brief
+probes:
+	sh dev/probes/run.sh
 oracle:
 	sh dev/oracle/build.sh
 controls: oracle

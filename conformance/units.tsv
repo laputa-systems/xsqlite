@@ -1,5 +1,6 @@
 # id	lane	needs	state	owns	proof
 oracle	F	-	active	dev/oracle,tests/controls	pin/build reference and native controls; failing-first differential
+harness	F	oracle	active	dev/conformance,tests/conformance	immutable case inventory, oracle baseline twice, purity audit and one failing native differential
 census	E	-	active	dev/inventory	freeze actual fleet capability and case scope
 toolchain	D	-	active	dev/probes	admit exact xsh/xsht/buildlib and generic IO primitives
 contracts	coordinator	-	active	src/contracts	shared value/page/transaction/API contracts and graph
@@ -19,7 +20,7 @@ wal	D	rollback,dml	pending	src/io/wal	WAL recovery and checkpoint; reader lifeti
 sql-complete	A	parser,dml,census	pending	src/sql	remaining admitted grammar
 rel-complete	B	sql-complete,dml,census	pending	src/rel	remaining admitted relational semantics
 consumer	E	api,wal,rel-complete,census	pending	src/api,dev/replay	all frozen consumer replays and adapter
-qualification	F	oracle,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
+qualification	F	oracle,harness,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
 perf-baseline	coordinator	qualification	pending	bench	P0 correctness unlock only
 perf-hill	coordinator	perf-baseline	pending	bench	P1 evidence-led optimization
 adoption	coordinator	perf-hill	pending	docs	P2 qualification and rollback no rollout
