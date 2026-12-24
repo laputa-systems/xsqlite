@@ -1,1 +1,2 @@
-# destination	source_repository	source_revision	source_path	license	notes
+path	source	revision	source_path	license	use
+LICENSE	laputa-systems/xts	96e04ea1541e158e87a709395b448d3afd39169b	LICENSE	Apache-2.0	license text
