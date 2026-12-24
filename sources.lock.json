@@ -44,7 +44,6 @@
     }
   ],
   "unresolved": [
-    "oracle build flags compared with the deployed XSH binary",
     "Tcl test adapter and corpus applicability",
     "XSH toolchain admission (candidate tools.toml); byte-range locks need a newer pair"
   ]

@@ -4,7 +4,7 @@ census	E	-	active	dev/inventory	freeze actual fleet capability and case scope
 toolchain	D	-	active	dev/probes	admit exact xsh/xsht/buildlib and generic IO primitives
 contracts	coordinator	-	active	src/contracts	shared value/page/transaction/API contracts and graph
 parser	A	contracts,toolchain	active	src/sql	token/AST and invalid SQL differential
-values	B	contracts,toolchain	pending	src/rel/value	storage classes affinity comparison
+values	B	contracts,toolchain	active	src/rel/value	storage classes affinity comparison
 codec	C	contracts,toolchain	active	src/storage/codec	varints record/page header byte interop
 vfs	D	contracts,toolchain	pending	src/io/vfs	positioned IO fault model; range locks proven separately on macOS and Linux against real SQLite processes, same-process connections and unrelated descriptor close
 catalog	E	contracts,codec	pending	src/catalog	schema validation and unsupported detection
