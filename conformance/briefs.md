@@ -1,0 +1,294 @@
+# Unit briefs
+
+One section per open unit. `make brief UNIT=id` prints it with its files and check. The rules every worker follows are in docs/hillclimb.md.
+
+"Reference script" below means: an XSH script that builds its own synthetic databases or inputs, runs the native code and SQLite 3.54.1 (XSH's sqlite module, allowed in tests only) on the same input, compares type and value exactly, prints how many comparisons it made, fails on zero comparisons or any mismatch, and shows once that a deliberately wrong expectation is caught. Its statements are inside `proc main()`. It uses fixed random seeds and finishes within two minutes.
+
+## catalog
+
+Load the schema of a database SQLite created and read any ordinary table by name as typed rows.
+
+- `load(snapshot, limits)` returns `schema.Schema`: parse each sqlite_schema row, resolve affinity, collation, INTEGER PRIMARY KEY alias, key parts, automatic indexes, WITHOUT ROWID key order.
+- A row reader streams `schema.Row`: rowid alias filled in, short records padded with column defaults, integers in REAL columns returned as reals.
+- A broken schema gives Corrupt. An unsupported object fails only when it is used.
+- Compare with PRAGMA table_xinfo, index_list, index_xinfo and SELECT over your own schemas, dev/inventory/replay/*.sql, altered tables and 200 generated CREATE TABLE statements.
+
+## census-traces
+
+Trace the SQL each public consumer in dev/inventory really runs, on synthetic data in clones under .work/tmp/src, and record the page size, encoding and journal mode of the databases it creates. Never open a database you did not create. Never name a private repository. Record a reason for each consumer not traced.
+
+## census-run
+
+In dev/inventory/runtime.tsv only consumers marked `traced` ran their own storage code. The ones marked `replayed` had their SQL typed in from source, which cannot find SQL built at run time. Turn as many as possible into real traces: install each project's dependencies in a clone under .work/tmp, run its own tests or storage code on synthetic data, and capture the SQL. Where that stays impossible, write why. Then correct the dispositions that dev/inventory/README.md lists as wrong: a feature a consumer needs in production is required.
+
+## census-private
+
+Needs the owner or an agent the owner trusts with the private repositories. Repeat census-traces for the private consumers. Results go only to the private census repository. In this repository change only feature dispositions and totals, without names.
+
+## scope-freeze
+
+Set a final disposition for every row of conformance/cases.tsv and every feature in dev/inventory/features.tsv, then list every required feature with the pack or corpus file that tests it. A required feature without a test blocks the freeze. Record the denominator in docs/roadmap.md.
+
+## file-handle
+
+Work in laputa-systems/xsh on branch feat/fs-range-locks. XSH needs one open-file handle with positioned read and write, size, identity, resize, sync and byte-range locks, all on one descriptor. The owner has approved opening the pull request once the branch passes its gate. Merging it is the owner's decision. Afterwards build the exact xsh/xsht pair, update tools.toml digests and extend dev/probes to use the handle, including a run on Linux.
+
+## shared-map
+
+Blocked until the owner approves this XSH addition. SQLite orders its -shm updates with memory barriers inside a shared mapping. dev/shm/README.md shows positioned reads and writes working on macOS arm64 in bounded tests, but no system documents the ordering they would need. XSH needs a generic scoped shared mapping of an open file: bounded byte reads and writes, aligned 32-bit atomic loads and stores, a memory barrier, and an unmap that cannot leave a dangling region. Truncation by another process must become a typed error, not a killed interpreter. Then pin the new pair as in file-handle and rerun dev/shm/run.sh on macOS and Linux.
+
+## linux
+
+Make every current check run on Linux musl, amd64 and arm64, in a container from a pinned image digest, using the pinned tools for that target. Provide dev/linux/run.sh: it runs `make check`, `make interop`, `make differential`, `make controls` and `make conformance` and writes a receipt with architecture, libc, kernel, tool digests and results. A missing container runtime is reported as "not run", with a nonzero exit. An emulated run is labelled emulated.
+
+## packs-query
+
+Write SQL packs in sqllogictest format under tests/packs, one file per name in the check. They are the native score, so write them from the SQLite documentation and dev/inventory/features.tsv, never from the engine's behavior.
+
+- At least 25 queries per pack; aim for 80. No skipif, onlyif or halt.
+- Give every column a type letter and also select typeof(...) wherever the storage class matters, because rendering hides it.
+- Cover NULLs, empty tables, duplicates, mixed storage classes, collations, large integers and the error cases (`statement error`).
+- Use ORDER BY, or rowsort when SQL leaves the order open.
+- One behavior per record, so a failure names its cause.
+
+query_select: projection, aliases, WHERE, DISTINCT, ORDER BY with NULLS and COLLATE, LIMIT, OFFSET. query_join: inner, left, right, full, cross, natural, USING, self joins, index use must not change results. query_aggregate: GROUP BY, HAVING, DISTINCT aggregates, bare columns with min and max, empty groups. query_subquery: scalar, EXISTS, IN, correlated, in FROM. query_compound: UNION, UNION ALL, INTERSECT, EXCEPT and their collations. query_cte: ordinary, several, recursive with LIMIT. query_window: row_number, rank, lead, lag, sums over frames, named windows.
+
+## packs-write
+
+Same pack rules as packs-query. After each change, select the whole table to show the result. write_insert: VALUES, DEFAULT, INSERT SELECT, rowid choice, AUTOINCREMENT, last_insert_rowid, changes. write_update_delete: self-referencing updates, UPDATE FROM, primary key changes, RETURNING. write_constraints: NOT NULL, CHECK, UNIQUE, STRICT, affinity on store. write_conflict: OR IGNORE, OR REPLACE, OR ABORT, OR FAIL, OR ROLLBACK, ON CONFLICT DO NOTHING and DO UPDATE with excluded. write_foreign_key: PRAGMA foreign_keys on and off, cascade, set null, deferred, self reference. write_trigger: BEFORE and AFTER, WHEN, NEW and OLD, UPDATE OF, RAISE(ABORT) and RAISE(IGNORE), nested triggers.
+
+## packs-schema
+
+Same pack rules as packs-query. schema_create: every column constraint, expression, partial and unique indexes, views, WITHOUT ROWID, STRICT, CREATE TABLE AS, reading sqlite_schema. schema_alter_drop: rename table and column, add and drop column, drop table, index, view and trigger, and views or triggers that depend on them. schema_transaction: BEGIN, COMMIT, ROLLBACK, nested savepoints, rolled-back DDL, errors inside a transaction. schema_pragma: only the pragmas marked required in dev/inventory/features.tsv, those that work on an in-memory database.
+
+## packs-functions
+
+Same pack rules as packs-query. Cover every function marked required in dev/inventory/features.tsv, each with NULL, wrong types, zero, negative, empty, Unicode and very large arguments, and wrong argument counts as errors. function_date uses fixed times only, never 'now'.
+
+## packs-fts
+
+Same pack rules as packs-query, for FTS5 with the unicode61 tokenizer. fts_match: terms, phrases, prefixes, AND, OR, NOT, NEAR, column filters, bm25 order with ties broken by rowid, UNINDEXED columns, remove_diacritics. fts_write: insert, update, delete, rebuild, external content if the census requires it.
+
+## grammar-rest
+
+Parse what the census requires and the parser still refuses: VACUUM and VACUUM INTO, plus an alias on a parenthesized join. Add the smallest syntax-tree variants. Keep refusing EXPLAIN, ATTACH, DETACH, ANALYZE and REINDEX by name. Extend tests/sql/differential.xsh with accepted, rejected and mutated forms.
+
+## ordering
+
+Two modules compare values: src/storage/codec/ordering.xsh and src/rel/value/compare.xsh. Keep one implementation of value and text comparison, and have the other call it. Keep the exported index comparison and its behavior. Watch the import direction: storage must not import anything that imports storage.
+
+## space
+
+Allocate and free pages on an immutable `page.Snapshot`, whose overlay holds changed pages. No file is written, so no lock or file handle is needed.
+
+- `new_database(page_size)` returns a snapshot with a null path that holds a valid empty database.
+- `put_page(snapshot, number, data)`, `allocate(snapshot)` returning `page.Allocated` (take from the freelist first, then grow, skip the lock-byte page), `free(snapshot, number)`.
+- Keep the header right: page count, freelist trunk and count, change counter, schema cookie setter.
+- Refuse auto-vacuum databases for writing with Unsupported. Respect limits.dirty_pages.
+- Reference script: apply 2000 random allocations and frees, write the overlay to a scratch file at intervals, and require SQLite's PRAGMA integrity_check to report no freelist error (unused pages may be reported as never used). Also continue from databases SQLite left with a long freelist.
+
+## table-write
+
+Insert, replace and delete rows in a table b-tree on a snapshot: `insert(snapshot, root, rowid, record)`, `delete(snapshot, root, rowid)`, `create_root`, `clear`. Every call returns the next snapshot. The root page number never changes. Split and merge pages, write and free overflow chains.
+
+Reference script: random inserts, replacements and deletes with small, large and overflowing records at page sizes 512, 4096 and 65536. Compare after every 100 operations with a sorted map in memory, write the database out, and require SQLite's PRAGMA integrity_check to say ok and its SELECT to return the same rows. The layout need not equal SQLite's.
+
+## index-write
+
+The same as table-write for index b-trees and WITHOUT ROWID tables: `insert(snapshot, root, keys, values)`, `delete(...)`, `create_root`, `clear`. Entries in interior pages are real entries and must be moved correctly on delete. Keys follow the KeyPart list, including DESC and collations. Same proof as table-write.
+
+## integrity
+
+Implement PRAGMA integrity_check, quick_check and foreign_key_check as a read-only walk: page graph, freelist, cell bounds, key order, index entries matching rows, NOT NULL, CHECK where expr is available, UNIQUE. Every page is reached at most once and the walk always ends. Compare with SQLite on good databases and on at least 200 single-byte corruptions: both must agree on ok or not ok. Message text may differ except for "ok".
+
+## expr
+
+Evaluate `ast.Expr` in `src/contracts/relation.xsh` terms: `evaluate(expr, env, functions, run_query) -> Result[relation.Operand, failure.DbError]`, where functions is a `relation.FunctionCaller` and run_query a `relation.QueryRunner`.
+
+- Resolve names from the inner scope outward. "no such column: x" and "ambiguous column name: x" match SQLite. A double-quoted name with no matching column is a string.
+- Use src/rel/value for arithmetic, comparison, affinity and casts. Do not copy it.
+- Comparison affinity and collation come from both operands by SQLite's rules, also in IN, BETWEEN and CASE.
+- Implement LIKE, GLOB, ESCAPE, IS TRUE and the JSON arrows (through functions). AND, OR, CASE and coalesce skip what SQLite skips.
+- Reference script: at least 5000 random expressions over a table with every column affinity, plus every error message named above.
+
+## fn-scalar
+
+Implement every non-date, non-JSON scalar function marked required in dev/inventory/features.tsv as `call(name, args, facts)`, matching `relation.FunctionCaller`: abs, char, coalesce, hex, ifnull, instr, last_insert_rowid, changes, total_changes, length, lower, upper, min and max with two or more arguments, nullif, octet_length, quote, randomblob, replace, round, sqlite_version, substr, substring, trim, typeof, zeroblob and any others listed. Refuse unknown names by returning null. Compare every function over all storage classes and boundary arguments, at least 50 cases each. For randomblob compare type and length.
+
+## fn-date
+
+Implement date, time, datetime, julianday, unixepoch and strftime with their modifiers as `call(name, args, facts)`. 'now' uses facts.now_ms. Dates outside years 0000 to 9999 give NULL. Refuse 'localtime' and 'utc' with Unsupported unless the census requires them. Compare at least 5000 generated inputs, including leap days, month overflow, fractional seconds and malformed text.
+
+## fn-json
+
+Implement the JSON functions marked required in dev/inventory/features.tsv as `call(name, args, facts)`, the -> and ->> operators, the subtype rule that makes nested JSON calls embed instead of quote, and `each(text, path)` as a stream for json_each. Write the parser in XSH over bytes with a depth limit; XSH's json module loses number text and duplicate keys. Accept the JSON5 forms SQLite accepts, and report "malformed JSON" as it does. Compare at least 5000 generated documents and paths.
+
+## fn-aggregate
+
+Implement count, sum, total, avg, min, max, group_concat, string_agg, json_group_array and json_group_object as `start(name, arg_count)`, `step(state, args)`, `finish(state)` over an exported state enum. sum over integers fails with "integer overflow" as SQLite does; a real anywhere makes it real; empty input rules differ by function. Floating sums use SQLite's compensated algorithm. Compare at least 3000 random groups.
+
+## op-sort
+
+Two operators over `Stream[List[value.Value]]`: a stable sort by key columns with collation, direction and NULLS placement, and distinct. Both hold rows in memory up to limits.sort_rows and then fail with ResourceLimit. Include a top-N form for LIMIT that keeps only N rows. Compare order with SQLite on at least 200 random tables with ties.
+
+## op-compound
+
+UNION, UNION ALL, INTERSECT and EXCEPT over two row streams of equal width, with collations taken from the left side. UNION ALL streams; the others may hold rows up to limits.sort_rows. Compare with SQLite on random inputs with NULLs, 1 against 1.0, and case variants.
+
+## op-window
+
+Compute window functions over sorted partitions: row_number, rank, dense_rank, ntile, lag, lead, first_value, last_value, nth_value and every aggregate from fn-aggregate, for ROWS, RANGE and GROUPS frames with EXCLUDE. Hold one partition at a time, within limits.sort_rows. Compare at least 500 random frames.
+
+## select-core
+
+Run a SELECT over one table, a view, or no table, as a pulled `connection.Cursor`: `run_select(connection, select, parameters)`. Cover WHERE, output columns and their names, *, table.*, DISTINCT, ORDER BY by position, alias and expression, LIMIT, OFFSET, VALUES, and rowid names. Use a rowid seek for equality on the rowid; use indexes only if results stay the same. A plain scan must not hold all rows: prove it by reading ten rows of a large table and counting the pages read. Build the function dispatcher here. Refuse what later units add, by name.
+
+Reference script: databases created by SQLite, at least 1000 random queries, compared in order when ordered.
+
+## select-join
+
+Add joins to src/rel/query: inner, cross, left, right, full, NATURAL, USING, comma joins, table-valued json_each, any nesting. Nested loops are enough. USING and NATURAL merge columns as SQLite does. At least 1000 random joins compared, including empty sides and NULL keys.
+
+## select-group
+
+Add GROUP BY, HAVING and aggregates, including FILTER, DISTINCT arguments, ORDER BY inside aggregates and bare columns, which take their value from the row that gave min or max. Reject misplaced aggregates with SQLite's messages. At least 1000 random queries.
+
+## select-subquery
+
+Add scalar subqueries, EXISTS, IN (SELECT), row values, and subqueries in FROM, correlated or not, through relation.QueryRunner. An uncorrelated subquery runs once per statement. Enforce limits.expression_depth. At least 1000 random queries.
+
+## select-compound
+
+Wire op-compound into src/rel/query with ORDER BY and LIMIT over the whole compound, column count errors as SQLite words them, and limits.compound_terms.
+
+## select-cte
+
+Add WITH, several CTEs, shadowing of tables, column lists, MATERIALIZED hints (accepted, no effect on results) and WITH RECURSIVE with UNION, UNION ALL, ORDER BY and LIMIT. An endless recursion must stop at a limit with a typed failure.
+
+## select-window
+
+Wire op-window into src/rel/query with named windows, windows over grouped queries and SQLite's errors for misplaced window functions.
+
+## ddl-create
+
+CREATE TABLE, TEMP refused by name unless the census requires it, CREATE TABLE AS once select-core allows it, CREATE INDEX (fill it from existing rows), CREATE VIEW and CREATE TRIGGER on a snapshot. Store the SQL text exactly as SQLite stores it. Create automatic indexes, sqlite_sequence for AUTOINCREMENT, and raise the schema cookie. Return the next snapshot and schema.
+
+Reference script: write the snapshot to a scratch file; SQLite must accept it with integrity_check ok, the same sqlite_schema rows except rootpage, and working inserts.
+
+## ddl-change
+
+DROP TABLE, INDEX, VIEW and TRIGGER, and ALTER TABLE RENAME TO, RENAME COLUMN, ADD COLUMN and DROP COLUMN. Renames rewrite the stored SQL of dependent indexes, views and triggers as SQLite does. Same proof as ddl-create, with random sequences of changes.
+
+## insert
+
+INSERT with VALUES, DEFAULT VALUES and SELECT in src/rel/dml/insert.xsh: affinity, defaults, STRICT checks, NOT NULL, CHECK, UNIQUE and primary key errors with SQLite's exact messages and extended codes, rowid choice, AUTOINCREMENT, all indexes kept in step, WITHOUT ROWID, last_rowid and changes, RETURNING. A failed statement returns an error and leaves the caller's snapshot as it was. Conflict clauses are refused by name until the conflicts unit.
+
+Reference script: random schemas and rows, written out and checked by SQLite's integrity_check and SELECT.
+
+## driver
+
+Speak the adapter protocol of dev/oracle/README.md in src/cli/main.xsh, so `dev/conformance/run.xsh --driver native` can talk to the engine. Support open, close and exec, several connections, bindings, and typed cells exactly as documented. At first run only SELECT without FROM through expr; everything else answers err with an "unsupported: FEATURE" message. Bound every input line. This makes the native score measurable, so keep it honest: no output that does not come from evaluation.
+
+## engine
+
+The statement engine: `src/api/engine.xsh` runs any parsed statement on a `connection.Connection` and returns `connection.Execution`. Wire SELECT, INSERT and DDL, autocommit, BEGIN, COMMIT, ROLLBACK, savepoints as retained snapshots, statement atomicity, bindings and `:memory:`. Refuse the rest by name. Connect it to src/cli. From here every landed unit should raise `make score`. Later units add their statement kinds through a small dispatch table, so keep that in one place.
+
+## update-delete
+
+UPDATE and DELETE with WHERE, UPDATE FROM, several assignments, row values, primary key and rowid changes, RETURNING, and index maintenance. Decide the affected rows before changing anything, so an update never sees its own changes. Wire both into the engine if the engine unit has landed; otherwise state in the report what must be wired.
+
+## conflicts
+
+OR IGNORE, OR REPLACE, OR ABORT, OR FAIL and OR ROLLBACK, the ON CONFLICT clauses inside constraints, and upsert with DO NOTHING, DO UPDATE, WHERE, excluded and several targets. Match SQLite's order of constraint checks and its choice of which rows REPLACE deletes.
+
+## foreign-keys
+
+Enforce foreign keys when PRAGMA foreign_keys is on: immediate and deferred checks, CASCADE, SET NULL, SET DEFAULT, RESTRICT, NO ACTION, self references, composite keys, parent key collation, and "foreign key mismatch". Refuse actions the census leaves conditional by name.
+
+## triggers
+
+BEFORE, AFTER and INSTEAD OF triggers for INSERT, UPDATE, UPDATE OF and DELETE, with WHEN, NEW, OLD, RAISE, changes() scoping and limits.trigger_depth. Recursive triggers stay off, as in SQLite's default.
+
+## pragma
+
+Every pragma marked required in dev/inventory/features.tsv, reading and setting, with the same result columns as SQLite. An unknown pragma does nothing in SQLite, which can hide a missing feature: fail with Unsupported for any pragma SQLite knows and the engine does not implement, and stay silent only for names SQLite does not know.
+
+## fts-tokenizer
+
+The unicode61 tokenizer over UTF-8 bytes: categories, case folding, remove_diacritics 0, 1 and 2, tokenchars and separators, token offsets. SQLite's own Unicode tables decide, not XSH's. Compare tokens with an fts5vocab table in SQLite for every assigned code point below U+30000 and for random text.
+
+## fts-read
+
+Read FTS5 shadow tables SQLite wrote: structure record, segment leaves, doclists, position lists, docsize and config. Run MATCH queries with phrases, prefixes, boolean operators, NEAR and column filters, and compute bm25 to the last bit. Compare at least 1000 random queries over tables with several segments.
+
+## fts-write
+
+Insert, update, delete, 'rebuild', 'optimize' and 'integrity-check' for FTS5 tables. SQLite must accept the result: its own FTS5 integrity-check passes and MATCH gives equal rows.
+
+## journal-format
+
+Pure encoding and decoding of the rollback journal: header, sector padding, page records, the checksum with its nonce, the super-journal name, and the rules that decide whether a journal is hot, finished or torn. No file access beyond the test. Compare with journals SQLite leaves when a process is killed inside a transaction, and with every truncation length of one such journal.
+
+## wal-format
+
+Pure encoding and decoding of the WAL: header, frames, cumulative checksums in both byte orders, salts, commit frames, and which frames are valid after damage. Include the wal-index hash and header layouts as pure functions. Compare with WAL files SQLite leaves behind, every truncation length of one, and 500 single-byte changes: the last valid commit must match what SQLite recovers.
+
+## fault-model
+
+A deterministic model of a file system for storage tests: volatile and durable images, write, short write, sync, truncate, rename, unlink and directory sync, with EIO, ENOSPC and a crash possible at every step, reordered and lost unsynced writes, and torn sectors. State the exact durability assumptions in the module header. Same seed, same trace. It must be able to stand in for the real file operations of the vfs unit, so define that operation interface here as a record of procedures.
+
+## vfs
+
+The real implementation of the fault-model operation interface on XSH's open-file handle. Every read, write, sync, truncate and lock uses the descriptor that was opened; nothing reopens by path. Update src/contracts/session.xsh to hold the handle. Prove that renaming or replacing the path does not redirect I/O, and that errors keep their operating-system code. The coordinator must approve the contract change.
+
+## locks
+
+SQLite's rollback-journal lock protocol: SHARED, RESERVED, PENDING and EXCLUSIVE on their byte ranges, upgrades, downgrades, busy handling and hot-journal checks. Test against real SQLite processes in both directions, two connections in one process, and an unrelated descriptor of the same file being closed. macOS and Linux count separately.
+
+## pager
+
+Commit a snapshot's overlay to an open file. Take authority from the lock handle, then compare the snapshot's base generation with the file and fail with BusySnapshot if it differs. Bound the page cache. A copied or stale snapshot must never commit. Test on the fault model.
+
+## rollback
+
+Atomic commit with a rollback journal in DELETE mode, hot-journal recovery, synchronous levels, and savepoint-safe spilling if dirty pages exceed the limit. On the fault model, crash at every step of commits and of recovery itself: the file afterwards holds the old state or the new one, never a mix, and a commit reported as done survives. Then SQLite recovers journals this engine left, and the reverse.
+
+## file-engine
+
+Open database files read-only, read-write and create, through the engine: locks, journal commits, busy timeout, schema changes made by another process, close. Reference script: SQLite and this engine take turns writing one file, at least 200 rounds, with integrity_check after each; then the same with two processes at once.
+
+## wal-read
+
+Read a WAL database that SQLite is writing: wal-index lookup, read marks, snapshot lifetime, recovery when no other process is there. Access the -shm file through the shared mapping from shared-map, not with positioned reads and writes; dev/shm/README.md says why.
+
+## wal-write
+
+Append commits, checkpoint in PASSIVE, FULL, RESTART and TRUNCATE modes, autocheckpoint, and switching to and from WAL. Never pass a reader's mark, whether the reader is SQLite or this engine. Prove with crash runs on the fault model and with real SQLite readers and checkpointers.
+
+## crash
+
+A seeded campaign over the engine on the fault model: random transactions, a crash at a random step, recovery, then compare with the last acknowledged commit. Also kill real processes with SIGKILL. Print the seed and the smallest failing trace. Killing a process does not prove power-loss safety, so do not claim it.
+
+## backup
+
+Online backup while a writer is active, and VACUUM INTO. The copy opens in SQLite with integrity_check ok and holds one committed state. An interrupted backup never leaves a file that looks complete.
+
+## replay
+
+Run every public script in dev/inventory/replay and every traced workload through the engine and SQLite, and compare all results and final tables. Private workloads run from the private repository with the same script.
+
+## qualification
+
+Full corpus, packs, controls, crash campaign and replays on macOS arm64, Linux amd64 musl and Linux arm64 musl, with one receipt per host. Every required case passes, or the gate C6 stays closed. Implement `make qualify` here.
+
+## perf-baseline
+
+Locked until qualification is accepted. See the performance section of docs/hillclimb.md.
+
+## perf-hill
+
+Locked until perf-baseline is accepted. See the performance section of docs/hillclimb.md.
+
+## adoption
+
+Locked until perf-hill is accepted. Package the engine and propose real consumers on copied data. The owner decides on any use.

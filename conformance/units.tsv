@@ -1,27 +1,74 @@
-# id	lane	needs	state	owns	proof
-oracle	F	-	active	dev/oracle,tests/controls	pin/build reference and native controls; failing-first differential
-harness	F	oracle	active	dev/conformance,tests/conformance	immutable case inventory, oracle baseline twice, purity audit and one failing native differential
-census	E	-	active	dev/inventory	freeze actual fleet capability and case scope after synthetic runtime traces and database formats of every consumer
-toolchain	D	-	active	dev/probes	admit exact xsh/xsht/buildlib and generic IO primitives
-contracts	coordinator	-	active	src/contracts	shared value/page/transaction/API contracts and graph
-parser	A	contracts,toolchain	active	src/sql	token/AST and invalid SQL differential
-values	B	contracts,toolchain	active	src/rel/value	storage classes affinity comparison
-codec	C	contracts,toolchain	active	src/storage/codec	varints record/page header byte interop
-vfs	D	contracts,toolchain	pending	src/io/vfs	positioned IO, sync and truncate on the descriptor that holds the lock, never by reopened path; fault model; range locks proven separately on macOS and Linux against real SQLite processes, same-process connections and unrelated descriptor close
-shm	D	-	active	dev/shm	positioned access to a -shm file agrees with real SQLite processes mapping it, both directions, macOS and Linux separately; otherwise a generic shared mapping in XSH
-catalog	E	contracts,codec,read-tree,parser	active	src/catalog	schema validation and unsupported detection
-read-tree	C	codec	active	src/storage/tree	native read of upstream-created databases with rowid, index and overflow, typed rows equal to the oracle
-select	B	parser,values,catalog	pending	src/rel/query	in-memory relational differential through a pulled cursor; no full result retained for a plain scan
-pager	D	vfs,codec	pending	src/io/pager	bounded page cache and validated images; commit takes authority from the lock handle and refuses a stale snapshot base
-write-tree	C	read-tree,pager	pending	src/storage/tree	fixture mutation and page invariants
-rollback	D	pager,write-tree	pending	src/io/journal	atomic rollback recovery and fault cases
-dml	B	select,write-tree,rollback	pending	src/rel/dml	constraints DML upstream integrity
-api	E	catalog,select,rollback	pending	src/api,src/cli	binding stepping error close interop
-wal	D	rollback,dml,shm	pending	src/io/wal	WAL recovery and checkpoint; reader lifetimes against a real SQLite checkpointer in both directions
-sql-complete	A	parser,dml,census	pending	src/sql	remaining admitted grammar
-rel-complete	B	sql-complete,dml,census	pending	src/rel	remaining admitted relational semantics
-consumer	E	api,wal,rel-complete,census	pending	src/api,dev/replay	all frozen consumer replays and adapter
-qualification	F	oracle,harness,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
-perf-baseline	coordinator	qualification	pending	bench	P0 correctness unlock only
-perf-hill	coordinator	perf-baseline	pending	bench	P1 evidence-led optimization
-adoption	coordinator	perf-hill	pending	docs	P2 qualification and rollback no rollout
+# id	lane	needs	state	owns	check
+oracle	F	-	landed	dev/oracle/,tests/controls/	make controls
+harness	F	oracle	landed	dev/conformance/,tests/conformance/	make conformance
+toolchain	D	-	landed	dev/probes/	make probes
+contracts	coordinator	-	landed	src/contracts/,tests/contracts/	xsht test tests/contracts
+parser	A	contracts	landed	src/sql/,tests/sql/	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
+values	B	contracts	landed	src/rel/value/,tests/rel/value/,tests/rel/differential.xsh	xsh tests/rel/differential.xsh
+codec	C	contracts	landed	src/storage/codec/	xsh tests/storage/interop.xsh && xsh tests/storage/reference_edges.xsh
+read-tree	C	codec	landed	src/storage/tree/table.xsh,src/storage/tree/index.xsh,src/storage/tree/source.xsh,src/storage/tree/payload.xsh	xsh tests/storage/tree/shapes.xsh && xsh tests/storage/tree/reference.xsh
+catalog	E	read-tree,parser,values	active	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
+shm	D	-	landed	dev/shm/	sh dev/shm/run.sh
+census-traces	E	-	landed	dev/inventory/	sh dev/inventory/fetch.sh
+census-run	E	census-traces	pending	dev/inventory/	sh dev/inventory/fetch.sh
+census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
+scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts,census-run	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
+file-handle	coordinator	toolchain	active	tools.toml,dev/probes/	make probes
+shared-map	coordinator	file-handle,shm	blocked	tools.toml,dev/probes/	make probes
+linux	F	harness	pending	dev/linux/	sh dev/linux/run.sh
+packs-query	F	harness	pending	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
+packs-write	F	harness	pending	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
+packs-schema	F	harness	pending	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
+packs-functions	F	harness	pending	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
+packs-fts	F	harness	pending	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
+grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
+ordering	C	codec,values	pending	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
+space	C	codec	pending	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
+table-write	C	space,read-tree	pending	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
+index-write	C	space,read-tree	pending	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
+integrity	C	catalog	pending	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
+expr	B	parser,values	pending	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
+fn-scalar	B	values	pending	src/rel/functions/scalar.xsh,tests/rel/functions/scalar_reference.xsh	xsh tests/rel/functions/scalar_reference.xsh
+fn-date	B	values	pending	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
+fn-json	B	values	pending	src/rel/functions/json.xsh,tests/rel/functions/json_reference.xsh	xsh tests/rel/functions/json_reference.xsh
+fn-aggregate	B	values	pending	src/rel/functions/aggregate.xsh,tests/rel/functions/aggregate_reference.xsh	xsh tests/rel/functions/aggregate_reference.xsh
+op-sort	B	values	pending	src/rel/operators/sort.xsh,tests/rel/operators/sort_reference.xsh	xsh tests/rel/operators/sort_reference.xsh
+op-compound	B	values	pending	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
+op-window	B	fn-aggregate,op-sort	pending	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
+select-core	B	catalog,expr,fn-scalar,op-sort	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
+select-join	B	select-core	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
+select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
+select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
+select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
+select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
+select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
+ddl-create	E	catalog,table-write,index-write	pending	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
+ddl-change	E	ddl-create	pending	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
+insert	B	select-core,ddl-create	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
+driver	E	expr	pending	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
+engine	E	driver,insert	pending	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
+update-delete	B	insert	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
+conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
+foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
+triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
+pragma	E	engine,integrity	pending	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
+fts-tokenizer	B	values	pending	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
+fts-read	B	fts-tokenizer,catalog,packs-fts	pending	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
+fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.sh both fts_match fts_write
+journal-format	D	codec	pending	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
+wal-format	D	codec	pending	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
+fault-model	D	contracts	pending	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
+vfs	D	file-handle,fault-model	pending	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
+locks	D	vfs	pending	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
+pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
+rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
+file-engine	E	engine,rollback	pending	src/api/,src/cli/,tests/api/	xsh tests/api/file_reference.xsh
+wal-read	D	wal-format,locks,shm,shared-map	pending	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
+wal-write	D	wal-read,rollback	pending	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
+crash	D	file-engine,wal-write	pending	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
+backup	E	file-engine,wal-write,grammar-rest	pending	src/api/backup.xsh,tests/api/backup_reference.xsh	xsh tests/api/backup_reference.xsh
+replay	E	file-engine,triggers,pragma,census-traces	pending	dev/replay/	xsh dev/replay/run.xsh
+qualification	F	scope-freeze,linux,replay,crash,backup,fts-write,select-cte,select-window,foreign-keys,fn-json,fn-date,ddl-change	pending	conformance/receipts/	make qualify
+perf-baseline	coordinator	qualification	pending	bench/	make qualify
+perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
+adoption	coordinator	perf-hill	pending	docs/adoption.md	make qualify

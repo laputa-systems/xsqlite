@@ -1,0 +1,20 @@
+# Corpus files the native score runs. Add files; never remove one.
+slt:evidence/in1
+slt:evidence/in2
+slt:evidence/slt_lang_aggfunc
+slt:evidence/slt_lang_createtrigger
+slt:evidence/slt_lang_createview
+slt:evidence/slt_lang_dropindex
+slt:evidence/slt_lang_droptable
+slt:evidence/slt_lang_droptrigger
+slt:evidence/slt_lang_dropview
+slt:evidence/slt_lang_reindex
+slt:evidence/slt_lang_replace
+slt:evidence/slt_lang_update
+slt:index/random/1000/slt_good_2
+slt:random/select/slt_good_125
+slt:select1
+slt:select2
+slt:select3
+slt:select4
+slt:select5

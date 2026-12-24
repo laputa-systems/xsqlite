@@ -1,27 +1,66 @@
-# Correctness hillclimb
+# Working on a unit
 
-Model: [xgit worker loop](https://github.com/laputa-systems/xgit/blob/91631d9b53e3fde91bd7b6bc1a149db6054785f6/docs/hillclimb.md), [xts admission](https://github.com/laputa-systems/xts/blob/96e04ea1541e158e87a709395b448d3afd39169b/docs/roadmap.md). The score comes from independent executable evidence, not narrative or LOC.
+Work is split into units. Each unit has a row in `conformance/units.tsv` (dependencies, state, files, check) and a section in `conformance/briefs.md` (what to build). This page is the procedure for one worker on one unit. The coordinator's side is in [coordinating.md](coordinating.md).
 
-## Bootstrap machinery and target contract
+## Loop
 
-Today make check-ledger, status, next and brief are implemented by a tiny portable awk bootstrap; they only read the seed graph, not test results. Pending units are not passed. C0 replaces/extends it with a native XSH conformance harness (Buildlib profiles smoke, conformance, reference, interop, fault, full; performance added after C6). Do not add a second general scheduler or permanent Python stack. Bootstrap Make/awk are removable convenience wrappers.
+1. `make next` lists units whose dependencies have landed. Take one marked `free`, or the one the coordinator gave you.
+2. `make claim UNIT=<id>` creates `origin/hill/<id>` and a worktree in `.work/wt/<id>`. If it says the unit is claimed, choose another. Work only in that worktree. Before the first commit, run `make setup` there if `.work/tools` is missing.
+3. `make brief UNIT=<id>`. Read the brief, the contracts it uses in `src/contracts`, and one landed module with its tests as a model: `src/storage/tree` with `tests/storage/tree/reference.xsh`.
+4. Write the reference script first and see it fail for the right reason. Then write the smallest code that makes one more case pass. Repeat.
+5. `make unit UNIT=<id>` runs the native tests, the purity audit and the unit's own check. It must pass before every push.
+6. Commit small steps and push to `hill/<id>`. Never push to `main`, never force-push.
+7. Before reporting, merge `origin/main` into your branch, run `make unit` again, then `sh dev/scope.sh <id>`.
+8. Report: commit, commands with exit codes, comparison counts, what is refused as unsupported, what is still wrong. End with `ACCEPTANCE: met` or `ACCEPTANCE: not met` and the reason. An honest "not met" is useful; a false "met" costs a full review.
 
-C0 implements commands: make oracle (acquire/verify/build pinned inputs into .work/src; offline run separate); make baseline (oracle twice + independent controls); make claim UNIT=id (publish hill/id via usr worktree); make unit UNIT=id (selected case IDs plus transitive caller/sibling regressions, exact candidate); make show UNIT=id CASE=id (replay with seed, fixture, typed expected/actual, oracle command); make blockers UNIT=id (group first causal failures); make sweep (all admitted rows, deterministic heldouts); make pure (native-only, oracle inaccessible to product); make land UNIT="a b" (merge disjoint candidates in scratch, check exact merged head, then non-force publish with expected-head check). A failed merge/test leaves main unchanged. No target may print success before implementation. Runner budgets resources globally via existing usr machinery; bounded time, memory, disk and process limits, preserve logs on failure. No network during test execution.
+## Rules
 
-## Ledger
+- Change only the paths under "Write only". If you need another file changed, such as a contract, stop and say exactly what and why.
+- The engine is XSH only. Code under `src` must never reach the `sqlite` module, a process, the network or a foreign library. Tests may use SQLite as the reference. `make pure` checks this.
+- SQLite 3.54.1 decides what is correct, not memory and not documentation of another version. When unsure, ask it in a scratch script. Its source is in `.work/src`; read it, do not copy it without its notice.
+- What is not implemented fails with `Unsupported` and names the feature, before anything changes. Never return a guess, an empty result or a stub.
+- Never weaken a test, delete a failing case, special-case a test's input, or widen a tolerance. If a test is wrong, show the SQLite output that proves it.
+- Everything ends: bound loops over file content and user input with `transaction.Limits`.
+- Only databases your own script created, only under `.work/tmp`. Never open a database that already exists on the machine.
+- This repository is public. Never write names, paths, schema or SQL of private repositories, or paths under a home directory. `dev/scope.sh` checks for them.
+- No performance work before gate C6.
+- No code comments except external constraints and public contracts. Do not run a formatter.
 
-units.tsv is dispatch graph, modules.tsv exclusive concept ownership, suites.tsv seed suite families (not case counts). C0 expands suites to an immutable case inventory with stable IDs, source revision/path/case key, unit, capability, required/conditional/excluded, reason and oracle mode. All discovered tests have an explicit disposition; unknown/new tests are unreviewed, not green. Freeze oracle-pass denominator before implementing. Oracle failure/flakiness is reported separately and must be independently resolved; required cases cannot quietly disappear. Record baseline and debt separately, native/unsupported/divergent/blocked/not-run/infra-error distinctly; delegated/fixture-only passes never native. Score = native required passes / all frozen required cases; publish raw counts by capability and suite, including required-but-unrunnable cases; no aggregate claim without complete denominator. Required failure or not-run prevents C6.
+Stop and report when a contract does not fit, XSH lacks something (attach a standalone script that shows it), SQLite contradicts itself, or the same problem has beaten you three times. Do not work around it.
 
-One result receipt per exact head and environment: tool/source/case-manifest hashes, commands, host/FS, seeds, duration only as execution metadata (not a performance gate), pass/fail/skip/reason, expected/actual digest, artifact path. Track baseline/debt in Git; bulky reproducible artifacts .work ignored. The coordinator owns receipts and updates unit state only after verifying evidence (accepted means unit gate met, not all descendants complete). New required debt may reopen accepted units.
+## XSH notes
 
-## Worker loop
+Run `xsht guide` before writing code, and look an API up before using it.
 
-1. Read brief, nearest pinned SQLite source/test, donor and provenance. Start from smallest causal red; add independent reference fixture before implementation.
-2. Make smallest semantic change within owned files. Explicit Unsupported before mutation until implemented; never catch refusal to route elsewhere.
-3. Run unit, replay first failure, minimize failing seed, fix root cause not expected output. Preserve all prior native tests.
-4. Commit small exact-head-tested increments. Report commands/exit statuses, native pass and debt counts, source notices, remaining blockers, final ACCEPTANCE: met/not met. Push only assigned branch, never rewrite main.
-5. Stop and report missing shared contract, XSH primitive, oracle inconsistency, licensing concern or three failed attempts at same reasoning problem. Provide standalone XSH repro; coordinator reassigns specialist or integrates primitive. No fallback.
-6. Coordinator reads full diff; inspect test weakening, fixture recognition, private duplicate implementations, false success, unbounded reads, incorrect SQL error paths, writes before validation, durability assumptions. Run affected tests and integrated exact-head checks; periodically full sweep, always at integration gates.
+- Records cannot contain themselves; use an enum.
+- A module with exports needs a `##!` header, and each export needs a `##` line directly above it.
+- Call a procedure value directly, `run(a, b)`.
+- Do not name a parameter after a standard module, such as `env`.
+- `print` takes a string; write `print f"{x}"`.
+- A script in `tests/` puts all its statements in `proc main() { … }`; `xsht test` rejects top-level statements there.
+- Ignored results need `let _ =`.
+- `xsht check DIR` checks types, `xsht test PATH` runs one test file, `xsh FILE` runs a script.
+
+## Commands
+
+| Command | What it proves |
+| --- | --- |
+| `make unit UNIT=id` | the unit's check, on top of `check` and `pure` |
+| `make check` | ledger, types and native tests |
+| `make pure` | no module under `src` reaches a forbidden import (static audit only) |
+| `make interop`, `make differential` | storage, parser and values against SQLite |
+| `make controls`, `make conformance` | the reference adapter and the runner reject wrong results |
+| `sh dev/conformance/pack.sh reference NAME` | a pack in `tests/packs` is right, according to SQLite |
+| `make score` | how many records the engine passes in the smoke corpus and the packs |
+| `make ratchet` | no file scores below `conformance/native.tsv` |
+
+The score is a progress signal over 19 corpus files and the packs. It is not gate C6, which needs every required case in the frozen scope. Expected failures in the corpus are listed in `conformance/expected_errors.tsv`, each with the exact error; nothing else may be excused.
+
+## States
+
+- `pending`: not started. `active`: a worker has it. `blocked`: needs something named in the brief or the roadmap.
+- `landed`: on main, its check passed on macOS arm64. Dependents may start.
+- `accepted`: also passed on every required host with the pinned tools. No unit is accepted yet.
 
 ## Performance phase (locked until C6)
 

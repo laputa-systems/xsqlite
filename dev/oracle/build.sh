@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 CRATE_NAME=libsqlite3-sys
 CRATE_VERSION=0.40.0
 CRATE_SHA256=b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215
@@ -27,23 +27,16 @@ fail() {
 }
 
 sha256_of() {
-    if command -v sha256sum >/dev/null 2>&1; then
-        sha256sum "$1" | awk '{print $1}'
-    elif command -v shasum >/dev/null 2>&1; then
-        shasum -a 256 "$1" | awk '{print $1}'
-    elif command -v openssl >/dev/null 2>&1; then
-        openssl dgst -sha256 "$1" | awk '{print $NF}'
-    else
-        fail "no SHA-256 tool available"
-    fi
+    sum=$(PATH="$PATH:/sbin" sha256sum "$1") || return 1
+    echo "${sum%% *}"
 }
 
 mkdir -p "$SRC_ROOT" "$ORACLE_DIR" "$TMP_DIR"
 
 ARCHIVE=
 ARCHIVE_COUNT=0
-for candidate in "$HOME"/.cargo/registry/cache/index.crates.io-*/"$CRATE_NAME-$CRATE_VERSION.crate"; do
-    if [ -f "$candidate" ]; then
+for candidate in "$HOME"/.cargo/registry/cache/index.crates.io-*/"$CRATE_NAME-$CRATE_VERSION.crate" "$SRC_ROOT/$CRATE_NAME-$CRATE_VERSION.crate"; do
+    if [ -f "$candidate" ] && [ "$ARCHIVE_COUNT" -eq 0 ]; then
         ARCHIVE=$candidate
         ARCHIVE_COUNT=$((ARCHIVE_COUNT + 1))
     fi
@@ -95,12 +88,15 @@ done
 
 "$CC_BIN" $OPT_FLAG -w $SQLITE_DEFINE_FLAGS -I "$SQLITE_DIR" -c "$SQLITE_DIR/sqlite3.c" -o "$ORACLE_DIR/sqlite3.o"
 "$CC_BIN" $OPT_FLAG -Wall -Wextra -Werror -I "$SQLITE_DIR" -c "$ROOT/dev/oracle/adapter.c" -o "$ORACLE_DIR/adapter.o"
-"$CC_BIN" $OPT_FLAG "$ORACLE_DIR/sqlite3.o" "$ORACLE_DIR/adapter.o" -o "$ORACLE_DIR/adapter" $LINK_LIBS
+"$CC_BIN" $OPT_FLAG "$ORACLE_DIR/sqlite3.o" "$ORACLE_DIR/adapter.o" -o "$ORACLE_DIR/adapter.new" $LINK_LIBS
+mv "$ORACLE_DIR/adapter.new" "$ORACLE_DIR/adapter"
 [ -x "$ORACLE_DIR/adapter" ] || fail "adapter binary not created"
-COMPILER_VERSION=$("$CC_BIN" --version 2>&1 | head -n 1)
+COMPILER_VERSION=$("$CC_BIN" --version 2>&1) || fail "$CC_BIN --version failed"
+COMPILER_VERSION=$(printf '%s\n' "$COMPILER_VERSION" | head -n 1)
 
 [ -x "$XSH_BIN" ] || fail "pinned xsh not executable: $XSH_BIN"
-XSH_VERSION=$("$XSH_BIN" --version 2>&1 | head -n 1)
+XSH_VERSION=$("$XSH_BIN" --version 2>&1) || fail "$XSH_BIN --version failed"
+XSH_VERSION=$(printf '%s\n' "$XSH_VERSION" | head -n 1)
 XSH_DIGEST=$(sha256_of "$XSH_BIN")
 
 cat > "$TMP_DIR/compile_options.xsh" <<'XSH'

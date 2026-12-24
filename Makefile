@@ -1,12 +1,15 @@
-# Planning bootstrap, not engine qualification.
-XSHT ?= .work/tools/xsht
-XSH ?= .work/tools/xsh
-.PHONY: probes oracle controls interop differential check check-ledger status next brief
+TOOLS := $(CURDIR)/.work/tools
+XSHT ?= $(TOOLS)/xsht
+XSH ?= $(TOOLS)/xsh
+LEDGER = awk -v briefs=conformance/briefs.md -f dev/ledger.awk
+.PHONY: setup probes oracle controls interop differential conformance check pure unit score ratchet qualify check-ledger status next brief claim land
+setup:
+	sh dev/setup.sh
 probes:
 	sh dev/probes/run.sh
 oracle:
 	sh dev/oracle/build.sh
-controls: oracle
+controls:
 	sh tests/controls/run.sh
 interop:
 	$(XSH) tests/storage/interop.xsh
@@ -17,14 +20,33 @@ differential:
 	$(XSH) tests/sql/differential.xsh
 	$(XSH) tests/sql/roundtrip.xsh
 	$(XSH) tests/rel/differential.xsh
+conformance:
+	sh tests/conformance/run.sh
 check: check-ledger
-	$(XSHT) check src tests
+	$(XSHT) check src tests dev/conformance
 	$(XSHT) test
+pure:
+	$(XSH) dev/conformance/purity.xsh
+unit: check pure
+	@command=$$($(LEDGER) -v mode=field -v field=check -v unit="$(UNIT)" conformance/units.tsv) && \
+	echo "unit $(UNIT): $$command" && PATH="$(TOOLS):$$PATH" sh -c "$$command" && echo "unit $(UNIT): passed"
+score:
+	sh dev/conformance/score.sh
+ratchet: score
+	awk -f dev/conformance/ratchet.awk conformance/native.tsv .work/conformance/score.tsv
+qualify:
+	@echo "qualify: not implemented; the qualification unit builds it" >&2; exit 1
 check-ledger:
-	@awk -v mode=check -f dev/ledger.awk conformance/units.tsv
+	@$(LEDGER) -v mode=check conformance/units.tsv
 status:
-	@awk -v mode=status -f dev/ledger.awk conformance/units.tsv
+	@$(LEDGER) -v mode=status conformance/units.tsv
+	@awk -F '\t' '!/^#/ { p += $$2; t += $$3 } END { printf "Native score: %d of %d records in the smoke corpus and packs\n", p, t }' conformance/native.tsv
 next:
-	@awk -v mode=next -f dev/ledger.awk conformance/units.tsv
+	@git fetch -q --prune origin && claims=$$(git for-each-ref --format='%(refname:lstrip=4)' refs/remotes/origin/hill) && claims=$$(echo $$claims) && \
+	$(LEDGER) -v mode=next -v claims="$$claims" conformance/units.tsv
 brief:
-	@awk -v mode=brief -v unit="$(UNIT)" -f dev/ledger.awk conformance/units.tsv
+	@$(LEDGER) -v mode=brief -v unit="$(UNIT)" conformance/units.tsv
+claim:
+	sh dev/claim.sh "$(UNIT)"
+land:
+	sh dev/land.sh "$(UNIT)"
