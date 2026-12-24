@@ -13,10 +13,6 @@ Load the schema of a database SQLite created and read any ordinary table by name
 - A broken schema gives Corrupt. An unsupported object fails only when it is used.
 - Compare with PRAGMA table_xinfo, index_list, index_xinfo and SELECT over your own schemas, dev/inventory/replay/*.sql, altered tables and 200 generated CREATE TABLE statements.
 
-## shm
-
-Decide whether pread and pwrite on a WAL -shm file interoperate with SQLite processes that map it. "No" and "not proven" are good results. Test both directions, read marks against a checkpointer, and file growth, with real processes. Separate documented guarantees from observations. Give a verdict per host in dev/shm/README.md; macOS and Linux count separately.
-
 ## census-traces
 
 Trace the SQL each public consumer in dev/inventory really runs, on synthetic data in clones under .work/tmp/src, and record the page size, encoding and journal mode of the databases it creates. Never open a database you did not create. Never name a private repository. Record a reason for each consumer not traced.
@@ -32,6 +28,10 @@ Set a final disposition for every row of conformance/cases.tsv and every feature
 ## file-handle
 
 Work in laputa-systems/xsh on branch feat/fs-range-locks. XSH needs one open-file handle with positioned read and write, size, identity, resize, sync and byte-range locks, all on one descriptor. The owner has approved opening the pull request once the branch passes its gate. Merging it is the owner's decision. Afterwards build the exact xsh/xsht pair, update tools.toml digests and extend dev/probes to use the handle, including a run on Linux.
+
+## shared-map
+
+Blocked until the owner approves this XSH addition. SQLite orders its -shm updates with memory barriers inside a shared mapping. dev/shm/README.md shows positioned reads and writes working on macOS arm64 in bounded tests, but no system documents the ordering they would need. XSH needs a generic scoped shared mapping of an open file: bounded byte reads and writes, aligned 32-bit atomic loads and stores, a memory barrier, and an unmap that cannot leave a dangling region. Truncation by another process must become a typed error, not a killed interpreter. Then pin the new pair as in file-handle and rerun dev/shm/run.sh on macOS and Linux.
 
 ## linux
 
@@ -255,7 +255,7 @@ Open database files read-only, read-write and create, through the engine: locks,
 
 ## wal-read
 
-Read a WAL database that SQLite is writing: wal-index lookup, read marks, snapshot lifetime, recovery when no other process is there. Follow the verdict in dev/shm/README.md. If it says positioned access is unsafe on a host, stop and report that host as blocked.
+Read a WAL database that SQLite is writing: wal-index lookup, read marks, snapshot lifetime, recovery when no other process is there. Access the -shm file through the shared mapping from shared-map, not with positioned reads and writes; dev/shm/README.md says why.
 
 ## wal-write
 

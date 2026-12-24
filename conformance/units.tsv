@@ -13,6 +13,7 @@ census-traces	E	-	active	dev/inventory/	xsh dev/inventory/verify.xsh .work/tmp/s
 census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
 file-handle	coordinator	toolchain	active	tools.toml,dev/probes/	make probes
+shared-map	coordinator	file-handle,shm	blocked	tools.toml,dev/probes/	make probes
 linux	F	harness	pending	dev/linux/	sh dev/linux/run.sh
 packs-query	F	harness	pending	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
 packs-write	F	harness	pending	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
@@ -61,7 +62,7 @@ locks	D	vfs	pending	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/loc
 pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
 rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
 file-engine	E	engine,rollback	pending	src/api/,src/cli/,tests/api/	xsh tests/api/file_reference.xsh
-wal-read	D	wal-format,locks,shm	pending	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
+wal-read	D	wal-format,locks,shm,shared-map	pending	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
 wal-write	D	wal-read,rollback	pending	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
 crash	D	file-engine,wal-write	pending	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
 backup	E	file-engine,wal-write,grammar-rest	pending	src/api/backup.xsh,tests/api/backup_reference.xsh	xsh tests/api/backup_reference.xsh
