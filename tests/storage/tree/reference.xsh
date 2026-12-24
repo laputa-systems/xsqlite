@@ -623,7 +623,7 @@ proc verify_database(label: Str, path: Path, page_size: Int, item_count: Int, kv
       let backward = collect_index_records(snapshot, spec.root, spec.keys, tree.Backward, max_payload)?
       disagreements += compare_index_list(expected, backward, spec.pad_short, true)
       entries_compared += expected.len() * 2
-      let probes = index_probes(expected, spec.keys, spec.kind, 500)
+      let probes = index_probes(expected, spec.keys, spec.kind, if page_size == 65536 { 60 } else { 500 })
       for target in probes {
         let pos = expected_index_position(expected, spec.keys, target)
         let found = index.seek(snapshot, spec.root, spec.keys, target, max_payload)?

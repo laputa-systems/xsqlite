@@ -1,7 +1,7 @@
 # Planning bootstrap, not engine qualification.
 XSHT ?= .work/tools/xsht
 XSH ?= .work/tools/xsh
-.PHONY: probes oracle controls interop check check-ledger status next brief
+.PHONY: probes oracle controls interop differential check check-ledger status next brief
 probes:
 	sh dev/probes/run.sh
 oracle:
@@ -13,6 +13,10 @@ interop:
 	$(XSH) tests/storage/reference_edges.xsh
 	$(XSH) tests/storage/tree/shapes.xsh
 	$(XSH) tests/storage/tree/reference.xsh
+differential:
+	$(XSH) tests/sql/differential.xsh
+	$(XSH) tests/sql/roundtrip.xsh
+	$(XSH) tests/rel/differential.xsh
 check: check-ledger
 	$(XSHT) check src tests
 	$(XSHT) test
