@@ -1,0 +1,886 @@
+consumer	shape	features
+boxes	ALTER TABLE operations ADD COLUMN made TEXT NOT NULL DEFAULT '?'	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text
+boxes	ALTER TABLE operations RENAME TO old_operations	alter-table,table-alter-rename
+boxes	BEGIN IMMEDIATE	begin,begin-immediate
+boxes	COMMIT	commit
+boxes	CREATE TABLE claims ( subject TEXT NOT NULL CHECK (subject IN ('?', '?')), name TEXT NOT NULL, id TEXT NOT NULL, operation_id TEXT NOT NULL REFERENCES operations (id), PRIMARY KEY (subject, name))	check-constraint,column-affinity,column-type-text,composite-primary-key,create-table,foreign-keys,in-list,not-null,primary-key,rowid-table,value-class-null,value-class-text
+boxes	CREATE TABLE environments ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, isolation TEXT NOT NULL, state TEXT NOT NULL, template TEXT NOT NULL, template_body TEXT NOT NULL, created_ms INTEGER NOT NULL)	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+boxes	CREATE TABLE jobs ( environment_id TEXT NOT NULL REFERENCES environments (id), number INTEGER NOT NULL, command TEXT NOT NULL, killed INTEGER NOT NULL DEFAULT ? CHECK (killed IN (?, ?)), started_ms INTEGER NOT NULL, PRIMARY KEY (environment_id, number))	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,foreign-keys,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+boxes	CREATE TABLE operations ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('?', '?')), name TEXT NOT NULL, environment_id TEXT NOT NULL, result TEXT CHECK (result IN ('?', '?')), started_ms INTEGER NOT NULL, finished_ms INTEGER)	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null,value-class-text
+boxes	CREATE TABLE operations ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('?', '?', '?')), name TEXT NOT NULL, environment_id TEXT NOT NULL, result TEXT CHECK (result IN ('?', '?')), started_ms INTEGER NOT NULL, finished_ms INTEGER)	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null,value-class-text
+boxes	CREATE TABLE operations ( id TEXT PRIMARY KEY, kind TEXT NOT NULL, result TEXT CHECK (result IN ('?', '?')), started_ms INTEGER NOT NULL, finished_ms INTEGER)	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null,value-class-text
+boxes	CREATE TABLE snapshots ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, environment TEXT NOT NULL, isolation TEXT NOT NULL, template TEXT NOT NULL, template_body TEXT NOT NULL, created_ms INTEGER NOT NULL)	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+boxes	CREATE UNIQUE INDEX one_open_operation ON operations (name) WHERE result IS NULL	create-index,index,is-null,partial-index,unique-constraint,unique-index,value-class-null
+boxes	DELETE FROM claims WHERE operation_id = '?'	delete,value-class-integer,value-class-text
+boxes	DELETE FROM jobs WHERE environment_id = '?'	delete,value-class-integer,value-class-text
+boxes	DELETE FROM operations WHERE finished_ms < ?	delete,value-class-integer
+boxes	DELETE FROM operations WHERE id = '?'	delete,value-class-integer,value-class-text
+boxes	DROP TABLE old_operations	drop-table
+boxes	INSERT INTO claims (subject, name, id, operation_id) VALUES ('?', '?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO claims SELECT '?', name, environment_id, id FROM old_operations WHERE result IS NULL	insert,insert-select,is-null,select,value-class-null,value-class-text
+boxes	INSERT INTO environments (id, name, isolation, state, template, template_body, created_ms) VALUES ('?', '?', '?', '?', '?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO environments VALUES ('?', '?', '?', '?', '?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO jobs (environment_id, number, command, started_ms) VALUES ('?', ?, '?', ?)	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO operations (id, kind, result, started_ms, finished_ms, made) VALUES ('?', '?', '?', ?, ?, '?')	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO operations (id, kind, started_ms) VALUES ('?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+boxes	INSERT INTO operations SELECT * FROM old_operations	insert,insert-select,select
+boxes	INSERT INTO operations SELECT id, kind, result, started_ms, finished_ms FROM old_operations	insert,insert-select,select
+boxes	INSERT INTO operations VALUES ('?', '?', '?', '?', NULL, ?, NULL)	insert,value-class-integer,value-class-null,value-class-text,values-row
+boxes	INSERT INTO snapshots VALUES ('?', '?', '?', '?', '?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+boxes	PRAGMA busy_timeout	pragma-busy-timeout,pragma-busy-timeout-query
+boxes	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-0,pragma-busy-timeout-5000,value-class-integer
+boxes	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+boxes	PRAGMA journal_mode	pragma-journal-mode,pragma-journal-mode-query
+boxes	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+boxes	PRAGMA synchronous	pragma-synchronous,pragma-synchronous-query
+boxes	PRAGMA user_version	pragma-user-version
+boxes	PRAGMA user_version = ?	pragma-user-version,pragma-user-version-1,pragma-user-version-set,value-class-integer
+boxes	ROLLBACK	rollback
+boxes	SELECT ? FROM operations WHERE id = '?'	select,value-class-integer,value-class-text
+boxes	SELECT COALESCE(MAX(number), ?) + ? FROM jobs WHERE environment_id = '?'	fn-coalesce,fn-max,select,value-class-integer,value-class-text
+boxes	SELECT count(*) FROM environments	fn-count,select
+boxes	SELECT id FROM operations WHERE result IS NULL	is-null,select,value-class-null
+boxes	SELECT kind FROM operations WHERE id = '?' AND result IS NULL	is-null,select,value-class-integer,value-class-null,value-class-text
+boxes	SELECT name FROM environments UNION SELECT name FROM claims WHERE subject = '?' ORDER BY ?	order-by,select,union,value-class-integer,value-class-text
+boxes	SELECT name, id, environment, isolation, template, created_ms FROM snapshots ORDER BY name	order-by,select
+boxes	SELECT name, id, isolation, state, template, created_ms FROM environments ORDER BY name	order-by,select
+boxes	SELECT number, command, killed, started_ms FROM jobs WHERE environment_id = '?' ORDER BY number	order-by,select,value-class-integer,value-class-text
+boxes	SELECT number, command, killed, started_ms FROM jobs WHERE environment_id = '?' ORDER BY number LIMIT ?	limit,order-by,select,value-class-integer,value-class-text
+boxes	SELECT operation_id FROM claims WHERE subject = '?' AND name = '?'	select,value-class-text
+boxes	SELECT subject, name, id FROM claims WHERE operation_id = '?' ORDER BY subject, name	order-by,select,value-class-integer,value-class-text
+boxes	SELECT template, template_body FROM environments WHERE id = '?'	select,value-class-integer,value-class-text
+boxes	UPDATE environments SET state = '?' WHERE id = '?'	update,value-class-integer,value-class-text
+boxes	UPDATE environments SET state = '?' WHERE name = '?'	update,value-class-text
+boxes	UPDATE jobs SET killed = ? WHERE environment_id = '?' AND number = ?	update,value-class-integer,value-class-text
+boxes	UPDATE operations SET result = '?', made = '?', finished_ms = ? WHERE id = '?'	update,value-class-integer,value-class-text
+bun-build	create table t (v text)	column-affinity,column-type-text,create-table,rowid-table
+bun-build	insert into t values (?)	insert,values-row
+bun-build	select v from t	select
+extensions	ALTER TABLE context_pages ADD COLUMN completion_valid INTEGER NOT NULL DEFAULT ? CHECK (completion_valid IN (?, ?))	alter-table,check-constraint,column-affinity,column-type-integer,default-value,in-list,not-null,value-class-integer,value-class-null
+extensions	ALTER TABLE raw_pages RENAME TO raw_pages_legacy	alter-table,table-alter-rename
+extensions	BEGIN IMMEDIATE	begin,begin-immediate
+extensions	COMMIT	commit
+extensions	CREATE INDEX IF NOT EXISTS cast_members_person ON cast_members(person_id, film_id, position)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS crew_members_person ON crew_members(person_id, film_id, role_id, position)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS film_countries_by_country ON film_countries(country_id, film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS film_genres_by_genre ON film_genres(genre_id, film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS film_languages_by_language ON film_languages(language_id, film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS film_studios_by_studio ON film_studios(studio_id, film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS film_themes_by_theme ON film_themes(theme_id, film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS films_imdb ON films(imdb_id) WHERE imdb_id IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,value-class-null
+extensions	CREATE INDEX IF NOT EXISTS films_tmdb ON films(tmdb_id, tmdb_type) WHERE tmdb_id IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,value-class-null
+extensions	CREATE INDEX IF NOT EXISTS films_year_rating ON films(year, rating DESC)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS releases_film ON releases(film_id)	create-index,index
+extensions	CREATE INDEX IF NOT EXISTS reviews_film ON reviews(film_id, rank)	create-index,index
+extensions	CREATE INDEX media_by_digest ON media_files(digest)	create-index,index
+extensions	CREATE INDEX posts_by_collection ON posts(collection, id)	composite-index,create-index,index
+extensions	CREATE TABLE IF NOT EXISTS alternative_titles ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, position INTEGER NOT NULL, title TEXT NOT NULL, PRIMARY KEY (film_id, position) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS authors ( id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, display_name TEXT NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS cast_members ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, person_id INTEGER NOT NULL REFERENCES people(id), position INTEGER NOT NULL, character_id INTEGER REFERENCES characters(id), PRIMARY KEY (film_id, position) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS certifications ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS characters ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS checkpoints (run_id TEXT PRIMARY KEY, cursor TEXT)	column-affinity,column-type-text,create-table,primary-key,rowid-table
+extensions	CREATE TABLE IF NOT EXISTS context_pages ( target_user_id TEXT NOT NULL, focal_id TEXT NOT NULL, status TEXT NOT NULL, fetched_at TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT ?, PRIMARY KEY (target_user_id, focal_id) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS context_posts ( target_user_id TEXT NOT NULL, tweet_id TEXT NOT NULL, json TEXT NOT NULL, raw_tweet TEXT, PRIMARY KEY (target_user_id, tweet_id) )	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS countries ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS crew_members ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, role_id INTEGER NOT NULL REFERENCES roles(id), person_id INTEGER NOT NULL REFERENCES people(id), position INTEGER NOT NULL, PRIMARY KEY (film_id, role_id, position) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS derivations ( input_hash TEXT NOT NULL, version TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY (input_hash, version) )	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS film_countries ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, country_id INTEGER NOT NULL REFERENCES countries(id), position INTEGER NOT NULL, PRIMARY KEY (film_id, country_id) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS film_genres ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, genre_id INTEGER NOT NULL REFERENCES genres(id), position INTEGER NOT NULL, PRIMARY KEY (film_id, genre_id) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS film_languages ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, language_id INTEGER NOT NULL REFERENCES languages(id), position INTEGER NOT NULL, is_primary INTEGER NOT NULL CHECK (is_primary IN (?, ?)), PRIMARY KEY (film_id, language_id) ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,in-list,not-null,primary-key,value-class-integer,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS film_studios ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, studio_id INTEGER NOT NULL REFERENCES studios(id), position INTEGER NOT NULL, PRIMARY KEY (film_id, studio_id) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS film_themes ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, theme_id INTEGER NOT NULL REFERENCES themes(id), position INTEGER NOT NULL, PRIMARY KEY (film_id, theme_id) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+extensions	CREATE TABLE IF NOT EXISTS films ( id INTEGER PRIMARY KEY, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL, original_title TEXT, year INTEGER, release_date TEXT, runtime_minutes INTEGER, tagline TEXT, synopsis TEXT, poster_url TEXT, backdrop_url TEXT, imdb_id TEXT, tmdb_id INTEGER, tmdb_type TEXT, rating REAL, rating_count INTEGER, review_count INTEGER, rating_dist_1 INTEGER, rating_dist_2 INTEGER, rating_dist_3 INTEGER, rating_dist_4 INTEGER, rating_dist_5 INTEGER, rating_dist_6 INTEGER, rating_dist_7 INTEGER, rating_dist_8 INTEGER, rating_dist_9 INTEGER, rating_dist_10 INTEGER, watched_count INTEGER, listed_count INTEGER, liked_count INTEGER, fetched_at INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-real,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS folders ( id TEXT PRIMARY KEY, name TEXT NOT NULL, inserted INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS genres ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS job_locks (account_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, acquired_at TEXT NOT NULL)	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS languages ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS observations ( run_id TEXT NOT NULL, page INTEGER NOT NULL, entry_id TEXT NOT NULL, position INTEGER NOT NULL, tweet_id TEXT, author_id TEXT, author_handle TEXT, relationship TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (run_id, page, entry_id) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS page_accounting (run_id TEXT NOT NULL, page INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (run_id, page))	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS page_failures (run_id TEXT NOT NULL, page INTEGER NOT NULL, detail TEXT NOT NULL, json BLOB NOT NULL, PRIMARY KEY (run_id, page))	column-affinity,column-type-blob,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS people ( id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS posts ( target_user_id TEXT NOT NULL, tweet_id TEXT NOT NULL, json TEXT NOT NULL, raw_tweet TEXT, PRIMARY KEY (target_user_id, tweet_id) )	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS posts ( tweet_id TEXT NOT NULL, hash TEXT NOT NULL, json TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY (tweet_id, hash) )	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS posts ( tweet_id TEXT PRIMARY KEY, json TEXT NOT NULL, raw_tweet TEXT, inserted INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS raw_page_blocks ( run_id TEXT NOT NULL, block_index INTEGER NOT NULL, pages BLOB NOT NULL, page_count INTEGER NOT NULL, PRIMARY KEY (run_id, block_index) )	column-affinity,column-type-blob,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS raw_pages (run_id TEXT NOT NULL, page INTEGER NOT NULL, json BLOB NOT NULL, PRIMARY KEY (run_id, page))	column-affinity,column-type-blob,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS release_notes ( id INTEGER PRIMARY KEY, note TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS release_types ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS releases ( film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, date TEXT NOT NULL, type_id INTEGER NOT NULL REFERENCES release_types(id), country_id INTEGER REFERENCES countries(id), certification_id INTEGER REFERENCES certifications(id), note_id INTEGER REFERENCES release_notes(id) )	column-affinity,column-type-integer,column-type-text,create-table,fk-action-cascade,foreign-keys,not-null,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS review_bodies ( film_id INTEGER PRIMARY KEY REFERENCES films(id) ON DELETE CASCADE, bodies BLOB NOT NULL )	column-affinity,column-type-blob,column-type-integer,create-table,fk-action-cascade,foreign-keys,integer-primary-key,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS reviews ( viewing_id INTEGER PRIMARY KEY, film_id INTEGER NOT NULL REFERENCES films(id) ON DELETE CASCADE, author_id INTEGER NOT NULL REFERENCES authors(id), rank INTEGER NOT NULL, rating_halves INTEGER CHECK (rating_halves BETWEEN ? AND ?), language TEXT, spoilers INTEGER NOT NULL CHECK (spoilers IN (?, ?)), like_count INTEGER NOT NULL, comment_count INTEGER NOT NULL )	between,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fk-action-cascade,foreign-keys,in-list,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS roles ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS runs ( run_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, feed TEXT NOT NULL, started_at TEXT NOT NULL, ended_at TEXT, stop_reason TEXT, budget_pages INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS scan_positions ( year INTEGER PRIMARY KEY, last_page INTEGER NOT NULL, last_href TEXT NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS scan_state ( key TEXT PRIMARY KEY, json TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS scans ( year INTEGER NOT NULL, month INTEGER NOT NULL, finished_at INTEGER NOT NULL, film_count INTEGER NOT NULL, PRIMARY KEY (year, month) )	column-affinity,column-type-integer,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS state ( target_user_id TEXT PRIMARY KEY, json TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS studios ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE IF NOT EXISTS themes ( id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+extensions	CREATE TABLE collections ( key TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('?', '?', '?')), cursor TEXT, complete INTEGER NOT NULL CHECK (complete IN (?, ?)) ) STRICT	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null,value-class-text
+extensions	CREATE TABLE media_files ( path TEXT PRIMARY KEY, digest TEXT NOT NULL, fingerprint TEXT NOT NULL ) STRICT	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,strict,value-class-null
+extensions	CREATE TABLE membership ( collection TEXT NOT NULL REFERENCES collections(key), shortcode TEXT NOT NULL, username TEXT, post_type TEXT NOT NULL CHECK (post_type IN ('?', '?', '?')), captured_at TEXT NOT NULL, complete INTEGER NOT NULL CHECK (complete IN (?, ?)), PRIMARY KEY (collection, shortcode) ) STRICT	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,foreign-keys,in-list,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null,value-class-text
+extensions	CREATE TABLE posts ( id INTEGER PRIMARY KEY, collection TEXT NOT NULL REFERENCES collections(key), shortcode TEXT NOT NULL, username TEXT, post_type TEXT NOT NULL CHECK (post_type IN ('?', '?', '?')), caption TEXT, media_json TEXT NOT NULL CHECK (json_valid(media_json)), UNIQUE (collection, shortcode) ) STRICT	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-json_valid,foreign-keys,in-list,integer-primary-key,not-null,primary-key,rowid-table,strict,unique-constraint,value-class-null,value-class-text
+extensions	CREATE TABLE raw_pages (run_id TEXT NOT NULL, page INTEGER NOT NULL, json BLOB NOT NULL, PRIMARY KEY (run_id, page))	column-affinity,column-type-blob,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+extensions	CREATE VIRTUAL TABLE IF NOT EXISTS films_fts USING fts5( film_id UNINDEXED, title, original_title, alt_titles )	fts5,fts5-tokenize-unicode61,fts5-unindexed,virtual-table
+extensions	DELETE FROM alternative_titles WHERE film_id = ?	delete
+extensions	DELETE FROM cast_members WHERE film_id = ?	delete
+extensions	DELETE FROM crew_members WHERE film_id = ?	delete
+extensions	DELETE FROM film_countries WHERE film_id = ?	delete
+extensions	DELETE FROM film_genres WHERE film_id = ?	delete
+extensions	DELETE FROM film_languages WHERE film_id = ?	delete
+extensions	DELETE FROM film_studios WHERE film_id = ?	delete
+extensions	DELETE FROM film_themes WHERE film_id = ?	delete
+extensions	DELETE FROM releases WHERE film_id = ?	delete
+extensions	DELETE FROM review_bodies WHERE film_id = ?	delete
+extensions	DELETE FROM reviews WHERE film_id = ?	delete
+extensions	DELETE FROM scan_positions WHERE year = ?	delete
+extensions	DROP TABLE IF EXISTS films_fts	drop-table,fts5
+extensions	DROP TABLE raw_pages_legacy	drop-table
+extensions	INSERT INTO alternative_titles (film_id, position, title) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO authors (username, display_name) VALUES (?, ?)	insert,values-row
+extensions	INSERT INTO cast_members (film_id, person_id, position, character_id) VALUES (?, ?, ?, ?)	insert,values-row
+extensions	INSERT INTO characters (name) VALUES (?)	insert,values-row
+extensions	INSERT INTO collections (key, kind, cursor, complete) VALUES ('?', '?', NULL, ?) ON CONFLICT(key) DO UPDATE SET cursor = excluded.cursor, complete = excluded.complete	insert,on-conflict,upsert,value-class-integer,value-class-null,value-class-text,values-row
+extensions	INSERT INTO countries (name) VALUES (?)	insert,values-row
+extensions	INSERT INTO crew_members (film_id, role_id, person_id, position) VALUES (?, ?, ?, ?)	insert,values-row
+extensions	INSERT INTO film_countries (film_id, country_id, position) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO film_genres (film_id, genre_id, position) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO film_languages (film_id, language_id, position, is_primary) VALUES (?, ?, ?, ?)	insert,values-row
+extensions	INSERT INTO film_studios (film_id, studio_id, position) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO film_themes (film_id, theme_id, position) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO films ( id, slug, title, original_title, year, release_date, runtime_minutes, tagline, synopsis, poster_url, backdrop_url, imdb_id, tmdb_id, tmdb_type, rating, rating_count, review_count, rating_dist_1, rating_dist_2, rating_dist_3, rating_dist_4, rating_dist_5, rating_dist_6, rating_dist_7, rating_dist_8, rating_dist_9, rating_dist_10, watched_count, listed_count, liked_count, fetched_at ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET slug = excluded.slug, title = excluded.title, original_title = excluded.original_title, year = excluded.year, release_date = excluded.release_date, runtime_minutes = excluded.runtime_minutes, tagline = excluded.tagline, synopsis = excluded.synopsis, poster_url = excluded.poster_url, backdrop_url = excluded.backdrop_url, imdb_id = excluded.imdb_id, tmdb_id = excluded.tmdb_id, tmdb_type = excluded.tmdb_type, rating = excluded.rating, rating_count = excluded.rating_count, review_count = excluded.review_count, rating_dist_1 = excluded.rating_dist_1, rating_dist_2 = excluded.rating_dist_2, rating_dist_3 = excluded.rating_dist_3, rating_dist_4 = excluded.rating_dist_4, rating_dist_5 = excluded.rating_dist_5, rating_dist_6 = excluded.rating_dist_6, rating_dist_7 = excluded.rating_dist_7, rating_dist_8 = excluded.rating_dist_8, rating_dist_9 = excluded.rating_dist_9, rating_dist_10 = excluded.rating_dist_10, watched_count = excluded.watched_count, listed_count = excluded.listed_count, liked_count = excluded.liked_count, fetched_at = excluded.fetched_at	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO films_fts(film_id, title, original_title, alt_titles) SELECT f.id, f.title, COALESCE(f.original_title, '?'), COALESCE((SELECT group_concat(title, '?') FROM alternative_titles WHERE film_id = f.id), '?') FROM films f	fn-coalesce,fn-group_concat,fts5,insert,insert-select,select,subquery,value-class-text
+extensions	INSERT INTO folders (id, name, inserted) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET name = excluded.name, inserted = folders.inserted	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO genres (name) VALUES (?)	insert,values-row
+extensions	INSERT INTO languages (name) VALUES (?)	insert,values-row
+extensions	INSERT INTO media_files (path, digest, fingerprint) VALUES (?, ?, ?) ON CONFLICT(path) DO UPDATE SET digest = excluded.digest, fingerprint = excluded.fingerprint	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO membership (collection, shortcode, username, post_type, captured_at, complete) VALUES ('?', '?', '?', '?', '?', ?) ON CONFLICT(collection, shortcode) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+extensions	INSERT INTO meta (key, value) VALUES ('?', '?')	insert,value-class-integer,value-class-text,values-row
+extensions	INSERT INTO meta (key, value) VALUES ('?', ?)	insert,value-class-text,values-row
+extensions	INSERT INTO people (path, name) VALUES (?, ?)	insert,values-row
+extensions	INSERT INTO posts (collection, shortcode, username, post_type, caption, media_json) VALUES ('?', '?', '?', '?', NULL, '?') ON CONFLICT(collection, shortcode) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-null,value-class-text,values-row
+extensions	INSERT INTO posts (target_user_id, tweet_id, json, raw_tweet) VALUES (?, ?, ?, ?) ON CONFLICT(target_user_id, tweet_id) DO UPDATE SET json = excluded.json, raw_tweet = excluded.raw_tweet	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO posts (tweet_id, json, raw_tweet, inserted) VALUES (?, ?, ?, ?) ON CONFLICT(tweet_id) DO UPDATE SET json = excluded.json, raw_tweet = excluded.raw_tweet, inserted = posts.inserted	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO raw_pages (run_id, page, json) VALUES (?, ?, ?)	insert,values-row
+extensions	INSERT INTO release_types (name) VALUES (?)	insert,values-row
+extensions	INSERT INTO releases (film_id, date, type_id, country_id, certification_id, note_id) VALUES (?, ?, ?, ?, ?, ?)	insert,values-row
+extensions	INSERT INTO review_bodies (film_id, bodies) VALUES (?, ?)	insert,values-row
+extensions	INSERT INTO reviews ( viewing_id, film_id, author_id, rank, rating_halves, language, spoilers, like_count, comment_count ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)	insert,values-row
+extensions	INSERT INTO scan_positions (year, last_page, last_href) VALUES (?, ?, ?) ON CONFLICT(year) DO UPDATE SET last_page = excluded.last_page, last_href = excluded.last_href	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO scan_state (key, json) VALUES ('?', ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json	insert,on-conflict,upsert,value-class-text,values-row
+extensions	INSERT INTO scans (year, month, finished_at, film_count) VALUES (?, ?, ?, ?) ON CONFLICT(year, month) DO UPDATE SET finished_at = excluded.finished_at, film_count = excluded.film_count	insert,on-conflict,upsert,values-row
+extensions	INSERT INTO studios (name) VALUES (?)	insert,values-row
+extensions	INSERT OR REPLACE INTO meta (key, value) VALUES ('?', '?')	insert,insert-or-replace,value-class-integer,value-class-text,values-row
+extensions	PRAGMA '?'.quick_check='?'	value-class-text
+extensions	PRAGMA application_id	pragma-application-id
+extensions	PRAGMA application_id = ?	pragma-application-id,value-class-integer
+extensions	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-5000,value-class-integer
+extensions	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+extensions	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+extensions	PRAGMA synchronous = NORMAL	pragma-synchronous,pragma-synchronous-normal
+extensions	PRAGMA table_info(context_pages)	pragma-table-info
+extensions	PRAGMA table_info(context_posts)	pragma-table-info
+extensions	PRAGMA table_info(folders)	pragma-table-info
+extensions	PRAGMA table_info(observations)	pragma-table-info
+extensions	PRAGMA table_info(posts)	pragma-table-info
+extensions	PRAGMA table_info(raw_pages)	pragma-table-info
+extensions	PRAGMA user_version	pragma-user-version
+extensions	PRAGMA user_version = ?	pragma-user-version,pragma-user-version-1,pragma-user-version-set,value-class-integer
+extensions	PRAGMA wal_autocheckpoint = ?	pragma-wal-autocheckpoint,pragma-wal-autocheckpoint-1000,value-class-integer
+extensions	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+extensions	ROLLBACK	rollback
+extensions	SELECT ? AS present FROM films WHERE id = ?	select,value-class-integer
+extensions	SELECT ? FROM sqlite_schema LIMIT ?	api-schema-inspection,limit,select,sqlite-schema,value-class-integer
+extensions	SELECT bodies FROM review_bodies WHERE film_id = ?	select
+extensions	SELECT cm.position, p.path AS personPath, p.name AS personName, ch.name AS character FROM cast_members cm JOIN people p ON p.id = cm.person_id LEFT JOIN characters ch ON ch.id = cm.character_id WHERE cm.film_id = ? ORDER BY cm.position	join,left-join,order-by,select
+extensions	SELECT count(*) AS count FROM films	fn-count,select
+extensions	SELECT count(*) AS count FROM posts WHERE collection = ?	fn-count,select
+extensions	SELECT digest FROM media_files WHERE path = ? AND fingerprint = ?	select
+extensions	SELECT id FROM characters WHERE name = ?	select
+extensions	SELECT id FROM countries WHERE name = ?	select
+extensions	SELECT id FROM genres WHERE name = ?	select
+extensions	SELECT id FROM languages WHERE name = ?	select
+extensions	SELECT id FROM release_types WHERE name = ?	select
+extensions	SELECT id FROM studios WHERE name = ?	select
+extensions	SELECT id, display_name FROM authors WHERE username = ?	select
+extensions	SELECT id, name FROM folders ORDER BY inserted	order-by,select
+extensions	SELECT id, name FROM people WHERE path = ?	select
+extensions	SELECT json FROM scan_state WHERE key = '?'	select,value-class-text
+extensions	SELECT json, raw_tweet FROM posts ORDER BY inserted	order-by,select
+extensions	SELECT json, raw_tweet FROM posts WHERE target_user_id = ? AND tweet_id = ?	select
+extensions	SELECT json, raw_tweet FROM posts WHERE tweet_id = ?	select
+extensions	SELECT key FROM collections ORDER BY key	order-by,select
+extensions	SELECT kind, cursor, complete FROM collections WHERE key = ?	select
+extensions	SELECT last_page, last_href FROM scan_positions WHERE year = ?	select
+extensions	SELECT name FROM sqlite_master WHERE type = '?' AND name = '?'	api-schema-inspection,select,sqlite-schema,value-class-text
+extensions	SELECT path, fingerprint FROM media_files WHERE digest = ? AND path <> ?	select
+extensions	SELECT r.viewing_id, r.rank, a.username, a.display_name, r.rating_halves, r.language, r.spoilers, r.like_count, r.comment_count FROM reviews r JOIN authors a ON a.id = r.author_id WHERE r.film_id = ? ORDER BY r.rank, r.viewing_id	join,order-by,select
+extensions	SELECT release_date FROM films WHERE slug = ?	select
+extensions	SELECT shortcode FROM posts WHERE collection = ?	select
+extensions	SELECT shortcode, username, post_type, caption, media_json FROM posts WHERE collection = ? ORDER BY id	order-by,select
+extensions	SELECT value FROM meta WHERE key = '?'	select,value-class-text
+extensions	SELECT year FROM scans WHERE month = ?	select,value-class-integer
+extensions	UPDATE authors SET display_name = ? WHERE id = ?	update
+extensions	UPDATE context_pages SET attempts = ? WHERE status = '?'	update,value-class-integer,value-class-text
+extensions	UPDATE membership SET complete = ? WHERE collection = ? AND shortcode = ?	update
+extensions	UPDATE membership SET complete = ? WHERE collection = ? AND shortcode = ? AND complete <> ?	update
+extensions	UPDATE meta SET value = ? WHERE key = '?'	update,value-class-text
+extensions	UPDATE people SET name = ? WHERE id = ?	update
+extensions	UPDATE posts SET username = ?, post_type = ?, caption = ?, media_json = ? WHERE collection = ? AND shortcode = ?	update
+extensions	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+hickory-dns	CREATE TABLE records ( client_id INTEGER NOT NULL, soa_serial INTEGER NOT NULL, timestamp TEXT NOT NULL, record BLOB NOT NULL )	column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,not-null,rowid-table,value-class-null
+hickory-dns	CREATE TABLE tdns_schema (version INTEGER NOT NULL)	column-affinity,column-type-integer,create-table,not-null,rowid-table,value-class-null
+hickory-dns	INSERT INTO records (client_id, soa_serial, timestamp, record) VALUES (?, ?, '?', X'?')	insert,value-class-blob,value-class-integer,value-class-text,values-row
+hickory-dns	INSERT INTO tdns_schema (version) VALUES (?)	insert,value-class-integer,values-row
+hickory-dns	SELECT _rowid_, record FROM records WHERE _rowid_ >= ? LIMIT ?	limit,select,value-class-integer
+hickory-dns	SELECT name FROM sqlite_master WHERE type='?' AND name='?'	api-schema-inspection,select,sqlite-schema,value-class-text
+hickory-dns	SELECT version FROM tdns_schema	select
+hickory-dns	UPDATE tdns_schema SET version = ?	update,value-class-integer
+iphone	CREATE TABLE ZASSET (Z_PK INTEGER PRIMARY KEY, ZFILENAME TEXT, ZDIRECTORY TEXT, ZFAVORITE INTEGER, ZTRASHEDSTATE INTEGER, ZHIDDEN INTEGER)	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table
+iphone	CREATE TABLE ZGENERICALBUM (Z_PK INTEGER PRIMARY KEY, ZTITLE TEXT, ZKIND INTEGER)	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,primary-key,rowid-table
+iphone	CREATE TABLE Z_30ASSETS (Z_3ASSETS INTEGER, Z_30ALBUMS INTEGER)	column-affinity,column-type-integer,create-table,rowid-table
+iphone	CREATE TABLE _MLDatabaseProperties (key TEXT PRIMARY KEY, value TEXT)	column-affinity,column-type-text,create-table,primary-key,rowid-table
+iphone	CREATE TABLE album (album_pid INTEGER, album TEXT, sort_album TEXT, sync_id INTEGER)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE album_artist (album_artist_pid INTEGER, album_artist TEXT, sort_album_artist TEXT, sync_id INTEGER)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE base_location (base_location_id INTEGER, path TEXT)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE composer (composer_pid INTEGER, composer TEXT)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE container (sync_id INTEGER)	column-affinity,column-type-integer,create-table,rowid-table
+iphone	CREATE TABLE db_info (db_pid INTEGER, primary_container_pid INTEGER)	column-affinity,column-type-integer,create-table,rowid-table
+iphone	CREATE TABLE genre (genre_id INTEGER, genre TEXT)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE item ( item_pid INTEGER PRIMARY KEY, media_type INTEGER, remote_location_id INTEGER, album_pid INTEGER, item_artist_pid INTEGER, album_artist_pid INTEGER, genre_id INTEGER, composer_pid INTEGER, base_location_id INTEGER, is_compilation INTEGER, track_number INTEGER, disc_number INTEGER )	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table
+iphone	CREATE TABLE item_artist (item_artist_pid INTEGER, item_artist TEXT, sort_item_artist TEXT)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE item_extra ( item_pid INTEGER, title TEXT, sort_title TEXT, comment TEXT, track_count INTEGER, disc_count INTEGER, year INTEGER, total_time_ms REAL, file_size INTEGER, location TEXT )	column-affinity,column-type-integer,column-type-real,column-type-text,create-table,rowid-table
+iphone	CREATE TABLE item_state (item_pid INTEGER, is_placeholder INTEGER, has_non_purgeable_asset INTEGER)	column-affinity,column-type-integer,create-table,rowid-table
+iphone	CREATE TABLE item_store (item_pid INTEGER, sync_id INTEGER)	column-affinity,column-type-integer,create-table,rowid-table
+iphone	INSERT INTO _MLDatabaseProperties VALUES ('?', '?')	insert,value-class-integer,value-class-text,values-row
+iphone	INSERT INTO db_info VALUES (?, ?)	insert,value-class-integer,values-row
+iphone	PRAGMA table_info("ZASSET")	pragma-table-info
+iphone	PRAGMA table_info("ZGENERICALBUM")	pragma-table-info
+iphone	PRAGMA table_info("Z_30ASSETS")	pragma-table-info
+iphone	PRAGMA user_version	pragma-user-version
+iphone	PRAGMA user_version = ?	pragma-user-version,pragma-user-version-set,value-class-integer
+iphone	SELECT a."ZFILENAME", a."ZDIRECTORY", a."ZFAVORITE" FROM "ZASSET" a WHERE a."ZFAVORITE" = ? AND a."ZTRASHEDSTATE" = ?	select,value-class-integer
+iphone	SELECT a."ZFILENAME", a."ZDIRECTORY", b."ZTITLE" FROM "ZASSET" a JOIN "Z_30ASSETS" j ON j."Z_3ASSETS" = a."Z_PK" JOIN "ZGENERICALBUM" b ON b."Z_PK" = j."Z_30ALBUMS" WHERE b."ZKIND" = ? AND b."ZTITLE" IS NOT NULL AND a."ZTRASHEDSTATE" = ?	is-not-null,join,not-null,select,value-class-integer,value-class-null
+iphone	SELECT count(*) FROM container WHERE sync_id<>?	fn-count,select,value-class-integer
+iphone	SELECT count(*) FROM db_info	fn-count,select
+iphone	SELECT count(*) FROM item_store WHERE sync_id<>?	fn-count,select,value-class-integer
+iphone	SELECT db_pid,primary_container_pid FROM db_info LIMIT ?	limit,select,value-class-integer
+iphone	SELECT name FROM sqlite_master WHERE type = '?' AND name LIKE '?'	api-schema-inspection,like,select,sqlite-schema,value-class-text
+iphone	SELECT s.sync_id,e.title,ia.item_artist,al.album,ar.album_artist,e.sort_title,ia.sort_item_artist,al.sort_album,ar.sort_album_artist,g.genre,c.composer,e.comment,i.is_compilation,i.track_number,e.track_count,i.disc_number,e.disc_count,e.year,e.total_time_ms,e.file_size,b.path,e.location,st.is_placeholder,st.has_non_purgeable_asset,al.sync_id,ar.sync_id FROM item i JOIN item_store s USING(item_pid) JOIN item_extra e USING(item_pid) JOIN item_state st USING(item_pid) JOIN item_artist ia USING(item_artist_pid) LEFT JOIN album al USING(album_pid) LEFT JOIN album_artist ar USING(album_artist_pid) LEFT JOIN genre g USING(genre_id) LEFT JOIN composer c USING(composer_pid) LEFT JOIN base_location b USING(base_location_id) WHERE i.media_type=? AND i.remote_location_id=? ORDER BY s.sync_id	join,left-join,order-by,select,value-class-integer
+iphone	SELECT value FROM _MLDatabaseProperties WHERE key='?'	select,value-class-text
+kache	ALTER TABLE entries ADD COLUMN compile_time_ms INTEGER NOT NULL DEFAULT ?	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null
+kache	ALTER TABLE entries ADD COLUMN content_hash TEXT	alter-table,column-affinity,column-type-text
+kache	ALTER TABLE entries ADD COLUMN crate_type TEXT NOT NULL DEFAULT '?'	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text
+kache	ALTER TABLE entries ADD COLUMN durability_attempts INTEGER NOT NULL DEFAULT ?	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null
+kache	ALTER TABLE entries ADD COLUMN durable INTEGER NOT NULL DEFAULT ?	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null
+kache	ALTER TABLE entries ADD COLUMN imported_at INTEGER	alter-table,column-affinity,column-type-integer
+kache	ALTER TABLE entries ADD COLUMN key_schema INTEGER NOT NULL DEFAULT ?	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null
+kache	ALTER TABLE entries ADD COLUMN metadata_hash TEXT	alter-table,column-affinity,column-type-text
+kache	ALTER TABLE entries ADD COLUMN num_features INTEGER NOT NULL DEFAULT ?	alter-table,column-affinity,column-type-integer,default-value,not-null,value-class-integer,value-class-null
+kache	ALTER TABLE entries ADD COLUMN profile TEXT NOT NULL DEFAULT '?'	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text
+kache	ALTER TABLE entries ADD COLUMN unit_id TEXT NOT NULL DEFAULT '?'	alter-table,column-affinity,column-type-text,default-value,not-null,value-class-null,value-class-text
+kache	ALTER TABLE eviction_tombstones ADD COLUMN shadow_policy TEXT	alter-table,column-affinity,column-type-text
+kache	ALTER TABLE eviction_tombstones ADD COLUMN shadow_would_evict INTEGER	alter-table,column-affinity,column-type-integer
+kache	CREATE INDEX IF NOT EXISTS idx_entries_crate_name ON entries(crate_name)	create-index,index
+kache	CREATE INDEX IF NOT EXISTS idx_entries_crate_unit ON entries(crate_name, unit_id)	create-index,index
+kache	CREATE INDEX IF NOT EXISTS idx_entries_durability_attempts ON entries(durability_attempts, created_at)	create-index,index
+kache	CREATE INDEX IF NOT EXISTS idx_entry_blobs_hash ON entry_blobs(hash)	create-index,index
+kache	CREATE INDEX cc_preprocess_memos_last_used ON cc_preprocess_memos(last_used)	create-index,index
+kache	CREATE TABLE IF NOT EXISTS blobs ( hash TEXT PRIMARY KEY, size INTEGER NOT NULL, refcount INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+kache	CREATE TABLE IF NOT EXISTS cc_asm_scans ( content TEXT PRIMARY KEY, construct TEXT NOT NULL, rule INTEGER NOT NULL DEFAULT ? ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,value-class-integer,value-class-null,without-rowid
+kache	CREATE TABLE IF NOT EXISTS cc_header_scans ( content TEXT PRIMARY KEY, scan TEXT NOT NULL, version INTEGER NOT NULL ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid
+kache	CREATE TABLE IF NOT EXISTS cc_mapped_hashes ( content TEXT NOT NULL, maps TEXT NOT NULL, mapped TEXT NOT NULL, rule INTEGER NOT NULL DEFAULT ?, PRIMARY KEY(content, maps) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,value-class-integer,value-class-null,without-rowid
+kache	CREATE TABLE IF NOT EXISTS cc_probe_resolutions ( read_set TEXT PRIMARY KEY, resolution TEXT NOT NULL, recorded INTEGER NOT NULL DEFAULT (unixepoch()) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-unixepoch,not-null,primary-key,value-class-null,without-rowid
+kache	CREATE TABLE IF NOT EXISTS entries ( cache_key TEXT PRIMARY KEY, crate_name TEXT NOT NULL, size INTEGER NOT NULL DEFAULT ?, created_at TEXT NOT NULL DEFAULT (datetime('?')), last_accessed TEXT NOT NULL DEFAULT (datetime('?')), hit_count INTEGER NOT NULL DEFAULT ?, committed INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+kache	CREATE TABLE IF NOT EXISTS entry_blobs ( cache_key TEXT NOT NULL, hash TEXT NOT NULL, refs INTEGER NOT NULL DEFAULT ?, PRIMARY KEY (cache_key, hash) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+kache	CREATE TABLE IF NOT EXISTS eviction_tombstones ( cache_key TEXT PRIMARY KEY, evicted_at TEXT NOT NULL DEFAULT (datetime('?')), policy TEXT NOT NULL DEFAULT '?', size INTEGER NOT NULL DEFAULT ?, hit_count INTEGER NOT NULL DEFAULT ?, idle_hours REAL NOT NULL DEFAULT ?, compile_time_ms INTEGER NOT NULL DEFAULT ?, demanded_at TEXT )	column-affinity,column-type-integer,column-type-real,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+kache	CREATE TABLE IF NOT EXISTS file_hashes ( path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL DEFAULT ?, inode INTEGER NOT NULL DEFAULT ?, hash TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('?')), rule INTEGER NOT NULL DEFAULT ? ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,value-class-integer,value-class-null,value-class-text,without-rowid
+kache	CREATE TABLE IF NOT EXISTS input_predictions ( identity TEXT PRIMARY KEY, schema INTEGER NOT NULL, crate_name TEXT, prediction_json TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('?')), last_used INTEGER NOT NULL DEFAULT (unixepoch()) )	column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-datetime,fn-unixepoch,not-null,primary-key,rowid-table,value-class-null,value-class-text
+kache	CREATE TABLE IF NOT EXISTS link_read_sets ( cache_key TEXT PRIMARY KEY, metadata_hash TEXT NOT NULL, inputs TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+kache	CREATE TABLE IF NOT EXISTS shadow_victims ( cache_key TEXT PRIMARY KEY, swept_at TEXT NOT NULL DEFAULT (datetime('?')), shadow_policy TEXT NOT NULL, size INTEGER NOT NULL DEFAULT ?, hit_count INTEGER NOT NULL DEFAULT ?, compile_time_ms INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+kache	CREATE TABLE IF NOT EXISTS source_env_dep_uses ( content_hash TEXT NOT NULL, env_var TEXT NOT NULL, scanner INTEGER NOT NULL, use_kind INTEGER NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('?')), PRIMARY KEY (content_hash, env_var) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,value-class-null,value-class-text
+kache	CREATE TABLE cc_memo_input_refs ( memo_id INTEGER NOT NULL REFERENCES cc_preprocess_memos(id), input_id INTEGER NOT NULL REFERENCES cc_memo_inputs(id), PRIMARY KEY(memo_id, input_id) ) WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+kache	CREATE TABLE cc_memo_inputs ( id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, content TEXT NOT NULL, mapped TEXT NOT NULL, local_path TEXT NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, ctime_ns INTEGER NOT NULL, inode INTEGER NOT NULL, proof INTEGER, UNIQUE(name, content, mapped) )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-null
+kache	CREATE TABLE cc_preprocess_memos ( id INTEGER PRIMARY KEY, memo_key TEXT NOT NULL UNIQUE, preprocessed_hash TEXT NOT NULL, input_count INTEGER NOT NULL, input_ids BLOB NOT NULL DEFAULT X'?', last_used INTEGER NOT NULL DEFAULT (unixepoch()) )	column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,default-value,fn-unixepoch,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-blob,value-class-null,value-class-text
+kache	CREATE TRIGGER IF NOT EXISTS link_read_sets_follow_entries AFTER DELETE ON entries BEGIN DELETE FROM link_read_sets WHERE cache_key = OLD.cache_key	begin,begin-deferred,trigger,trigger-after,trigger-delete,trigger-if-not-exists,trigger-new-old
+kache	CREATE TRIGGER cc_memo_legacy_update AFTER UPDATE OF preprocessed_hash ON cc_preprocess_memos BEGIN UPDATE cc_preprocess_memos SET input_ids = X'?' WHERE id = NEW.id	begin,begin-deferred,trigger,trigger-after,trigger-new-old,trigger-update,value-class-blob,value-class-text
+kache	DELETE FROM entries WHERE cache_key = ?	delete,value-class-integer
+kache	DELETE FROM input_predictions WHERE last_used < ?	delete
+kache	DELETE FROM link_read_sets WHERE cache_key = OLD.cache_key	delete
+kache	DROP TABLE IF EXISTS source_env_runtime_uses	drop-table
+kache	END	trigger
+kache	INSERT INTO blobs (hash, size) VALUES ('?', ?)	insert,value-class-integer,value-class-text,values-row
+kache	INSERT INTO cc_memo_input_refs (memo_id, input_id) VALUES (?, ?) ON CONFLICT(memo_id, input_id) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,values-row
+kache	INSERT INTO cc_memo_inputs (name, content, mapped, local_path, size, mtime_ns, ctime_ns, inode) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(name, content, mapped) DO UPDATE SET mtime_ns = excluded.mtime_ns	insert,on-conflict,upsert,value-class-integer,values-row
+kache	INSERT INTO cc_preprocess_memos (memo_key, preprocessed_hash, input_count) VALUES (?, ?, ?)	insert,value-class-integer,values-row
+kache	INSERT INTO entries (cache_key, crate_name, metadata_hash, committed) VALUES (?, '?', ?, ?)	insert,value-class-integer,value-class-text,values-row
+kache	INSERT INTO entry_blobs (cache_key, hash, refs) VALUES (?, ?, ?)	insert,value-class-integer,values-row
+kache	INSERT INTO eviction_tombstones (cache_key) VALUES (?)	insert,value-class-integer,values-row
+kache	INSERT INTO file_hashes (path, size, mtime_ns, hash) VALUES ('?', ?, ?, '?') ON CONFLICT(path) DO UPDATE SET size = excluded.size	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+kache	INSERT INTO input_predictions (identity, schema, crate_name, prediction_json) VALUES (?, ?, ?, ?) ON CONFLICT(identity) DO UPDATE SET prediction_json = excluded.prediction_json	insert,on-conflict,upsert,value-class-integer,values-row
+kache	INSERT OR REPLACE INTO entries (cache_key, crate_name, metadata_hash, committed) VALUES (?, '?', ?, ?)	insert,insert-or-replace,value-class-integer,value-class-text,values-row
+kache	INSERT OR REPLACE INTO link_read_sets (cache_key, metadata_hash, inputs) VALUES (?, ?, ?)	insert,insert-or-replace,value-class-integer,values-row
+kache	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-5000,value-class-integer
+kache	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+kache	PRAGMA journal_size_limit = ?	pragma-journal-size-limit,value-class-integer
+kache	PRAGMA synchronous = NORMAL	pragma-synchronous,pragma-synchronous-normal
+kache	PRAGMA table_info='?'	pragma-table-info,value-class-integer,value-class-text
+kache	PRAGMA user_version	pragma-user-version
+kache	PRAGMA user_version = ?	pragma-user-version,pragma-user-version-set,value-class-integer
+kache	PRAGMA wal_autocheckpoint = ?	pragma-wal-autocheckpoint,pragma-wal-autocheckpoint-0,value-class-integer
+kache	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+kache	SELECT EXISTS(SELECT ? FROM pragma_table_info('?') WHERE name = '?')	exists-subquery,select,subquery,value-class-integer,value-class-text
+kache	SELECT EXISTS(SELECT ? FROM pragma_table_info(?) WHERE name = ?)	exists-subquery,select,subquery,value-class-integer
+kache	SELECT hash FROM file_hashes WHERE path = ?	select,value-class-integer
+kache	SELECT id FROM cc_memo_inputs WHERE name = ? AND content = ? AND mapped = ?	select,value-class-integer
+kache	SELECT l.inputs FROM link_read_sets l JOIN entries e ON e.cache_key = l.cache_key WHERE l.cache_key = ? AND l.metadata_hash = ? AND e.metadata_hash = ? AND e.committed = ?	join,select,value-class-integer
+kache	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+laputa	ALTER TABLE browser_sessions ADD COLUMN authenticated_at TEXT	alter-table,column-affinity,column-type-text
+laputa	ALTER TABLE tokens ADD COLUMN expires_at TEXT	alter-table,column-affinity,column-type-text
+laputa	BEGIN	begin,begin-deferred
+laputa	COMMIT	commit
+laputa	CREATE TABLE IF NOT EXISTS browser_sessions ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), session_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('?')), expires_at TEXT NOT NULL DEFAULT (datetime('?', '?')) )	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,not-null,primary-key,rowid-table,unique-constraint,value-class-integer,value-class-null,value-class-text
+laputa	CREATE TABLE IF NOT EXISTS credentials ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), passkey TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('?')) )	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,not-null,primary-key,rowid-table,value-class-null,value-class-text
+laputa	CREATE TABLE IF NOT EXISTS enrollment_authorizations ( user_id TEXT PRIMARY KEY REFERENCES users(id), verifier TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL )	column-affinity,column-type-text,create-table,foreign-keys,not-null,primary-key,rowid-table,unique-constraint,value-class-null
+laputa	CREATE TABLE IF NOT EXISTS registration_authority ( session_id TEXT PRIMARY KEY REFERENCES sessions(id), kind TEXT NOT NULL, verifier TEXT NOT NULL )	column-affinity,column-type-text,create-table,foreign-keys,not-null,primary-key,rowid-table,value-class-null
+laputa	CREATE TABLE IF NOT EXISTS sessions ( id TEXT PRIMARY KEY, token TEXT, challenge TEXT, user_id TEXT, status TEXT NOT NULL DEFAULT '?', created_at TEXT NOT NULL DEFAULT (datetime('?')) )	column-affinity,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,value-class-null,value-class-text
+laputa	CREATE TABLE IF NOT EXISTS tokens ( id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), token_hash TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '?', created_at TEXT NOT NULL DEFAULT (datetime('?')), last_used TEXT )	column-affinity,column-type-text,create-table,default-value,fn-datetime,foreign-keys,not-null,primary-key,rowid-table,unique-constraint,value-class-null,value-class-text
+laputa	CREATE TABLE IF NOT EXISTS users ( id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('?')) )	column-affinity,column-type-text,create-table,default-value,fn-datetime,not-null,primary-key,rowid-table,unique-constraint,value-class-null,value-class-text
+laputa	DELETE FROM browser_sessions WHERE session_hash = '?'	delete,value-class-integer,value-class-text
+laputa	DELETE FROM enrollment_authorizations WHERE user_id = '?' AND verifier = (SELECT verifier FROM registration_authority WHERE session_id = '?' AND kind = '?')	delete,select,subquery,value-class-integer,value-class-text
+laputa	DELETE FROM enrollment_authorizations WHERE user_id = (SELECT id FROM users WHERE name = '?')	delete,select,subquery,value-class-text
+laputa	DELETE FROM registration_authority WHERE session_id = '?'	delete,value-class-integer,value-class-text
+laputa	DELETE FROM registration_authority WHERE session_id IN (SELECT id FROM sessions WHERE datetime('?') >= datetime(created_at, '?'))	delete,fn-datetime,in-subquery,select,subquery,value-class-integer,value-class-text
+laputa	DELETE FROM sessions WHERE datetime('?') >= datetime(created_at, '?')	delete,fn-datetime,value-class-integer,value-class-text
+laputa	DELETE FROM tokens WHERE id = '?' AND user_id = '?'	delete,value-class-integer,value-class-text
+laputa	INSERT INTO browser_sessions (id, user_id, session_hash) VALUES ('?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT INTO credentials (id, user_id, passkey) VALUES ('?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT INTO registration_authority (session_id, kind, verifier) VALUES ('?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT INTO sessions (id, user_id, challenge) VALUES ('?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT INTO tokens (id, user_id, token_hash, name) VALUES ('?', '?', '?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT INTO users (id, name) VALUES ('?', '?')	insert,value-class-integer,value-class-text,values-row
+laputa	INSERT OR REPLACE INTO credentials (id, user_id, passkey) VALUES ('?', '?', '?')	insert,insert-or-replace,value-class-integer,value-class-text,values-row
+laputa	INSERT OR REPLACE INTO enrollment_authorizations (user_id, verifier, expires_at) VALUES ('?', '?', datetime('?', '?'))	fn-datetime,insert,insert-or-replace,value-class-integer,value-class-text,values-row
+laputa	INSERT OR REPLACE INTO tokens (id, user_id, token_hash, name) VALUES ('?', '?', '?', '?')	insert,insert-or-replace,value-class-integer,value-class-text,values-row
+laputa	PRAGMA foreign_key_check	pragma-foreign-key-check
+laputa	PRAGMA foreign_keys	pragma-foreign-keys,pragma-foreign-keys-query
+laputa	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+laputa	PRAGMA integrity_check	pragma-integrity-check
+laputa	PRAGMA journal_mode	pragma-journal-mode,pragma-journal-mode-query
+laputa	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+laputa	SELECT COUNT(*) FROM tokens WHERE user_id = '?'	fn-count,select,value-class-integer,value-class-text
+laputa	SELECT EXISTS (SELECT ? FROM enrollment_authorizations WHERE user_id = '?' AND verifier = '?' AND datetime('?') < expires_at)	exists-subquery,fn-datetime,select,subquery,value-class-integer,value-class-text
+laputa	SELECT EXISTS (SELECT ? FROM sessions s JOIN registration_authority a ON a.session_id = s.id WHERE s.id = '?' AND s.user_id = '?' AND s.status = '?')	exists-subquery,join,select,subquery,value-class-integer,value-class-text
+laputa	SELECT count(*) FROM sessions	fn-count,select
+laputa	SELECT count(*) FROM sessions WHERE status = '?'	fn-count,select,value-class-text
+laputa	SELECT count(*) FROM sessions WHERE status = '?' AND user_id IS '?'	fn-count,select,value-class-integer,value-class-text
+laputa	SELECT id FROM users WHERE name = '?'	select,value-class-text
+laputa	SELECT id, name, created_at, last_used, expires_at FROM tokens WHERE user_id = '?' ORDER BY created_at	order-by,select,value-class-integer,value-class-text
+laputa	SELECT id, passkey FROM credentials WHERE user_id = '?'	select,value-class-integer,value-class-text
+laputa	SELECT max(?, unixepoch(created_at, '?') - unixepoch('?')) FROM sessions WHERE id = '?'	fn-max,fn-unixepoch,select,value-class-integer,value-class-text
+laputa	SELECT token FROM sessions WHERE token IS NOT NULL	is-not-null,not-null,select,value-class-null
+laputa	SELECT u.name FROM browser_sessions bs JOIN users u ON bs.user_id = u.id WHERE bs.session_hash = '?' AND datetime('?') < bs.expires_at	fn-datetime,join,select,value-class-integer,value-class-text
+laputa	SELECT u.name, '?', c.id, c.created_at FROM credentials c JOIN users u ON u.id = c.user_id UNION ALL SELECT u.name, '?', t.id, t.created_at FROM tokens t JOIN users u ON u.id = t.user_id ORDER BY ?, ?, ?	join,order-by,select,union-all,value-class-integer,value-class-text
+laputa	SELECT user_id FROM browser_sessions WHERE session_hash = '?' AND datetime('?') < expires_at AND authenticated_at IS NOT NULL AND datetime('?') < datetime(authenticated_at, '?')	fn-datetime,is-not-null,not-null,select,value-class-integer,value-class-null,value-class-text
+laputa	SELECT user_id FROM sessions WHERE id = '?' AND datetime('?') < datetime(created_at, '?')	fn-datetime,select,value-class-integer,value-class-text
+laputa	UPDATE browser_sessions SET authenticated_at = datetime('?') WHERE session_hash = '?'	fn-datetime,update,value-class-integer,value-class-text
+laputa	UPDATE sessions SET status = '?', challenge = NULL, token = NULL WHERE id = '?'	update,value-class-integer,value-class-null,value-class-text
+laputa	UPDATE tokens SET expires_at = datetime('?', '?') WHERE id = '?'	fn-datetime,update,value-class-integer,value-class-text
+laputa	UPDATE tokens SET last_used = datetime('?') WHERE token_hash = '?'	fn-datetime,update,value-class-integer,value-class-text
+node-build	BEGIN	begin,begin-deferred
+node-build	COMMIT	commit
+node-build	CREATE VIRTUAL TABLE passages USING fts5(passageId UNINDEXED, derivativeId UNINDEXED, sourceId UNINDEXED, revisionId UNINDEXED, extractorName UNINDEXED, extractorVersion UNINDEXED, startByte UNINDEXED, endByte UNINDEXED, body)	fts5,fts5-tokenize-unicode61,fts5-unindexed,virtual-table
+node-build	INSERT INTO passages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)	insert,values-row
+node-build	PRAGMA integrity_check('?')	pragma-integrity-check,value-class-text
+node-build	PRAGMA journal_mode = DELETE	journal-mode-delete,pragma-journal-mode,pragma-journal-mode-delete
+node-build	PRAGMA trusted_schema = OFF	pragma-trusted-schema,pragma-trusted-schema-off
+node-build	SELECT CASE WHEN octet_length(passageId) = ? THEN passageId END AS passageId, body FROM passages WHERE passages MATCH ? AND (? IS NULL OR sourceId = ?) ORDER BY bm25(passages), passageId LIMIT ?	case-expression,fn-octet_length,fts5-bm25,fts5-match,is-null,limit,order-by,select,value-class-integer,value-class-null
+node-build	SELECT sqlite_version() AS sqlite	fn-sqlite_version,select
+omlx	BEGIN	begin,begin-deferred
+omlx	BEGIN IMMEDIATE	begin,begin-immediate
+omlx	COMMIT	commit
+omlx	CREATE TABLE model_usage_hourly ( timestamp_hour INTEGER NOT NULL, model_id TEXT NOT NULL, requests INTEGER NOT NULL, prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL, prefill_seconds REAL NOT NULL, generation_seconds REAL NOT NULL, request_seconds REAL NOT NULL, timed_requests INTEGER NOT NULL, PRIMARY KEY (timestamp_hour, model_id) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid
+omlx	DELETE FROM model_usage_hourly WHERE timestamp_hour < ?	delete,value-class-integer
+omlx	INSERT INTO model_usage_hourly VALUES (?,'?',?,?,?,?,?,?,?,?) ON CONFLICT(timestamp_hour, model_id) DO UPDATE SET requests=requests+excluded.requests,prompt_tokens=prompt_tokens+excluded.prompt_tokens,completion_tokens=completion_tokens+excluded.completion_tokens,cached_tokens=cached_tokens+excluded.cached_tokens,prefill_seconds=prefill_seconds+excluded.prefill_seconds,generation_seconds=generation_seconds+excluded.generation_seconds,request_seconds=request_seconds+excluded.request_seconds,timed_requests=timed_requests+excluded.timed_requests	insert,on-conflict,upsert,value-class-integer,value-class-real,value-class-text,values-row
+omlx	PRAGMA auto_vacuum=INCREMENTAL	pragma-auto-vacuum,pragma-auto-vacuum-incremental
+omlx	PRAGMA incremental_vacuum(?)	pragma-incremental-vacuum,value-class-integer
+omlx	PRAGMA journal_mode=WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+omlx	PRAGMA quick_check	pragma-quick-check
+omlx	PRAGMA synchronous=NORMAL	pragma-synchronous,pragma-synchronous-normal
+omlx	PRAGMA user_version	pragma-user-version
+omlx	PRAGMA user_version=?	pragma-user-version,pragma-user-version-1,pragma-user-version-set,value-class-integer
+omlx	SELECT * FROM model_usage_hourly WHERE timestamp_hour >= ? AND timestamp_hour < ?	select,value-class-integer,value-class-real
+porygon	BEGIN	begin,begin-deferred
+porygon	BEGIN IMMEDIATE	begin,begin-immediate
+porygon	COMMIT	commit
+porygon	CREATE INDEX IF NOT EXISTS idx_decisions_choice ON decisions(choice)	create-index,index
+porygon	CREATE INDEX by_lead ON seats(lead,seed)	composite-index,create-index,index
+porygon	CREATE INDEX by_pair ON games(pair)	create-index,index
+porygon	CREATE TABLE IF NOT EXISTS decisions ( match_id TEXT NOT NULL, request INTEGER NOT NULL, side TEXT NOT NULL, choice TEXT NOT NULL, PRIMARY KEY (match_id, request, side) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+porygon	CREATE TABLE IF NOT EXISTS shard_receipts ( match_id TEXT PRIMARY KEY REFERENCES shards(match_id), sha256 TEXT NOT NULL )	column-affinity,column-type-text,create-table,foreign-keys,not-null,primary-key,rowid-table,value-class-null
+porygon	CREATE TABLE IF NOT EXISTS shards ( match_id TEXT PRIMARY KEY, manifest_hash TEXT NOT NULL, seed INTEGER NOT NULL, swapped INTEGER NOT NULL, outcome TEXT NOT NULL, turns INTEGER NOT NULL, decisions INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+porygon	CREATE TABLE games ( seed INTEGER PRIMARY KEY CHECK(seed>=?), pair INTEGER NOT NULL CHECK(pair=min(seed, (seed | ?) - (seed & ?))), match_id BLOB UNIQUE NOT NULL CHECK(length(match_id)=?), outcome TEXT NOT NULL CHECK(outcome IN ('?','?','?')), turns INTEGER NOT NULL CHECK(turns>?), decisions INTEGER NOT NULL CHECK(decisions>=?) )	check-constraint,column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,fn-length,fn-min,in-list,integer-primary-key,not-null,primary-key,rowid-table,unique-constraint,value-class-integer,value-class-null,value-class-text
+porygon	CREATE TABLE seats ( seed INTEGER NOT NULL REFERENCES games(seed), seat INTEGER NOT NULL CHECK(seat IN (?,?)), lead TEXT NOT NULL, second TEXT NOT NULL CHECK(second!=lead), third TEXT NOT NULL CHECK(third NOT IN (lead,second)), fourth TEXT NOT NULL CHECK(fourth NOT IN (lead,second,third)), fifth TEXT NOT NULL CHECK(fifth NOT IN (lead,second,third,fourth)), sixth TEXT NOT NULL CHECK(sixth NOT IN (lead,second,third,fourth,fifth)), choice TEXT NOT NULL CHECK(choice GLOB '?' OR choice GLOB '?' OR choice='?' OR (choice GLOB '?' AND substr(choice,?) IN (second,third,fourth,fifth,sixth))), PRIMARY KEY (seed,seat) ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,fn-substr,foreign-keys,glob,in-list,not-null,primary-key,value-class-integer,value-class-null,value-class-text,without-rowid
+porygon	CREATE TABLE source ( schema TEXT PRIMARY KEY NOT NULL CHECK(schema='?'), format TEXT NOT NULL CHECK(format='?'), generator TEXT NOT NULL CHECK(generator='?'), policy TEXT NOT NULL CHECK(policy='?'), donor TEXT NOT NULL CHECK(length(donor)=?), oracle TEXT NOT NULL CHECK(length(oracle)=?), manifest TEXT NOT NULL CHECK(length(manifest)=?), first INTEGER NOT NULL CHECK(first>=?), games INTEGER NOT NULL CHECK(games>?), digest TEXT NOT NULL CHECK(length(digest)=?) )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-length,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+porygon	CREATE TABLE species ( role TEXT NOT NULL CHECK(role IN ('?','?')), species TEXT NOT NULL, samples INTEGER NOT NULL CHECK(samples>?), half_points INTEGER NOT NULL CHECK(half_points BETWEEN ? AND ?*samples), groups_n INTEGER NOT NULL CHECK(groups_n BETWEEN ? AND samples), se REAL CHECK((se IS NULL AND groups_n=?) OR (se IS NOT NULL AND groups_n>? AND se>=?)), PRIMARY KEY (role,species) ) WITHOUT ROWID	between,check-constraint,column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,in-list,is-not-null,is-null,not-null,primary-key,value-class-integer,value-class-null,value-class-text,without-rowid
+porygon	CREATE VIEW openings AS SELECT g.seed, g.pair, s.seat, s.lead, r.lead AS rival, s.choice, CASE WHEN g.outcome='?' THEN ? WHEN g.outcome='?'||s.seat THEN ? ELSE ? END AS points FROM games g JOIN seats s ON s.seed=g.seed JOIN seats r ON r.seed=s.seed AND r.seat=?-s.seat	case-expression,join,select,value-class-integer,value-class-text,view
+porygon	INSERT INTO decisions VALUES ('?',?,'?','?')	insert,value-class-integer,value-class-text,values-row
+porygon	INSERT INTO games VALUES (?,?,x'?','?',?,?)	insert,value-class-blob,value-class-integer,value-class-text,values-row
+porygon	INSERT INTO seats VALUES (?,?,'?','?','?','?','?','?','?')	insert,value-class-integer,value-class-text,values-row
+porygon	INSERT INTO shard_receipts VALUES ('?','?')	insert,value-class-text,values-row
+porygon	INSERT INTO shards VALUES ('?','?',?,?,'?',?,?)	insert,value-class-integer,value-class-text,values-row
+porygon	INSERT INTO source VALUES ('?','?','?','?','?','?','?','?','?','?')	insert,value-class-integer,value-class-text,values-row
+porygon	INSERT INTO species VALUES ('?','?',?,?,?,?)	insert,value-class-integer,value-class-real,value-class-text,values-row
+porygon	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+porygon	PRAGMA foreign_keys=ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+porygon	PRAGMA integrity_check	pragma-integrity-check
+porygon	SELECT * FROM shards WHERE match_id='?'	select,value-class-text
+porygon	SELECT COUNT(*) FROM decisions	fn-count,select
+porygon	SELECT g.pair, g.outcome, s.seat, s.lead, s.second, s.third, s.fourth, s.fifth, s.sixth FROM games g JOIN seats s ON g.seed=s.seed ORDER BY g.pair,g.seed,s.seat	join,order-by,select
+porygon	SELECT pair,choice,points FROM openings WHERE lead='?' AND rival='?' ORDER BY pair,choice	order-by,select,value-class-text
+porygon	SELECT s.seat,g.seed,g.pair,lower(hex(g.match_id)),g.outcome,g.turns,g.decisions, a.lead||'?'||a.second||'?'||a.third||'?'||a.fourth||'?'||a.fifth||'?'||a.sixth, b.lead||'?'||b.second||'?'||b.third||'?'||b.fourth||'?'||b.fifth||'?'||b.sixth, a.choice,b.choice FROM seats s JOIN games g ON g.seed=s.seed JOIN seats a ON a.seed=s.seed AND a.seat=? JOIN seats b ON b.seed=s.seed AND b.seat=? WHERE s.lead='?' AND CASE s.seat WHEN ? THEN b.lead ELSE a.lead END='?' ORDER BY g.pair,g.seed,s.seat	case-expression,fn-hex,fn-lower,join,order-by,select,value-class-integer,value-class-text
+shadowdriver	BEGIN	begin,begin-deferred
+shadowdriver	COMMIT	commit
+shadowdriver	CREATE INDEX IF NOT EXISTS body_omissions_asset_idx ON body_omissions(asset_key)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS capture_attempts_current_idx ON capture_attempts(run_id, kind, key, attempt_index)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS capture_manifest_local_path_idx ON capture_manifest(local_path)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS capture_manifest_referer_idx ON capture_manifest(referer)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS capture_manifest_status_idx ON capture_manifest(status, kind)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS crawl_runs_started_idx ON crawl_runs(started_at)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS discovery_events_key_idx ON discovery_events(canonical_key)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS platform_detections_run_idx ON platform_detections(run_id,host)	create-index,index
+shadowdriver	CREATE INDEX IF NOT EXISTS verification_pages_status_idx ON verification_pages(verification_run_id, status)	create-index,index
+shadowdriver	CREATE TABLE IF NOT EXISTS assets ( key TEXT PRIMARY KEY, url TEXT NOT NULL DEFAULT '?', referer TEXT NOT NULL DEFAULT '?', discovery_source TEXT NOT NULL DEFAULT '?', status TEXT NOT NULL CHECK (status IN ('?','?','?','?')), attempts INTEGER NOT NULL DEFAULT ?, local_path TEXT NOT NULL DEFAULT '?', content_type TEXT NOT NULL DEFAULT '?', content_length INTEGER, etag TEXT NOT NULL DEFAULT '?', last_modified TEXT NOT NULL DEFAULT '?' )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS body_capture_pages ( page_key TEXT PRIMARY KEY, omitted_total INTEGER NOT NULL DEFAULT ?, truncated INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+shadowdriver	CREATE TABLE IF NOT EXISTS body_omissions ( page_key TEXT NOT NULL, url TEXT NOT NULL, asset_key TEXT NOT NULL DEFAULT '?', resource_type TEXT NOT NULL DEFAULT '?', reason TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '?', PRIMARY KEY(page_key, url, reason) )	column-affinity,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,rowid-table,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS browser_capture_components ( id INTEGER PRIMARY KEY AUTOINCREMENT, browser_session_id INTEGER NOT NULL, component_name TEXT NOT NULL, component_version TEXT NOT NULL DEFAULT '?', component_hash TEXT NOT NULL DEFAULT '?', UNIQUE(browser_session_id, component_name) )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,default-value,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS browser_extensions ( id INTEGER PRIMARY KEY AUTOINCREMENT, browser_session_id INTEGER NOT NULL, extension_key TEXT NOT NULL, manifest_version INTEGER NOT NULL DEFAULT ?, name TEXT NOT NULL DEFAULT '?', version TEXT NOT NULL DEFAULT '?', content_hash TEXT NOT NULL DEFAULT '?', enabled INTEGER NOT NULL DEFAULT ?, UNIQUE(browser_session_id, extension_key) )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,default-value,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS browser_observed_extension_ids ( browser_session_id INTEGER NOT NULL, extension_id TEXT NOT NULL, UNIQUE(browser_session_id, extension_id) )	column-affinity,column-type-integer,column-type-text,create-table,not-null,rowid-table,unique-constraint,value-class-null
+shadowdriver	CREATE TABLE IF NOT EXISTS browser_sessions ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER, verification_run_id INTEGER, generation INTEGER NOT NULL, product TEXT NOT NULL DEFAULT '?', revision TEXT NOT NULL DEFAULT '?', protocol_version TEXT NOT NULL DEFAULT '?', user_agent TEXT NOT NULL DEFAULT '?', js_version TEXT NOT NULL DEFAULT '?', headless INTEGER NOT NULL DEFAULT ?, viewport_width INTEGER NOT NULL DEFAULT ?, viewport_height INTEGER NOT NULL DEFAULT ?, locale TEXT NOT NULL DEFAULT '?', timezone TEXT NOT NULL DEFAULT '?', launch_policy_hash TEXT NOT NULL DEFAULT '?', capture_build_hash TEXT NOT NULL DEFAULT '?', created_at TEXT NOT NULL DEFAULT (strftime('?','?')), CHECK ((run_id IS NOT NULL AND verification_run_id IS NULL) OR (run_id IS NULL AND verification_run_id IS NOT NULL)), UNIQUE(run_id, generation), UNIQUE(verification_run_id, generation) )	autoincrement,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-strftime,integer-primary-key,is-not-null,is-null,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS capture_attempts ( id INTEGER PRIMARY KEY AUTOINCREMENT, run_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('?','?')), key TEXT NOT NULL, url TEXT NOT NULL DEFAULT '?', attempt_index INTEGER NOT NULL, started_at TEXT NOT NULL DEFAULT (strftime('?','?')), finished_at TEXT, browser_session_id INTEGER, capture_policy_hash TEXT NOT NULL DEFAULT '?', site_policy_hash TEXT NOT NULL DEFAULT '?', policy_contributors_json TEXT NOT NULL DEFAULT '?', outcome TEXT NOT NULL DEFAULT '?', final_url TEXT NOT NULL DEFAULT '?', http_status INTEGER, content_type TEXT NOT NULL DEFAULT '?', content_length INTEGER, content_hash TEXT NOT NULL DEFAULT '?', failure_kind TEXT NOT NULL DEFAULT '?', failure_reason TEXT NOT NULL DEFAULT '?', readiness_termination TEXT NOT NULL DEFAULT '?', readiness_json TEXT NOT NULL DEFAULT '?', stage_timings_json TEXT NOT NULL DEFAULT '?', hook_results_json TEXT NOT NULL DEFAULT '?', fingerprint_json TEXT NOT NULL DEFAULT '?', network_observations_truncated INTEGER NOT NULL DEFAULT ?, classifier_id TEXT NOT NULL DEFAULT '?', classification_decision TEXT NOT NULL DEFAULT '?', UNIQUE(run_id, kind, key, attempt_index) )	autoincrement,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-strftime,in-list,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS capture_manifest ( kind TEXT NOT NULL CHECK (kind IN ('?','?')), key TEXT NOT NULL, url TEXT NOT NULL DEFAULT '?', final_url TEXT NOT NULL DEFAULT '?', local_path TEXT NOT NULL DEFAULT '?', status TEXT NOT NULL, referer TEXT NOT NULL DEFAULT '?', discovery_source TEXT NOT NULL DEFAULT '?', depth INTEGER, attempts INTEGER NOT NULL DEFAULT ?, content_type TEXT NOT NULL DEFAULT '?', content_length INTEGER, content_hash TEXT NOT NULL DEFAULT '?', etag TEXT NOT NULL DEFAULT '?', last_modified TEXT NOT NULL DEFAULT '?', http_status INTEGER, render_backend TEXT NOT NULL DEFAULT '?', failure_kind TEXT NOT NULL DEFAULT '?', failure_reason TEXT NOT NULL DEFAULT '?', readiness_termination TEXT NOT NULL DEFAULT '?', readiness_json TEXT NOT NULL DEFAULT '?', latest_attempt_id INTEGER, fetched_at TEXT NOT NULL DEFAULT (strftime('?','?')), updated_at TEXT NOT NULL DEFAULT (strftime('?','?')), link_set_hash TEXT NOT NULL DEFAULT '?', PRIMARY KEY(kind, key) )	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,fn-strftime,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS crawl_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL DEFAULT (strftime('?','?')), finished_at TEXT, status TEXT NOT NULL DEFAULT '?' CHECK (status IN ('?','?','?')), mode TEXT NOT NULL DEFAULT '?', max_attempts INTEGER NOT NULL DEFAULT ?, pages INTEGER NOT NULL DEFAULT ?, assets INTEGER NOT NULL DEFAULT ?, page_errors INTEGER NOT NULL DEFAULT ?, asset_errors INTEGER NOT NULL DEFAULT ?, skipped INTEGER NOT NULL DEFAULT ?, package_version TEXT NOT NULL DEFAULT '?', config_hash TEXT NOT NULL DEFAULT '?', config_snapshot TEXT NOT NULL DEFAULT '?', seed_origin TEXT NOT NULL DEFAULT '?', termination_reason TEXT NOT NULL DEFAULT '?' )	autoincrement,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-strftime,in-list,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS discovery_events ( run_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('?','?')), raw_url TEXT NOT NULL, canonical_key TEXT NOT NULL DEFAULT '?', source_url TEXT NOT NULL DEFAULT '?', discovery_source TEXT NOT NULL DEFAULT '?', accepted INTEGER NOT NULL, reason TEXT NOT NULL DEFAULT '?', policy_id TEXT NOT NULL DEFAULT '?', occurrences INTEGER NOT NULL DEFAULT ?, first_seen_at TEXT NOT NULL DEFAULT (strftime('?','?')), last_seen_at TEXT NOT NULL DEFAULT (strftime('?','?')), PRIMARY KEY(run_id, kind, canonical_key, accepted, reason, policy_id) )	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,fn-strftime,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+shadowdriver	CREATE TABLE IF NOT EXISTS pages ( key TEXT PRIMARY KEY, url TEXT NOT NULL DEFAULT '?', status TEXT NOT NULL CHECK (status IN ('?','?','?','?','?','?')), attempts INTEGER NOT NULL DEFAULT ?, depth INTEGER NOT NULL DEFAULT ?, referer TEXT NOT NULL DEFAULT '?', discovery_source TEXT NOT NULL DEFAULT '?', local_path TEXT NOT NULL DEFAULT '?', final_url TEXT NOT NULL DEFAULT '?', content_type TEXT NOT NULL DEFAULT '?', content_length INTEGER, etag TEXT NOT NULL DEFAULT '?', last_modified TEXT NOT NULL DEFAULT '?' )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS platform_detections ( run_id INTEGER NOT NULL, page_key TEXT NOT NULL, host TEXT NOT NULL DEFAULT '?', platform TEXT NOT NULL, detector_id TEXT NOT NULL, evidence TEXT NOT NULL DEFAULT '?', seed_recaptured INTEGER NOT NULL DEFAULT ?, detected_at TEXT NOT NULL DEFAULT (strftime('?','?')), PRIMARY KEY(run_id,page_key,platform,detector_id) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,fn-strftime,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS verification_pages ( id INTEGER PRIMARY KEY AUTOINCREMENT, verification_run_id INTEGER NOT NULL, page_key TEXT NOT NULL DEFAULT '?', url TEXT NOT NULL DEFAULT '?', local_path TEXT NOT NULL DEFAULT '?', status TEXT NOT NULL DEFAULT '?', failure_kind TEXT NOT NULL DEFAULT '?', failure_reason TEXT NOT NULL DEFAULT '?', diagnostics_json TEXT NOT NULL DEFAULT '?', verified_at TEXT NOT NULL DEFAULT (strftime('?','?')), UNIQUE(verification_run_id, page_key) )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-strftime,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-null,value-class-text
+shadowdriver	CREATE TABLE IF NOT EXISTS verification_runs ( id INTEGER PRIMARY KEY AUTOINCREMENT, started_at TEXT NOT NULL DEFAULT (strftime('?','?')), finished_at TEXT, status TEXT NOT NULL DEFAULT '?' CHECK (status IN ('?','?','?')), browser_session_id INTEGER, verifier_version TEXT NOT NULL DEFAULT '?', pages_checked INTEGER NOT NULL DEFAULT ?, pages_passed INTEGER NOT NULL DEFAULT ?, pages_failed INTEGER NOT NULL DEFAULT ? )	autoincrement,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,fn-strftime,in-list,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,value-class-integer,value-class-null,value-class-text
+shadowdriver	DELETE FROM pages WHERE key='?'	delete,value-class-text
+shadowdriver	INSERT INTO crawl_runs(mode) VALUES('?')	insert,value-class-text,values-row
+shadowdriver	INSERT INTO meta(key, value) VALUES('?', '?')	insert,value-class-text,values-row
+shadowdriver	INSERT OR REPLACE INTO meta(key, value) VALUES('?', '?')	insert,insert-or-replace,value-class-text,values-row
+shadowdriver	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-5000,value-class-integer
+shadowdriver	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+shadowdriver	PRAGMA synchronous = NORMAL	pragma-synchronous,pragma-synchronous-normal
+shadowdriver	PRAGMA user_version = ?	pragma-user-version,pragma-user-version-1,pragma-user-version-set,value-class-integer
+shadowdriver	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+shadowdriver	ROLLBACK	rollback
+shadowdriver	SELECT COALESCE(SUM(outcome = '?'), ?) FROM capture_attempts	fn-coalesce,fn-sum,select,value-class-integer,value-class-text
+shadowdriver	SELECT COUNT(*) FROM browser_sessions	fn-count,select
+shadowdriver	SELECT COUNT(*) FROM pages WHERE status='?'	fn-count,select,value-class-text
+shadowdriver	SELECT DISTINCT platform FROM platform_detections WHERE run_id=(SELECT MAX(id) FROM crawl_runs) ORDER BY platform	distinct,fn-max,order-by,select,subquery
+shadowdriver	SELECT key, depth, referer FROM pages WHERE status='?'	select,value-class-text
+shadowdriver	SELECT key, referer FROM assets WHERE status='?'	select,value-class-text
+shadowdriver	SELECT kind, status, COUNT(*) FROM capture_manifest GROUP BY kind, status	fn-count,group-by,select
+shadowdriver	SELECT outcome, COUNT(*) FROM capture_attempts GROUP BY outcome	fn-count,group-by,select
+shadowdriver	SELECT p.failure_kind, COUNT(*) FROM verification_pages p WHERE p.verification_run_id=(SELECT MAX(id) FROM verification_runs) AND p.failure_kind='?' GROUP BY p.failure_kind	fn-count,fn-max,group-by,select,subquery,value-class-text
+shadowdriver	SELECT status, COUNT(*) FROM assets GROUP BY status	fn-count,group-by,select
+shadowdriver	SELECT status, COUNT(*) FROM pages GROUP BY status	fn-count,group-by,select
+shadowdriver	SELECT v.status, v.pages_checked, v.pages_passed, v.pages_failed FROM verification_runs v LEFT JOIN browser_sessions b ON b.id=v.browser_session_id ORDER BY v.id DESC LIMIT ?	join,left-join,limit,order-by,order-direction,select,value-class-integer
+shadowdriver	SELECT value FROM meta WHERE key = '?'	select,value-class-text
+shadowdriver	UPDATE crawl_runs SET status='?', finished_at=strftime('?','?') WHERE id=?	fn-strftime,update,value-class-integer,value-class-text
+shadowdriver	UPDATE crawl_runs SET status='?', termination_reason='?', finished_at=strftime('?','?') WHERE status='?'	fn-strftime,update,value-class-text
+shadowdriver	UPDATE pages SET status='?' WHERE status='?' AND NOT EXISTS (SELECT ? FROM capture_manifest m WHERE m.kind='?' AND m.key=pages.key)	exists-subquery,not-exists,select,subquery,update,value-class-integer,value-class-text
+shadowdriver	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+smolvm	BEGIN IMMEDIATE	begin,begin-immediate
+smolvm	COMMIT	commit
+smolvm	CREATE INDEX IF NOT EXISTS fork_pool_slots_pool_state ON fork_pool_slots(pool_name, state)	create-index,index
+smolvm	CREATE TABLE IF NOT EXISTS config ( key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS fork_leases ( id TEXT PRIMARY KEY NOT NULL, pool_name TEXT NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS fork_pool_slots ( machine_name TEXT PRIMARY KEY NOT NULL, pool_name TEXT NOT NULL, state TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS fork_pool_snapshots ( golden TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS fork_pools ( name TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vm_create_reservations ( name TEXT PRIMARY KEY NOT NULL, owner_token TEXT NOT NULL, created_at INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vm_launch_admission ( token TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vm_pause_operations ( name TEXT NOT NULL, operation TEXT NOT NULL, consumed INTEGER NOT NULL DEFAULT ?, PRIMARY KEY (name, operation) )	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vm_resize_intents ( name TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vm_resize_receipts ( name TEXT NOT NULL, operation_id TEXT NOT NULL, PRIMARY KEY (name, operation_id) )	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS vms ( name TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS workload_preparation_recovery ( operation TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS workload_transfer_admission ( operation TEXT PRIMARY KEY NOT NULL, retired INTEGER NOT NULL DEFAULT ? CHECK (retired IN (?, ?)), data BLOB NOT NULL )	check-constraint,column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,default-value,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+smolvm	CREATE TABLE IF NOT EXISTS workload_transfer_preparations ( operation TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL )	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE entries(path BLOB PRIMARY KEY, stamp BLOB NOT NULL, directory INTEGER NOT NULL, seen INTEGER NOT NULL) WITHOUT ROWID	column-affinity,column-type-blob,column-type-integer,create-table,not-null,primary-key,value-class-null,without-rowid
+smolvm	CREATE TABLE names(path BLOB PRIMARY KEY) WITHOUT ROWID	column-affinity,column-type-blob,create-table,primary-key,without-rowid
+smolvm	CREATE TABLE vm_deletion_intents (name TEXT PRIMARY KEY NOT NULL, data BLOB NOT NULL)	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE TABLE vm_execution_epochs ( name TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL CHECK (length(generation) > ?) )	check-constraint,column-affinity,column-type-text,create-table,fn-length,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+smolvm	CREATE TABLE vm_incarnations ( name TEXT PRIMARY KEY NOT NULL, generation TEXT NOT NULL CHECK (length(generation) > ?) )	check-constraint,column-affinity,column-type-text,create-table,fn-length,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+smolvm	CREATE TABLE vm_recovery_owners (name TEXT PRIMARY KEY NOT NULL, token TEXT NOT NULL, data BLOB NOT NULL)	column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+smolvm	CREATE UNIQUE INDEX IF NOT EXISTS vm_pause_active ON vm_pause_operations(name) WHERE consumed = ?	create-index,index,partial-index,unique-constraint,unique-index,value-class-integer
+smolvm	DELETE FROM vm_deletion_intents WHERE name = ?	delete
+smolvm	DELETE FROM vms WHERE name = ?	delete
+smolvm	INSERT INTO config (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,values-row
+smolvm	INSERT INTO entries (path, stamp, directory, seen) VALUES (X'?', X'?', ?, ?)	insert,value-class-blob,value-class-integer,value-class-text,values-row
+smolvm	INSERT INTO names (path) VALUES (X'?')	insert,value-class-blob,value-class-integer,value-class-text,values-row
+smolvm	INSERT INTO vm_deletion_intents (name, data) VALUES (?, ?)	insert,values-row
+smolvm	INSERT INTO vm_pause_operations (name, operation) VALUES (?, ?)	insert,values-row
+smolvm	INSERT INTO vms (name, data) VALUES (?, ?)	insert,values-row
+smolvm	PRAGMA cache_size=?	pragma-cache-size,value-class-integer
+smolvm	PRAGMA journal_mode=OFF	journal-mode-off,pragma-journal-mode,pragma-journal-mode-off
+smolvm	PRAGMA journal_mode=WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+smolvm	PRAGMA mmap_size=?	pragma-mmap-size,value-class-integer
+smolvm	PRAGMA page_count	pragma-page-count
+smolvm	PRAGMA query_only=OFF	pragma-query-only
+smolvm	PRAGMA query_only=ON	pragma-query-only
+smolvm	PRAGMA synchronous=FULL	pragma-synchronous,pragma-synchronous-full
+smolvm	PRAGMA synchronous=NORMAL	pragma-synchronous,pragma-synchronous-normal
+smolvm	PRAGMA synchronous=OFF	pragma-synchronous,pragma-synchronous-extra,pragma-synchronous-off
+smolvm	PRAGMA temp_store=FILE	pragma-temp-store
+smolvm	ROLLBACK	rollback
+smolvm	SELECT data FROM vms WHERE name = ?	select
+smolvm	SELECT operation FROM vm_pause_operations WHERE name = ? AND consumed = ?	select,value-class-integer
+smolvm	SELECT path FROM entries WHERE directory = ?	select,value-class-integer
+smolvm	SELECT path FROM names	select
+smolvm	SELECT value FROM config WHERE key = ?	select
+smolvm	UPDATE vms SET data = ? WHERE name = ?	update
+smolvm	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+stats	ALTER TABLE hosts ADD COLUMN retired_at_ms INTEGER	alter-table,column-affinity,column-type-integer
+stats	ALTER TABLE hosts ADD COLUMN retired_reason TEXT	alter-table,column-affinity,column-type-text
+stats	ATTACH DATABASE '?' AS states	attach,value-class-text
+stats	BEGIN IMMEDIATE	begin,begin-immediate
+stats	COMMIT	commit
+stats	CREATE INDEX IF NOT EXISTS hosts_active ON hosts (host_id) WHERE retired_at_ms IS NULL	create-index,index,is-null,partial-index,value-class-null
+stats	CREATE INDEX IF NOT EXISTS observe_external_events_trace ON observe_external_events (json_extract(payload, '?')) WHERE json_extract(payload, '?') IS NOT NULL	create-index,fn-json_extract,index,is-not-null,not-null,partial-index,value-class-null,value-class-text
+stats	CREATE INDEX IF NOT EXISTS observe_invocations_trace ON observe_invocations (trace_id) WHERE trace_id IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,value-class-null
+stats	CREATE INDEX IF NOT EXISTS rollups_by_expiry ON rollups (resolution, bucket_ms)	create-index,index
+stats	CREATE INDEX IF NOT EXISTS rollups_by_time ON rollups (host_id, resolution, bucket_ms)	create-index,index
+stats	CREATE INDEX IF NOT EXISTS samples_by_mono ON samples (host_id, boot_id, mono_ms)	create-index,index
+stats	CREATE INDEX IF NOT EXISTS samples_by_received ON samples (received_at_ms)	create-index,index
+stats	CREATE INDEX IF NOT EXISTS samples_by_time ON samples (host_id, at_ms)	create-index,index
+stats	CREATE TABLE IF NOT EXISTS host_history_versions ( host_id TEXT PRIMARY KEY, version INTEGER NOT NULL ) STRICT	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,value-class-null
+stats	CREATE TABLE IF NOT EXISTS host_system ( host_id TEXT PRIMARY KEY, reported_at_ms INTEGER NOT NULL, payload TEXT NOT NULL ) STRICT	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,value-class-null
+stats	CREATE TABLE IF NOT EXISTS hosts ( host_id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL, created_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER, last_received_at_ms INTEGER, window_start_ms INTEGER NOT NULL DEFAULT ?, window_count INTEGER NOT NULL DEFAULT ? ) STRICT	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null
+stats	CREATE TABLE IF NOT EXISTS observe_application_projection ( service TEXT NOT NULL, event_at INTEGER NOT NULL, event_id TEXT NOT NULL, operation TEXT, outcome TEXT, duration_ms INTEGER, http_status INTEGER NOT NULL, PRIMARY KEY (service, event_at, event_id) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_application_rollups ( service TEXT NOT NULL, resolution INTEGER NOT NULL CHECK (resolution IN (?, ?)), bucket INTEGER NOT NULL, operation_present INTEGER NOT NULL, operation TEXT NOT NULL, events INTEGER NOT NULL, failed INTEGER NOT NULL, cancelled INTEGER NOT NULL, requests INTEGER NOT NULL, request_duration_ms_sum INTEGER NOT NULL, request_duration_ms_max INTEGER NOT NULL, status2xx INTEGER NOT NULL, status3xx INTEGER NOT NULL, status4xx INTEGER NOT NULL, status5xx INTEGER NOT NULL, duration_ms_sum INTEGER NOT NULL, duration_ms_max INTEGER NOT NULL, first_at_ms INTEGER NOT NULL, last_at_ms INTEGER NOT NULL, PRIMARY KEY (service, resolution, bucket, operation_present, operation) ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,value-class-integer,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_counts ( bucket_at INTEGER PRIMARY KEY, untraced INTEGER NOT NULL, flushes INTEGER NOT NULL, entries TEXT NOT NULL CHECK (json_valid(entries)) ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-json_valid,integer-primary-key,not-null,primary-key,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_external_events ( service TEXT NOT NULL, event_id TEXT NOT NULL, received_at INTEGER NOT NULL, event_at INTEGER NOT NULL, provenance TEXT NOT NULL CHECK (provenance = '?'), payload TEXT NOT NULL, PRIMARY KEY (service, event_id) ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,value-class-text,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_invocations ( key TEXT PRIMARY KEY, digest TEXT NOT NULL, observed_at INTEGER NOT NULL, event_at INTEGER NOT NULL, version TEXT, stage TEXT NOT NULL CHECK (stage IN ('?', '?')), route TEXT, operation TEXT, outcome TEXT, failed INTEGER NOT NULL, cpu_ms INTEGER NOT NULL, wall_ms INTEGER NOT NULL, rows_read INTEGER, rows_written INTEGER, statements INTEGER, trace_id TEXT ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,value-class-null,value-class-text,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_issues ( fingerprint TEXT PRIMARY KEY, name TEXT NOT NULL, operation TEXT, frame TEXT, state TEXT NOT NULL CHECK (state IN ('?', '?')), occurrence_total INTEGER NOT NULL DEFAULT ? ) WITHOUT ROWID	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,in-list,not-null,primary-key,value-class-integer,value-class-null,value-class-text,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_occurrences ( id INTEGER PRIMARY KEY, invocation_key TEXT NOT NULL, ordinal INTEGER NOT NULL, fingerprint TEXT NOT NULL, observed_at INTEGER NOT NULL, propagated INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-integer,column-type-text,create-table,default-value,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+stats	CREATE TABLE IF NOT EXISTS observe_operations ( bucket_at INTEGER NOT NULL, version TEXT NOT NULL, operation TEXT NOT NULL, workload_class TEXT NOT NULL DEFAULT '?', count INTEGER NOT NULL, failed INTEGER NOT NULL, cpu_ms_sum INTEGER NOT NULL, wall_ms_sum INTEGER NOT NULL, rows_read INTEGER, rows_written INTEGER, statements INTEGER, PRIMARY KEY (bucket_at, version, operation, workload_class) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,value-class-null,value-class-text,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_rollout_shares ( rollout_id TEXT NOT NULL, version TEXT NOT NULL, percent REAL NOT NULL, PRIMARY KEY (rollout_id, version) ) WITHOUT ROWID	column-affinity,column-type-real,column-type-text,composite-primary-key,create-table,not-null,primary-key,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_rollouts ( id TEXT PRIMARY KEY, digest TEXT NOT NULL, at_ms INTEGER NOT NULL, source TEXT NOT NULL, message TEXT NOT NULL ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS observe_version_labels ( version TEXT PRIMARY KEY, label TEXT, message TEXT, updated_at INTEGER NOT NULL ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS project_hours ( project TEXT NOT NULL, metric TEXT NOT NULL, hour_ms INTEGER NOT NULL, value REAL NOT NULL, PRIMARY KEY (project, metric, hour_ms) ) STRICT, WITHOUT ROWID	column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS project_samples ( project TEXT NOT NULL, metric TEXT NOT NULL, bucket_ms INTEGER NOT NULL, value REAL NOT NULL, PRIMARY KEY (project, metric, bucket_ms) ) STRICT, WITHOUT ROWID	column-affinity,column-type-integer,column-type-real,column-type-text,composite-primary-key,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS rollup_pending_hours ( host_id TEXT NOT NULL, hour_ms INTEGER NOT NULL, PRIMARY KEY (host_id, hour_ms) ) STRICT, WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+stats	CREATE TABLE IF NOT EXISTS rollups ( host_id TEXT NOT NULL, resolution TEXT NOT NULL, bucket_ms INTEGER NOT NULL, coverage_ms INTEGER NOT NULL, partial INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (host_id, resolution, bucket_ms) ) STRICT	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,strict,value-class-null
+stats	CREATE TABLE IF NOT EXISTS samples ( host_id TEXT NOT NULL, boot_id TEXT NOT NULL, seq TEXT NOT NULL, at_ms INTEGER NOT NULL, received_at_ms INTEGER NOT NULL, mono_ms INTEGER NOT NULL, elapsed_ms INTEGER NOT NULL, delta TEXT NOT NULL DEFAULT '?', payload TEXT NOT NULL, PRIMARY KEY (host_id, boot_id, seq) ) STRICT	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,default-value,not-null,primary-key,rowid-table,strict,value-class-null,value-class-text
+stats	CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)	column-affinity,column-type-integer,create-table,not-null,rowid-table,value-class-null
+stats	CREATE TABLE IF NOT EXISTS service_probe_results ( service TEXT PRIMARY KEY, status TEXT NOT NULL CHECK (status IN ('?', '?', '?')), http_status INTEGER, latency_ms INTEGER NOT NULL CHECK (latency_ms >= ?), at_ms INTEGER NOT NULL CHECK (at_ms >= ?), checks TEXT NOT NULL, reason TEXT ) STRICT	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null,value-class-text
+stats	CREATE TABLE IF NOT EXISTS service_probe_round ( id INTEGER PRIMARY KEY CHECK (id = ?), completed_at_ms INTEGER NOT NULL ) STRICT	check-constraint,column-affinity,column-type-integer,create-table,integer-primary-key,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null
+stats	CREATE TABLE IF NOT EXISTS service_probe_transitions ( service TEXT NOT NULL, at_ms INTEGER NOT NULL CHECK (at_ms >= ?), status TEXT NOT NULL CHECK (status IN ('?', '?', '?')), http_status INTEGER, reason TEXT, PRIMARY KEY (service, at_ms) ) STRICT	check-constraint,column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,in-list,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null,value-class-text
+stats	CREATE TABLE IF NOT EXISTS services ( name TEXT PRIMARY KEY, token_hash TEXT NOT NULL, host_ids TEXT NOT NULL, health_url TEXT, unit TEXT, created_at_ms INTEGER NOT NULL, ingest_token_hash TEXT, expected_producers INTEGER CHECK (expected_producers IS NULL OR expected_producers BETWEEN ? AND ?) ) STRICT	between,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,is-null,not-null,primary-key,rowid-table,strict,value-class-integer,value-class-null
+stats	CREATE TABLE states.r2CombinedStorage (bucketName TEXT, usageReportTimestamp TEXT, payloadSizeBytes INTEGER, objectCount INTEGER)	column-affinity,column-type-integer,column-type-text,create-table,rowid-table
+stats	CREATE TRIGGER observe_projection_delete AFTER DELETE ON observe_external_events BEGIN DELETE FROM observe_application_projection WHERE service = OLD.service AND event_at = OLD.event_at AND event_id = OLD.event_id	begin,begin-deferred,trigger,trigger-after,trigger-delete,trigger-new-old
+stats	CREATE TRIGGER observe_projection_insert AFTER INSERT ON observe_external_events BEGIN INSERT INTO observe_application_projection (service, event_at, event_id, operation, outcome, duration_ms, http_status) VALUES (NEW.service, NEW.event_at, NEW.event_id, json_extract(NEW.payload, '?'), json_extract(NEW.payload, '?'), json_extract(NEW.payload, '?'), COALESCE(CASE WHEN json_type(NEW.payload, '?') = '?' AND json_extract(NEW.payload, '?') BETWEEN ? AND ? THEN json_extract(NEW.payload, '?') END, ?))	begin,begin-deferred,between,case-expression,column-affinity,column-type-integer,fn-coalesce,fn-json_extract,fn-json_type,trigger,trigger-after,trigger-insert,trigger-new-old,trigger-when,value-class-integer,value-class-text,values-row
+stats	CREATE TRIGGER observe_projection_update AFTER UPDATE ON observe_external_events BEGIN DELETE FROM observe_application_projection WHERE service = OLD.service AND event_at = OLD.event_at AND event_id = OLD.event_id	begin,begin-deferred,trigger,trigger-after,trigger-new-old,trigger-update
+stats	CREATE VIEW IF NOT EXISTS observe_count_entries AS SELECT c.bucket_at AS bucket_at, json_extract(e.value, '?') AS version, json_extract(e.value, '?') AS stage, json_extract(e.value, '?') AS outcome, json_extract(e.value, '?') AS route, json_extract(e.value, '?') AS operation, json_extract(e.value, '?') AS kept, json_extract(e.value, '?') AS sampled_out, json_extract(e.value, '?') AS cpu_ms_sum, json_extract(e.value, '?') AS wall_ms_sum, COALESCE(json_extract(e.value, '?'), ?) AS row_accounts, COALESCE(json_extract(e.value, '?'), ?) AS rows_read, COALESCE(json_extract(e.value, '?'), ?) AS rows_written, COALESCE(json_extract(e.value, '?'), ?) AS statements, COALESCE(json_extract(e.value, '?'), ?) AS work_lag_count, COALESCE(json_extract(e.value, '?'), ?) AS work_lag_ms_max, COALESCE(json_extract(e.value, '?'), ?) AS work_lag_ms_sum FROM observe_counts c, json_each(c.entries) e	fn-coalesce,fn-json_each,fn-json_extract,select,value-class-integer,value-class-text,view
+stats	DELETE FROM observe_application_projection WHERE service = OLD.service AND event_at = OLD.event_at AND event_id = OLD.event_id	delete
+stats	DELETE FROM samples WHERE host_id = '?'	delete,value-class-integer,value-class-text
+stats	END	trigger
+stats	INSERT INTO host_history_versions (host_id, version) VALUES ('?', ?) ON CONFLICT (host_id) DO UPDATE SET version = excluded.version	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO host_system VALUES ('?', ?, '?')	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO hosts (host_id, name, token_hash, created_at_ms) VALUES ('?', '?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_application_projection (service, event_at, event_id, operation, outcome, duration_ms, http_status) VALUES (NEW.service, NEW.event_at, NEW.event_id, json_extract(NEW.payload, '?'), json_extract(NEW.payload, '?'), json_extract(NEW.payload, '?'), COALESCE(CASE WHEN json_type(NEW.payload, '?') = '?' AND json_extract(NEW.payload, '?') BETWEEN ? AND ? THEN json_extract(NEW.payload, '?') END, ?))	between,case-expression,column-type-integer,fn-coalesce,fn-json_extract,fn-json_type,insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_application_rollups (service, resolution, bucket, operation_present, operation, events, failed, cancelled, requests, request_duration_ms_sum, request_duration_ms_max, status2xx, status3xx, status4xx, status5xx, duration_ms_sum, duration_ms_max, first_at_ms, last_at_ms) VALUES ('?', ?, ?, ?, '?', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (service, resolution, bucket, operation_present, operation) DO UPDATE SET events = events + excluded.events	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_counts (bucket_at, untraced, flushes, entries) VALUES (?, ?, ?, '?') ON CONFLICT (bucket_at) DO UPDATE SET entries = excluded.entries	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_external_events (service, event_id, received_at, event_at, provenance, payload) VALUES ('?', '?', ?, ?, '?', '?')	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_invocations (key, digest, observed_at, event_at, version, stage, route, operation, outcome, failed, cpu_ms, wall_ms, trace_id) VALUES ('?', '?', ?, ?, '?', '?', '?', '?', '?', ?, ?, ?, '?')	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_issues (fingerprint, name, operation, frame, state) VALUES ('?', '?', '?', '?', '?') ON CONFLICT (fingerprint) DO UPDATE SET occurrence_total = occurrence_total + ?	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_occurrences (invocation_key, ordinal, fingerprint, observed_at) VALUES ('?', ?, '?', ?)	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_operations VALUES (?, '?', '?', '?', ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_rollout_shares VALUES ('?', '?', ?), ('?', '?', ?) ON CONFLICT DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-real,value-class-text,values-row
+stats	INSERT INTO observe_rollouts VALUES ('?', '?', ?, '?', '?') ON CONFLICT (id) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+stats	INSERT INTO observe_version_labels (version, label, message, updated_at) VALUES ('?', '?', '?', ?) ON CONFLICT (version) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO project_hours VALUES ('?', '?', ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,value-class-integer,value-class-real,value-class-text,values-row
+stats	INSERT INTO project_samples VALUES ('?', '?', ?, ?) ON CONFLICT DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,value-class-integer,value-class-real,value-class-text,values-row
+stats	INSERT INTO rollup_pending_hours VALUES ('?', ?) ON CONFLICT DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+stats	INSERT INTO rollups (host_id, resolution, bucket_ms, coverage_ms, partial, payload) VALUES ('?', '?', ?, ?, ?, '?') ON CONFLICT (host_id, resolution, bucket_ms) DO UPDATE SET coverage_ms = excluded.coverage_ms, partial = excluded.partial, payload = excluded.payload	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO samples (host_id, boot_id, seq, at_ms, received_at_ms, mono_ms, elapsed_ms, delta, payload) VALUES ('?', '?', '?', ?, ?, ?, ?, '?', '?')	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO schema_version (version) VALUES (?)	insert,value-class-integer,values-row
+stats	INSERT INTO service_probe_results VALUES ('?', '?', ?, ?, ?, '?', NULL) ON CONFLICT (service) DO UPDATE SET status = excluded.status, at_ms = excluded.at_ms	insert,on-conflict,upsert,value-class-integer,value-class-null,value-class-text,values-row
+stats	INSERT INTO service_probe_round VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET completed_at_ms = excluded.completed_at_ms	insert,on-conflict,upsert,value-class-integer,values-row
+stats	INSERT INTO service_probe_transitions VALUES ('?', ?, '?', ?, NULL) ON CONFLICT DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-null,value-class-text,values-row
+stats	INSERT INTO services (name, token_hash, host_ids, created_at_ms) VALUES ('?', '?', '?', ?)	insert,value-class-integer,value-class-text,values-row
+stats	INSERT INTO states.r2CombinedStorage VALUES ('?', '?', ?, ?)	insert,value-class-integer,value-class-text,values-row
+stats	INSERT OR IGNORE INTO host_history_versions (host_id, version) SELECT host_id, ? FROM hosts	insert,insert-or-ignore,select,value-class-integer
+stats	PRAGMA '?'.quick_check='?'	value-class-text
+stats	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-1000,value-class-integer
+stats	PRAGMA cache_size	pragma-cache-size
+stats	PRAGMA cache_size = ?	pragma-cache-size,value-class-integer
+stats	PRAGMA database_list	pragma-database-list
+stats	PRAGMA integrity_check	pragma-integrity-check
+stats	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+stats	PRAGMA locking_mode = EXCLUSIVE	pragma-locking-mode,pragma-locking-mode-exclusive
+stats	PRAGMA page_count	pragma-page-count
+stats	PRAGMA page_size	pragma-page-size
+stats	PRAGMA synchronous = FULL	pragma-synchronous,pragma-synchronous-full
+stats	PRAGMA synchronous = NORMAL	pragma-synchronous,pragma-synchronous-normal
+stats	PRAGMA table_info(observe_issues)	pragma-table-info
+stats	PRAGMA table_info(observe_operations)	pragma-table-info
+stats	PRAGMA table_info(services)	pragma-table-info
+stats	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+stats	RELEASE nested_0	release-savepoint,savepoint
+stats	RELEASE nested_1	release-savepoint,savepoint
+stats	ROLLBACK TO nested_1	rollback-to-savepoint,savepoint
+stats	SAVEPOINT nested_0	savepoint
+stats	SAVEPOINT nested_1	savepoint
+stats	SELECT DISTINCT version FROM observe_invocations WHERE observed_at > ? AND version IS NOT NULL	distinct,is-not-null,not-null,select,value-class-integer,value-class-null
+stats	SELECT bucketName FROM states.r2CombinedStorage	select
+stats	SELECT count(*) FROM observe_invocations	fn-count,select
+stats	SELECT count(*), sum(kept), sum(sampled_out) FROM observe_count_entries WHERE version = '?' GROUP BY version	fn-count,fn-sum,group-by,select,value-class-text
+stats	SELECT id FROM observe_occurrences ORDER BY observed_at LIMIT ? OFFSET ?	limit,offset,order-by,select,value-class-integer
+stats	SELECT id FROM observe_rollouts WHERE id IN (SELECT '?') ORDER BY at_ms	in-subquery,order-by,select,subquery,value-class-integer,value-class-text
+stats	SELECT json_each.value FROM json_each('?')	fn-json_each,select,value-class-text
+stats	SELECT json_extract(payload, '?') FROM observe_external_events WHERE json_valid(payload)	fn-json_extract,fn-json_valid,select,value-class-text
+stats	SELECT json_type('?'), json_array(?, '?'), json_object('?', ?), json_group_array(value) FROM json_each('?')	fn-json_array,fn-json_each,fn-json_group_array,fn-json_object,fn-json_type,select,value-class-integer,value-class-text
+stats	SELECT name FROM sqlite_schema WHERE type = '?' AND name NOT LIKE '?' ORDER BY name	api-schema-inspection,like,order-by,select,sqlite-schema,value-class-text
+stats	SELECT name, version, last_seen_at FROM (SELECT '?' AS name, '?' AS version, ? AS last_seen_at) WHERE last_seen_at > ?	select,subquery,value-class-integer,value-class-text
+stats	SELECT partition, offset FROM (SELECT ? AS partition, ? AS offset) WHERE offset > ?	offset,select,subquery,value-class-integer
+stats	SELECT payload->>'?' FROM observe_external_events	json-operator-arrow2,select,value-class-text
+stats	SELECT route FROM observe_invocations WHERE observed_at = ? AND version = '?' AND stage = '?' AND outcome = '?'	select,value-class-integer,value-class-text
+stats	SELECT service, event_at, event_id, operation, outcome, duration_ms, http_status FROM observe_application_projection	select
+stats	SELECT stage, label, i.version, COUNT(*) AS n FROM observe_invocations i JOIN observe_version_labels l ON l.version = i.version WHERE observed_at > ? GROUP BY stage, label, i.version	fn-count,group-by,join,select,value-class-integer
+stats	SELECT version FROM schema_version LIMIT ?	limit,select,value-class-integer
+stats	SELECT version, label FROM observe_version_labels WHERE version IN (SELECT value FROM json_each('?'))	fn-json_each,in-subquery,select,subquery,value-class-text
+stats	UPDATE hosts SET window_count = window_count + ? WHERE host_id = '?'	update,value-class-integer,value-class-text
+stats	UPDATE observe_external_events SET payload = json_set(payload, '?', '?') WHERE service = '?' AND event_id = '?'	fn-json_set,update,value-class-integer,value-class-text
+stats	UPDATE schema_version SET version = ? WHERE version = ?	update,value-class-integer
+stats	WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + ? FROM n WHERE i < ?) SELECT i FROM n	cte,recursive-cte,select,subquery,union-all,value-class-integer
+stuff	BEGIN IMMEDIATE	begin,begin-immediate
+stuff	COMMIT	commit
+stuff	CREATE TABLE IF NOT EXISTS current (id INTEGER PRIMARY KEY CHECK(id=?), revision INTEGER NOT NULL, generation TEXT, manifest TEXT, pending INTEGER NOT NULL)	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+stuff	CREATE TABLE IF NOT EXISTS frozen (id INTEGER PRIMARY KEY CHECK(id=?), value INTEGER NOT NULL)	check-constraint,column-affinity,column-type-integer,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+stuff	CREATE TABLE IF NOT EXISTS lease (id INTEGER PRIMARY KEY CHECK(id=?), kind TEXT NOT NULL, token TEXT NOT NULL, expires INTEGER NOT NULL)	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+stuff	CREATE TABLE IF NOT EXISTS receipts (key TEXT PRIMARY KEY, payload TEXT NOT NULL, revision INTEGER NOT NULL, generation TEXT NOT NULL, manifest TEXT NOT NULL)	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+stuff	CREATE TABLE IF NOT EXISTS retired_generations (generation TEXT PRIMARY KEY)	column-affinity,column-type-text,create-table,primary-key,rowid-table
+stuff	CREATE TABLE IF NOT EXISTS retired_versions (key TEXT NOT NULL, version_id TEXT NOT NULL, PRIMARY KEY(key, version_id))	column-affinity,column-type-text,composite-primary-key,create-table,not-null,primary-key,rowid-table,value-class-null
+stuff	DELETE FROM lease WHERE id=?	delete,value-class-integer
+stuff	INSERT INTO current VALUES (?, ?, ?, ?, ?)	insert,value-class-integer,values-row
+stuff	INSERT INTO frozen VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value=excluded.value	insert,on-conflict,upsert,value-class-integer,values-row
+stuff	INSERT INTO receipts VALUES (?, ?, ?, ?, ?)	insert,values-row
+stuff	INSERT INTO retired_generations VALUES (?)	insert,values-row
+stuff	INSERT INTO retired_generations VALUES (?) ON CONFLICT(generation) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,values-row
+stuff	INSERT INTO retired_versions VALUES (?, ?) ON CONFLICT(key, version_id) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,values-row
+stuff	INSERT OR REPLACE INTO lease VALUES (?, ?, ?, ?)	insert,insert-or-replace,value-class-integer,values-row
+stuff	PRAGMA journal_mode=WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+stuff	PRAGMA locking_mode=EXCLUSIVE	pragma-locking-mode,pragma-locking-mode-exclusive
+stuff	PRAGMA synchronous=FULL	pragma-synchronous,pragma-synchronous-full
+stuff	SELECT generation FROM retired_generations	select
+stuff	SELECT generation FROM retired_generations LIMIT ?	limit,select,value-class-integer
+stuff	SELECT generation FROM retired_generations ORDER BY generation	order-by,select
+stuff	SELECT generation FROM retired_generations WHERE generation=?	select
+stuff	SELECT id FROM current WHERE id=?	select,value-class-integer
+stuff	SELECT id FROM lease WHERE id=?	select,value-class-integer
+stuff	SELECT key FROM receipts LIMIT ?	limit,select,value-class-integer
+stuff	SELECT key FROM retired_versions LIMIT ?	limit,select,value-class-integer
+stuff	SELECT key, payload, revision, generation, manifest FROM receipts ORDER BY key	order-by,select
+stuff	SELECT key, version_id FROM retired_versions ORDER BY key, version_id	order-by,select
+stuff	SELECT kind, token, expires FROM lease WHERE id=?	select,value-class-integer
+stuff	SELECT name FROM sqlite_master WHERE type='?'	api-schema-inspection,select,sqlite-schema,value-class-text
+stuff	SELECT payload, revision, generation, manifest FROM receipts WHERE key=?	select
+stuff	SELECT revision, generation, manifest, pending FROM current WHERE id=?	select,value-class-integer
+stuff	SELECT value FROM frozen WHERE id=?	select,value-class-integer
+stuff	SELECT version_id FROM retired_versions WHERE key=? AND version_id=?	select
+stuff	SELECT version_id FROM retired_versions WHERE key=? LIMIT ?	limit,select,value-class-integer
+stuff	UPDATE current SET pending=? WHERE id=? AND revision=?	update,value-class-integer
+stuff	UPDATE current SET revision=?, generation=?, manifest=?, pending=? WHERE id=?	update,value-class-integer
+stuff	UPDATE lease SET expires=? WHERE id=?	update,value-class-integer
+stuff	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+syncthing	ANALYZE	analyze
+syncthing	BEGIN	begin,begin-deferred
+syncthing	COMMIT	commit
+syncthing	CREATE INDEX IF NOT EXISTS files_blocklist_hash_only ON files (blocklist_hash, device_idx) WHERE blocklist_hash IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,value-class-null
+syncthing	CREATE INDEX IF NOT EXISTS files_name_idx_only ON files (name_idx)	create-index,index
+syncthing	CREATE INDEX IF NOT EXISTS files_version_idx_only ON files (version_idx)	create-index,index
+syncthing	CREATE INDEX IF NOT EXISTS folders_database_name ON folders (database_name) WHERE database_name IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS blocklists ( blocklist_hash BLOB NOT NULL PRIMARY KEY, blprotobuf BLOB NOT NULL ) STRICT, WITHOUT ROWID	column-affinity,column-type-blob,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS blocks ( hash BLOB NOT NULL, blocklist_hash BLOB NOT NULL, idx INTEGER NOT NULL, offset INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(hash, blocklist_hash, idx) ) STRICT, WITHOUT ROWID	column-affinity,column-type-blob,column-type-integer,composite-primary-key,create-table,not-null,offset,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS counts ( device_idx INTEGER NOT NULL, type INTEGER NOT NULL, local_flags INTEGER NOT NULL, deleted INTEGER NOT NULL, count INTEGER NOT NULL, size INTEGER NOT NULL, PRIMARY KEY(device_idx, type, local_flags, deleted), FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE ) STRICT, WITHOUT ROWID	column-affinity,column-type-integer,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS devices ( idx INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, device_id TEXT NOT NULL UNIQUE COLLATE BINARY ) STRICT	autoincrement,collate-binary,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,sqlite-sequence,strict,unique-constraint,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS file_names ( idx INTEGER NOT NULL PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE BINARY ) STRICT	collate-binary,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,unique-constraint,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS file_versions ( idx INTEGER NOT NULL PRIMARY KEY, version TEXT NOT NULL UNIQUE COLLATE BINARY ) STRICT	collate-binary,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,unique-constraint,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS fileinfos ( sequence INTEGER NOT NULL PRIMARY KEY, fiprotobuf BLOB NOT NULL, FOREIGN KEY(sequence) REFERENCES files(sequence) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED ) STRICT	column-affinity,column-type-blob,column-type-integer,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,rowid-table,strict,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS files ( device_idx INTEGER NOT NULL, sequence INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, remote_sequence INTEGER, name_idx INTEGER NOT NULL, type INTEGER NOT NULL, modified INTEGER NOT NULL, size INTEGER NOT NULL, version_idx INTEGER NOT NULL, deleted INTEGER NOT NULL, local_flags INTEGER NOT NULL, blocklist_hash BLOB, FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE, FOREIGN KEY(name_idx) REFERENCES file_names(idx), FOREIGN KEY(version_idx) REFERENCES file_versions(idx) ) STRICT	autoincrement,column-affinity,column-type-blob,column-type-integer,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,rowid-table,sqlite-sequence,strict,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS folders ( idx INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, folder_id TEXT NOT NULL UNIQUE COLLATE BINARY, database_name TEXT COLLATE BINARY ) STRICT	autoincrement,collate-binary,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,sqlite-sequence,strict,unique-constraint,value-class-null
+syncthing	CREATE TABLE IF NOT EXISTS indexids ( device_idx INTEGER NOT NULL PRIMARY KEY, index_id TEXT NOT NULL COLLATE BINARY, sequence INTEGER NOT NULL DEFAULT ?, FOREIGN KEY(device_idx) REFERENCES devices(idx) ON DELETE CASCADE ) STRICT, WITHOUT ROWID	collate-binary,column-affinity,column-type-integer,column-type-text,create-table,default-value,fk-action-cascade,foreign-keys,not-null,primary-key,strict,strict-without-rowid,value-class-integer,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS kv ( key TEXT NOT NULL PRIMARY KEY COLLATE BINARY, value BLOB NOT NULL ) STRICT, WITHOUT ROWID	collate-binary,column-affinity,column-type-blob,column-type-text,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS mtimes ( name TEXT NOT NULL PRIMARY KEY, ondisk INTEGER NOT NULL, virtual INTEGER NOT NULL ) STRICT, WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,strict,strict-without-rowid,value-class-null,without-rowid
+syncthing	CREATE TABLE IF NOT EXISTS schemamigrations ( schema_version INTEGER NOT NULL PRIMARY KEY, applied_at INTEGER NOT NULL, syncthing_version TEXT NOT NULL COLLATE BINARY ) STRICT	collate-binary,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,strict,value-class-null
+syncthing	CREATE TRIGGER IF NOT EXISTS counts_delete AFTER DELETE ON files BEGIN UPDATE counts SET count = count - ?, size = size - OLD.size WHERE device_idx = OLD.device_idx AND type = OLD.type AND local_flags = OLD.local_flags AND deleted = OLD.deleted	begin,begin-deferred,trigger,trigger-after,trigger-delete,trigger-if-not-exists,trigger-new-old,value-class-integer
+syncthing	CREATE TRIGGER IF NOT EXISTS counts_insert AFTER INSERT ON files BEGIN INSERT INTO counts (device_idx, type, local_flags, deleted, count, size) VALUES (NEW.device_idx, NEW.type, NEW.local_flags, NEW.deleted, ?, NEW.size) ON CONFLICT DO UPDATE SET count = count + ?, size = size + NEW.size	begin,begin-deferred,on-conflict,trigger,trigger-after,trigger-if-not-exists,trigger-insert,trigger-new-old,upsert,value-class-integer,values-row
+syncthing	CREATE TRIGGER IF NOT EXISTS counts_update AFTER UPDATE OF local_flags ON files WHEN NEW.local_flags != OLD.local_flags BEGIN INSERT INTO counts (device_idx, type, local_flags, deleted, count, size) VALUES (NEW.device_idx, NEW.type, NEW.local_flags, NEW.deleted, ?, NEW.size) ON CONFLICT DO UPDATE SET count = count + ?, size = size + NEW.size	begin,begin-deferred,on-conflict,trigger,trigger-after,trigger-if-not-exists,trigger-new-old,trigger-update,trigger-when,upsert,value-class-integer,values-row
+syncthing	CREATE TRIGGER IF NOT EXISTS indexids_seq AFTER INSERT ON files BEGIN INSERT INTO indexids (device_idx, index_id, sequence) VALUES (NEW.device_idx, "", COALESCE(NEW.remote_sequence, NEW.sequence)) ON CONFLICT DO UPDATE SET sequence = COALESCE(NEW.remote_sequence, NEW.sequence)	begin,begin-deferred,fn-coalesce,on-conflict,trigger,trigger-after,trigger-if-not-exists,trigger-insert,trigger-new-old,upsert,values-row
+syncthing	CREATE UNIQUE INDEX IF NOT EXISTS files_device_name ON files (device_idx, name_idx)	create-index,index,unique-constraint,unique-index
+syncthing	CREATE UNIQUE INDEX IF NOT EXISTS files_remote_sequence ON files (device_idx, remote_sequence) WHERE remote_sequence IS NOT NULL	create-index,index,is-not-null,not-null,partial-index,unique-constraint,unique-index,value-class-null
+syncthing	DELETE FROM blocklists WHERE blocklist_hash = X'?'	delete,value-class-blob,value-class-integer,value-class-text
+syncthing	DELETE FROM blocks WHERE blocklist_hash = X'?'	delete,value-class-blob,value-class-integer,value-class-text
+syncthing	DELETE FROM files WHERE device_idx = ? AND sequence = ?	delete,value-class-integer
+syncthing	DELETE FROM kv WHERE key = ?	delete
+syncthing	DELETE FROM mtimes WHERE name = '?'	delete,value-class-text
+syncthing	END	trigger
+syncthing	INSERT INTO blocklists (blocklist_hash, blprotobuf) VALUES (X'?', X'?') ON CONFLICT(blocklist_hash) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-blob,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO blocks (hash, blocklist_hash, idx, offset, size) VALUES (X'?', X'?', ?, ?, ?)	insert,offset,value-class-blob,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO counts (device_idx, type, local_flags, deleted, count, size) VALUES (NEW.device_idx, NEW.type, NEW.local_flags, NEW.deleted, ?, NEW.size) ON CONFLICT DO UPDATE SET count = count + ?, size = size + NEW.size	insert,on-conflict,upsert,value-class-integer,values-row
+syncthing	INSERT INTO devices (device_id) VALUES ('?')	insert,value-class-text,values-row
+syncthing	INSERT INTO file_names (idx, name) VALUES (?, '?') ON CONFLICT(idx) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO file_versions (idx, version) VALUES (?, '?') ON CONFLICT(idx) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO fileinfos (sequence, fiprotobuf) VALUES (?, X'?') ON CONFLICT(sequence) DO UPDATE SET fiprotobuf = excluded.fiprotobuf	insert,on-conflict,upsert,value-class-blob,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO files (device_idx, remote_sequence, name_idx, type, modified, size, version_idx, deleted, local_flags, blocklist_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, X'?')	insert,value-class-blob,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO folders (folder_id, database_name) VALUES ('?', NULL)	insert,value-class-null,value-class-text,values-row
+syncthing	INSERT INTO indexids (device_idx, index_id, sequence) VALUES (?, '?', ?) ON CONFLICT(device_idx) DO UPDATE SET index_id = excluded.index_id, sequence = excluded.sequence	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO indexids (device_idx, index_id, sequence) VALUES (NEW.device_idx, "", COALESCE(NEW.remote_sequence, NEW.sequence)) ON CONFLICT DO UPDATE SET sequence = COALESCE(NEW.remote_sequence, NEW.sequence)	fn-coalesce,insert,on-conflict,upsert,values-row
+syncthing	INSERT INTO kv (key, value) VALUES ('?', X'?') ON CONFLICT(key) DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,value-class-blob,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO mtimes (name, ondisk, virtual) VALUES ('?', ?, ?) ON CONFLICT(name) DO UPDATE SET ondisk = excluded.ondisk, virtual = excluded.virtual	insert,on-conflict,upsert,value-class-integer,value-class-text,values-row
+syncthing	INSERT INTO schemamigrations (schema_version, applied_at, syncthing_version) VALUES (?, ?, '?')	insert,value-class-integer,value-class-text,values-row
+syncthing	PRAGMA application_id = ?	pragma-application-id,value-class-integer
+syncthing	PRAGMA auto_vacuum = INCREMENTAL	pragma-auto-vacuum,pragma-auto-vacuum-incremental
+syncthing	PRAGMA foreign_key_check	pragma-foreign-key-check
+syncthing	PRAGMA foreign_keys = ?	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-off,pragma-foreign-keys-on,value-class-integer
+syncthing	PRAGMA foreign_keys = OFF	pragma-foreign-keys,pragma-foreign-keys-off
+syncthing	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+syncthing	PRAGMA incremental_vacuum	pragma-incremental-vacuum
+syncthing	PRAGMA journal_mode = OFF	journal-mode-off,pragma-journal-mode,pragma-journal-mode-off
+syncthing	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+syncthing	PRAGMA journal_size_limit = ?	pragma-journal-size-limit,value-class-integer
+syncthing	PRAGMA legacy_alter_table = OFF	pragma-legacy-alter-table
+syncthing	PRAGMA legacy_alter_table = ON	pragma-legacy-alter-table
+syncthing	PRAGMA locking_mode = EXCLUSIVE	pragma-locking-mode,pragma-locking-mode-exclusive
+syncthing	PRAGMA locking_mode = NORMAL	pragma-locking-mode
+syncthing	PRAGMA optimize	pragma-optimize
+syncthing	PRAGMA optimize = 0x10002	pragma-optimize
+syncthing	PRAGMA synchronous = ?	pragma-synchronous,pragma-synchronous-extra,pragma-synchronous-off,value-class-integer
+syncthing	PRAGMA synchronous = NORMAL	pragma-synchronous,pragma-synchronous-normal
+syncthing	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+syncthing	SELECT blprotobuf FROM blocklists WHERE blocklist_hash = X'?'	select,value-class-blob,value-class-integer,value-class-text
+syncthing	SELECT count(*), sum(size) FROM files WHERE device_idx = ? AND deleted = ?	fn-count,fn-sum,select,value-class-integer
+syncthing	SELECT device_idx, type, local_flags, deleted, count, size FROM counts WHERE device_idx = ?	select,value-class-integer
+syncthing	SELECT files.sequence, files.name_idx, file_names.name, files.type, files.modified, files.size, files.deleted, files.local_flags, files.blocklist_hash FROM files JOIN file_names ON file_names.idx = files.name_idx WHERE files.device_idx = ? AND files.sequence > ? ORDER BY files.sequence LIMIT ?	join,limit,order-by,select
+syncthing	SELECT hash, blocklist_hash, idx, offset, size FROM blocks WHERE blocklist_hash = X'?' ORDER BY idx	offset,order-by,select,value-class-blob,value-class-integer,value-class-text
+syncthing	SELECT idx FROM devices WHERE device_id = ?	select
+syncthing	SELECT idx FROM file_names WHERE name = '?'	select,value-class-text
+syncthing	SELECT idx FROM file_versions WHERE version = '?'	select,value-class-text
+syncthing	SELECT idx, folder_id, database_name FROM folders ORDER BY folder_id	order-by,select
+syncthing	SELECT idx, folder_id, database_name FROM folders WHERE folder_id = ?	select
+syncthing	SELECT index_id, sequence FROM indexids WHERE device_idx = ?	select,value-class-integer
+syncthing	SELECT ondisk, virtual FROM mtimes WHERE name = '?'	select,value-class-text
+syncthing	SELECT sequence, fiprotobuf FROM fileinfos WHERE sequence = ?	select,value-class-integer
+syncthing	SELECT value FROM kv WHERE key = ?	select
+syncthing	UPDATE counts SET count = count - ?, size = size - OLD.size WHERE device_idx = OLD.device_idx AND type = OLD.type AND local_flags = OLD.local_flags AND deleted = OLD.deleted	update,value-class-integer
+syncthing	UPDATE files SET local_flags = ? WHERE device_idx = ? AND sequence = ?	update,value-class-integer
+syncthing	VACUUM	vacuum
+syncthing	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+tansu	ALTER TABLE notes ADD COLUMN imported_hash TEXT	alter-table,column-affinity,column-type-text
+tansu	CREATE INDEX imports_claim ON imports(state, host, available_at_ms)	composite-index,create-index,index
+tansu	CREATE INDEX notes_provenance_lookup ON notes(provenance_source, provenance_external_id) WHERE provenance_source IS NOT NULL	composite-index,create-index,index,is-not-null,not-null,partial-index,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS assets ( name TEXT PRIMARY KEY, blob_hash TEXT NOT NULL, media_type TEXT NOT NULL, created_at_ms INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS auth_identity ( singleton INTEGER PRIMARY KEY CHECK(singleton = ?), external_origin TEXT NOT NULL, rp_id TEXT NOT NULL )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS catalog_migrations ( version INTEGER PRIMARY KEY, checksum TEXT NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS ceremonies ( id_hash BLOB PRIMARY KEY, kind TEXT NOT NULL, state BLOB NOT NULL, expires_at INTEGER NOT NULL, capability_hash BLOB, session_hash BLOB )	column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS conflict_drafts ( draft_id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL, base_seq INTEGER NOT NULL, base_hash TEXT NOT NULL, content_hash TEXT NOT NULL, created_at_ms INTEGER NOT NULL )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS credential_counter_anomalies ( credential_id BLOB PRIMARY KEY, previous_count INTEGER NOT NULL CHECK(previous_count BETWEEN ? AND ?), observed_count INTEGER NOT NULL CHECK(observed_count BETWEEN ? AND previous_count), backup_eligible INTEGER NOT NULL CHECK(backup_eligible IN (?, ?)), recorded_at INTEGER NOT NULL CHECK(recorded_at >= ?) )	between,check-constraint,column-affinity,column-type-blob,column-type-integer,create-table,in-list,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS credentials ( credential_id BLOB PRIMARY KEY, value BLOB NOT NULL )	column-affinity,column-type-blob,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS enrollment_capabilities ( token_hash BLOB PRIMARY KEY, expires_at INTEGER NOT NULL )	column-affinity,column-type-blob,column-type-integer,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS mutation_operations ( mutation_id TEXT PRIMARY KEY, payload_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('?', '?', '?', '?')), kind TEXT NOT NULL, note_id TEXT, path TEXT, old_path TEXT, expected_disk_hash TEXT, source_hash TEXT, disk_hash TEXT, result_json TEXT, created_at_ms INTEGER NOT NULL )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,in-list,not-null,primary-key,rowid-table,value-class-null,value-class-text
+tansu	CREATE TABLE IF NOT EXISTS note_events ( event_id INTEGER PRIMARY KEY AUTOINCREMENT, note_id TEXT NOT NULL, seq INTEGER NOT NULL, kind TEXT NOT NULL, source TEXT NOT NULL, path TEXT NOT NULL, content_hash TEXT, created_at_ms INTEGER NOT NULL )	autoincrement,column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS notes ( note_id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT NOT NULL, title TEXT NOT NULL, tags_json TEXT NOT NULL, seq INTEGER NOT NULL, content_hash TEXT NOT NULL, visible_hash TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, tombstoned INTEGER NOT NULL DEFAULT ?, unresolved_reason TEXT, item_kind TEXT NOT NULL DEFAULT '?', provenance_source TEXT, provenance_external_id TEXT, provenance_captured_at_ms INTEGER, provenance_original_url TEXT, distilled_hash TEXT, distilled_media_type TEXT )	column-affinity,column-type-integer,column-type-text,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null,value-class-text
+tansu	CREATE TABLE IF NOT EXISTS sessions ( token_hash BLOB PRIMARY KEY, csrf_hash BLOB NOT NULL, created_at INTEGER NOT NULL, verified_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, revoked INTEGER NOT NULL DEFAULT ? )	column-affinity,column-type-blob,column-type-integer,create-table,default-value,not-null,primary-key,rowid-table,value-class-integer,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS settings ( key TEXT PRIMARY KEY, value TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS vault_events ( event_version INTEGER PRIMARY KEY, payload_json TEXT NOT NULL, created_at_ms INTEGER NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE IF NOT EXISTS vault_meta ( key TEXT PRIMARY KEY, value TEXT NOT NULL )	column-affinity,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE api_clients ( client_id TEXT PRIMARY KEY, name TEXT NOT NULL CHECK (name <> '?'), scopes_json TEXT NOT NULL, secret_hash TEXT NOT NULL, created_at_ms INTEGER NOT NULL, revoked_at_ms INTEGER )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,not-null,primary-key,rowid-table,value-class-null,value-class-text
+tansu	CREATE TABLE epoch_bases ( epoch TEXT NOT NULL REFERENCES vault_epochs(epoch) ON DELETE CASCADE, note_id TEXT NOT NULL, revision INTEGER NOT NULL, source_hash TEXT NOT NULL, path TEXT NOT NULL, PRIMARY KEY (epoch, note_id) ) WITHOUT ROWID	column-affinity,column-type-integer,column-type-text,composite-primary-key,create-table,fk-action-cascade,foreign-keys,not-null,primary-key,value-class-null,without-rowid
+tansu	CREATE TABLE imports ( import_id TEXT PRIMARY KEY, url TEXT NOT NULL UNIQUE, host TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('?', '?', '?', '?')), attempts INTEGER NOT NULL DEFAULT ? CHECK (attempts >= ?), available_at_ms INTEGER NOT NULL, lease_id TEXT, lease_expires_at_ms INTEGER, outcome_json TEXT, error TEXT, created_at_ms INTEGER NOT NULL, updated_at_ms INTEGER NOT NULL, CHECK (state <> '?' OR (lease_id IS NOT NULL AND lease_expires_at_ms IS NOT NULL)), CHECK ((state = '?') = (outcome_json IS NOT NULL)), CHECK (state <> '?' OR error IS NOT NULL) )	check-constraint,column-affinity,column-type-integer,column-type-text,create-table,default-value,in-list,is-not-null,not-null,primary-key,rowid-table,unique-constraint,value-class-integer,value-class-null,value-class-text
+tansu	CREATE TABLE search_hunts ( hunt_id INTEGER PRIMARY KEY, hunt_json TEXT NOT NULL )	column-affinity,column-type-integer,column-type-text,create-table,integer-primary-key,not-null,primary-key,rowid-table,value-class-null
+tansu	CREATE TABLE sources ( name TEXT PRIMARY KEY CHECK (length(name) BETWEEN ? AND ? AND name NOT GLOB '?'), cursor TEXT CHECK (length(CAST(cursor AS BLOB)) <= ?), due_at_ms INTEGER NOT NULL, lease_id TEXT, lease_expires_at_ms INTEGER, last_client TEXT NOT NULL, last_success_at_ms INTEGER, failed_at_ms INTEGER, error TEXT CHECK (length(error) BETWEEN ? AND ?), action TEXT CHECK (length(action) BETWEEN ? AND ?), CHECK ((lease_id IS NULL) = (lease_expires_at_ms IS NULL)), CHECK ((failed_at_ms IS NULL) = (error IS NULL) AND (failed_at_ms IS NULL) = (action IS NULL)) )	between,cast,check-constraint,column-affinity,column-type-blob,column-type-integer,column-type-text,create-table,fn-length,glob,is-null,not-null,primary-key,rowid-table,value-class-affinity,value-class-integer,value-class-null,value-class-text
+tansu	CREATE TABLE vault_epochs ( sequence INTEGER PRIMARY KEY AUTOINCREMENT, epoch TEXT NOT NULL UNIQUE CHECK (length(epoch) = ?), file_identity TEXT, started_at_ms INTEGER NOT NULL )	autoincrement,check-constraint,column-affinity,column-type-integer,column-type-text,create-table,fn-length,integer-primary-key,not-null,primary-key,rowid-table,sqlite-sequence,unique-constraint,value-class-integer,value-class-null
+tansu	CREATE UNIQUE INDEX IF NOT EXISTS notes_live_path_key_unique ON notes(path_key) WHERE tombstoned = ? AND unresolved_reason IS NULL	create-index,index,is-null,partial-index,unique-constraint,unique-index,value-class-integer,value-class-null
+tansu	CREATE UNIQUE INDEX IF NOT EXISTS notes_provenance_unique ON notes(provenance_source, provenance_external_id) WHERE provenance_source IS NOT NULL AND provenance_external_id IS NOT NULL AND tombstoned = ?	create-index,index,is-not-null,not-null,partial-index,unique-constraint,unique-index,value-class-integer,value-class-null
+tansu	CREATE UNIQUE INDEX api_clients_live_name ON api_clients(name) WHERE revoked_at_ms IS NULL	create-index,index,is-null,partial-index,unique-constraint,unique-index,value-class-null
+tansu	DELETE FROM mutation_operations WHERE mutation_id = ?	delete
+tansu	INSERT INTO api_clients (client_id, name, scopes_json, secret_hash, created_at_ms) VALUES (?, ?, ?, ?, ?)	insert,values-row
+tansu	INSERT INTO catalog_migrations (version, checksum) VALUES (?, ?)	insert,values-row
+tansu	INSERT INTO epoch_bases (epoch, note_id, revision, source_hash, path) VALUES ('?', '?', ?, '?', '?')	insert,value-class-integer,value-class-text,values-row
+tansu	INSERT INTO imports (import_id, url, host, state, available_at_ms, created_at_ms, updated_at_ms) VALUES (?, ?, ?, '?', ?, ?, ?)	insert,value-class-text,values-row
+tansu	INSERT INTO mutation_operations (mutation_id, payload_hash, state, kind, created_at_ms) VALUES (?, ?, '?', ?, ?)	insert,value-class-text,values-row
+tansu	INSERT INTO note_events (note_id, seq, kind, source, path, content_hash, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)	insert,values-row
+tansu	INSERT INTO notes (note_id, path, path_key, title, tags_json, seq, content_hash, visible_hash, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)	insert,values-row
+tansu	INSERT INTO sessions (token_hash, csrf_hash, created_at, verified_at, expires_at) VALUES (X'?', X'?', ?, ?, ?)	insert,value-class-blob,value-class-integer,value-class-text,values-row
+tansu	INSERT INTO settings (key, value) VALUES ('?', '?') ON CONFLICT(key) DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,value-class-text,values-row
+tansu	INSERT INTO vault_epochs (epoch, started_at_ms) VALUES ('?', ?)	insert,value-class-integer,value-class-text,values-row
+tansu	INSERT INTO vault_epochs(epoch, started_at_ms) VALUES(lower(hex(randomblob(?))), CAST(strftime('?', '?') AS INTEGER) * ?)	cast,column-type-integer,fn-hex,fn-lower,fn-randomblob,fn-strftime,insert,value-class-affinity,value-class-integer,value-class-text,values-row
+tansu	INSERT INTO vault_meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value	insert,on-conflict,upsert,values-row
+tansu	INSERT OR IGNORE INTO vault_meta(key, value) VALUES('?', '?')	insert,insert-or-ignore,value-class-integer,value-class-text,values-row
+tansu	INSERT OR REPLACE INTO auth_identity (singleton, external_origin, rp_id) VALUES (?, '?', '?')	insert,insert-or-replace,value-class-integer,value-class-text,values-row
+tansu	PRAGMA busy_timeout = ?	pragma-busy-timeout,pragma-busy-timeout-5000,value-class-integer
+tansu	PRAGMA foreign_keys = ON	foreign-keys,pragma-foreign-keys,pragma-foreign-keys-on
+tansu	PRAGMA journal_mode = DELETE	journal-mode-delete,pragma-journal-mode,pragma-journal-mode-delete
+tansu	PRAGMA journal_mode = WAL	journal-mode-wal,pragma-journal-mode,pragma-journal-mode-wal
+tansu	PRAGMA quick_check	pragma-quick-check
+tansu	PRAGMA synchronous = FULL	pragma-synchronous,pragma-synchronous-full
+tansu	PRAGMA wal_checkpoint(TRUNCATE)	pragma-wal-checkpoint,pragma-wal-checkpoint-truncate
+tansu	SELECT epoch, note_id FROM epoch_bases WHERE epoch = ?	select
+tansu	SELECT event_id, note_id, seq, kind FROM note_events WHERE note_id = ? ORDER BY event_id	order-by,select
+tansu	SELECT external_origin, rp_id FROM auth_identity WHERE singleton = ?	select,value-class-integer
+tansu	SELECT import_id FROM imports WHERE state = ? AND host = ? AND available_at_ms <= ? ORDER BY available_at_ms LIMIT ?	limit,order-by,select,value-class-integer
+tansu	SELECT note_id FROM notes WHERE path_key = ? AND tombstoned = ?	select,value-class-integer
+tansu	SELECT sequence, epoch FROM vault_epochs ORDER BY sequence	order-by,select
+tansu	SELECT token_hash, csrf_hash, created_at, verified_at, expires_at, revoked FROM sessions WHERE token_hash = ?	select
+tansu	SELECT value FROM settings WHERE key = ?	select
+tansu	SELECT value FROM vault_meta WHERE key = ?	select
+tansu	SELECT version FROM catalog_migrations ORDER BY version	order-by,select
+tansu	UPDATE api_clients SET revoked_at_ms = ? WHERE client_id = ?	update
+tansu	UPDATE mutation_operations SET state = '?' WHERE mutation_id = '?'	update,value-class-integer,value-class-text
+tansu	UPDATE notes SET seq = ?, content_hash = ?, visible_hash = ?, updated_at_ms = ? WHERE note_id = ?	update
+tansu	key TEXT PRIMARY KEY, value ) WITHOUT ROWID	column-type-text,primary-key,without-rowid
+tinysentry	BEGIN IMMEDIATE	begin,begin-immediate
+tinysentry	COMMIT	commit
+tinysentry	CREATE TABLE IF NOT EXISTS tinysentry_receipts ( sequence INTEGER PRIMARY KEY, id TEXT NOT NULL, partition INTEGER NOT NULL, offset INTEGER NOT NULL, taskname TEXT NOT NULL, replays INTEGER NOT NULL DEFAULT ?, UNIQUE (id, partition, offset, taskname) ) STRICT	column-affinity,column-type-integer,column-type-text,create-table,default-value,integer-primary-key,not-null,offset,primary-key,rowid-table,strict,unique-constraint,value-class-integer,value-class-null
+tinysentry	CREATE TABLE _sqlx_migrations (version INTEGER PRIMARY KEY, success INTEGER)	column-affinity,column-type-integer,create-table,integer-primary-key,primary-key,rowid-table
+tinysentry	CREATE TABLE inflight_taskactivations ( id TEXT PRIMARY KEY, partition INTEGER, offset INTEGER, taskname TEXT, status TEXT )	column-affinity,column-type-integer,column-type-text,create-table,offset,primary-key,rowid-table
+tinysentry	CREATE TABLE probe(n INTEGER) STRICT	column-affinity,column-type-integer,create-table,rowid-table,strict
+tinysentry	CREATE TRIGGER tinysentry_record_retirement AFTER DELETE ON inflight_taskactivations WHEN OLD.status NOT IN ('?', '?', '?', '?', '?', '?') BEGIN SELECT CASE WHEN OLD.status NOT IN ('?', '?') THEN RAISE(ABORT, '?') END	begin,begin-deferred,case-expression,in-list,select,trigger,trigger-after,trigger-delete,trigger-new-old,trigger-raise-abort,trigger-when,value-class-text
+tinysentry	CREATE TRIGGER tinysentry_skip_replay BEFORE INSERT ON inflight_taskactivations BEGIN UPDATE tinysentry_receipts SET replays = replays + ? WHERE id = NEW.id AND partition = NEW.partition AND offset = NEW.offset AND taskname = NEW.taskname	begin,begin-deferred,offset,trigger,trigger-before,trigger-insert,trigger-new-old,value-class-integer
+tinysentry	DELETE FROM inflight_taskactivations	delete
+tinysentry	DELETE FROM inflight_taskactivations WHERE id = '?'	delete,value-class-text
+tinysentry	DELETE FROM tinysentry_receipts WHERE sequence <= last_insert_rowid() - ?	delete,fn-last_insert_rowid,value-class-integer
+tinysentry	DROP TABLE IF EXISTS tinysentry_receipts	drop-table
+tinysentry	DROP TRIGGER IF EXISTS tinysentry_record_retirement	drop-trigger
+tinysentry	DROP TRIGGER IF EXISTS tinysentry_skip_replay	drop-trigger
+tinysentry	END	trigger
+tinysentry	INSERT INTO _sqlx_migrations VALUES (?, ?), (?, ?), (?, ?), (?, ?), (?, ?), (?, ?)	insert,value-class-integer,values-row
+tinysentry	INSERT INTO inflight_taskactivations VALUES ('?', ?, ?, '?', '?')	insert,value-class-integer,value-class-text,values-row
+tinysentry	INSERT INTO inflight_taskactivations VALUES ('?', ?, ?, '?', '?') ON CONFLICT(id) DO NOTHING	insert,on-conflict,on-conflict-do-nothing,value-class-integer,value-class-text,values-row
+tinysentry	INSERT INTO probe VALUES (?), (?)	insert,value-class-integer,values-row
+tinysentry	INSERT INTO tinysentry_receipts(id, partition, offset, taskname) VALUES (OLD.id, OLD.partition, OLD.offset, OLD.taskname)	insert,offset,values-row
+tinysentry	PRAGMA trusted_schema = OFF	pragma-trusted-schema,pragma-trusted-schema-off
+tinysentry	SELECT CASE WHEN OLD.status NOT IN ('?', '?') THEN RAISE(ABORT, '?') END	case-expression,in-list,select,value-class-text
+tinysentry	SELECT CASE WHEN changes() > ? THEN RAISE(IGNORE) END	case-expression,fn-changes,select,value-class-integer
+tinysentry	SELECT count(*) FROM inflight_taskactivations	fn-count,select
+tinysentry	SELECT count(*) FROM probe	fn-count,select
+tinysentry	SELECT count(*) FROM tinysentry_receipts	fn-count,select
+tinysentry	SELECT count(*), count(DISTINCT id), coalesce(sum(replays), ?) FROM tinysentry_receipts WHERE partition = ? AND offset >= ? AND offset < ? AND taskname = '?'	distinct,fn-coalesce,fn-count,fn-distinct-aggregate,fn-sum,offset,select,value-class-integer,value-class-text
+tinysentry	SELECT count(*), min(sequence), max(sequence) FROM tinysentry_receipts	fn-count,fn-max,fn-min,select
+tinysentry	SELECT id FROM inflight_taskactivations ORDER BY id	order-by,select
+tinysentry	SELECT id, taskname, partition, offset, status FROM inflight_taskactivations LIMIT ?	limit,offset,select,value-class-integer
+tinysentry	SELECT replays FROM tinysentry_receipts	select
+tinysentry	SELECT sequence, id, taskname, partition, offset, replays FROM tinysentry_receipts LIMIT ?	limit,offset,select,value-class-integer
+tinysentry	SELECT version, success FROM _sqlx_migrations ORDER BY version	order-by,select
+tinysentry	UPDATE inflight_taskactivations SET status = '?' WHERE id = '?'	update,value-class-text
+tinysentry	UPDATE tinysentry_receipts SET replays = replays + ? WHERE id = NEW.id AND partition = NEW.partition AND offset = NEW.offset AND taskname = NEW.taskname	offset,update,value-class-integer
+tinysentry	WITH RECURSIVE n(i) AS (SELECT ? UNION ALL SELECT i + ? FROM n WHERE i < ?) INSERT INTO inflight_taskactivations SELECT printf('?', i), ?, ? + i, '?', '?' FROM n	cte,fn-printf,insert-select,recursive-cte,select,subquery,union-all,value-class-integer,value-class-text

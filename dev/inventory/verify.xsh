@@ -7,6 +7,8 @@ let inv = cwd / "dev/inventory"
 require((inv / "projects.tsv").exists()?, f"missing {inv}/projects.tsv; run from the worktree root")
 require((inv / "statements.tsv").exists()?, f"missing {inv}/statements.tsv")
 require((inv / "features.tsv").exists()?, f"missing {inv}/features.tsv")
+require((inv / "runtime.tsv").exists()?, f"missing {inv}/runtime.tsv")
+require((inv / "trace_statements.tsv").exists()?, f"missing {inv}/trace_statements.tsv")
 
 require(args.len() == 1, "usage: verify.xsh ROOT")
 let home = Path(args[0])
@@ -145,4 +147,72 @@ for project in named {
   require(replay.exists()?, f"missing replay file {replay.display()}")
 }
 
+let runtime_lines = (inv / "runtime.tsv").read_lines()?
+require(runtime_lines.len() > 1, "runtime.tsv has no rows")
+let runtime_header = runtime_lines[0].split("\t")
+require(runtime_header == ["consumer", "commit", "method", "reason", "statement_shapes", "database_settings"], f"unexpected runtime.tsv header: {runtime_lines[0]}")
+
+var runtime_order: List[Str] = []
+var runtime_shapes: Map[Int] = {}
+var runtime_method: Map[Str] = {}
+for i in range(1, runtime_lines.len()) {
+  let row = runtime_lines[i].split("\t")
+  require(row.len() == 6, f"runtime.tsv line {i + 1} has {row.len()} columns")
+  let name = row[0]
+  require(name != "", f"runtime.tsv line {i + 1} has an empty consumer")
+  require(!(name in runtime_order), f"duplicate runtime consumer {name}")
+  runtime_order += [name]
+  require(name in project_order, f"runtime.tsv names unknown project {name}")
+  require(row[1] == (project_commits.get(name) ?? ""), f"runtime.tsv consumer {name} commit does not match projects.tsv")
+  let method = row[2]
+  require(method in ["traced", "replayed", "not_run"], f"runtime.tsv consumer {name} has invalid method {method}")
+  require(row[3] != "", f"runtime.tsv consumer {name} has an empty reason")
+  require(row[3].find("/Users/") == null, f"runtime.tsv consumer {name} contains an absolute home path")
+  require(row[5].find("/Users/") == null, f"runtime.tsv consumer {name} contains an absolute home path")
+  let shapes = row[4].parse_int()?
+  require(shapes >= 0, f"runtime.tsv consumer {name} has negative statement_shapes")
+  require(row[5] != "", f"runtime.tsv consumer {name} has empty database_settings")
+  runtime_shapes[name] = shapes
+  runtime_method[name] = method
+}
+for project in project_order {
+  require(project in runtime_order, f"runtime.tsv has no row for project {project}")
+}
+
+let trace_lines = (inv / "trace_statements.tsv").read_lines()?
+require(trace_lines.len() > 1, "trace_statements.tsv has no rows")
+let trace_header = trace_lines[0].split("\t")
+require(trace_header == ["consumer", "shape", "features"], f"unexpected trace_statements.tsv header: {trace_lines[0]}")
+
+var trace_counts: Map[Int] = {}
+for i in range(1, trace_lines.len()) {
+  let row = trace_lines[i].split("\t")
+  require(row.len() == 3, f"trace_statements.tsv line {i + 1} has {row.len()} columns")
+  let consumer = row[0]
+  let shape = row[1]
+  let features_text = row[2]
+  require(runtime_shapes.get(consumer) is Ok(_), f"trace_statements.tsv line {i + 1} names unknown consumer {consumer}")
+  require(shape != "", f"trace_statements.tsv line {i + 1} has an empty shape")
+  require(shape.find("/Users/") == null, f"trace_statements.tsv line {i + 1} contains an absolute home path")
+  require(features_text != "", f"trace_statements.tsv line {i + 1} has no features")
+  let features = features_text.split(",")
+  for feature in features {
+    require(feature != "", f"trace_statements.tsv line {i + 1} has an empty feature token")
+    require(known_features.get(feature) is Ok(_), f"trace_statements.tsv line {i + 1} uses feature {feature} missing from features.tsv")
+  }
+  trace_counts[consumer] = (trace_counts.get(consumer) ?? 0) + 1
+}
+for consumer in runtime_order {
+  let counted = trace_counts.get(consumer) ?? 0
+  let expected = runtime_shapes.get(consumer) ?? -1
+  require(counted == expected, f"consumer {consumer} runtime.tsv says {expected} statement shapes, trace_statements.tsv has {counted}")
+  let method = runtime_method.get(consumer) ?? ""
+  if method == "not_run" {
+    require(counted == 0, f"consumer {consumer} is not_run but trace_statements.tsv has {counted} shapes")
+  } else {
+    require(counted > 0, f"consumer {consumer} is {method} but trace_statements.tsv has no shapes")
+  }
+}
+
+print f"runtime\t{runtime_lines.len() - 1}\ttrace\t{trace_lines.len() - 1}"
 print f"verified\t{stmt_lines.len() - 1}\t{feature_order.len()}\t{project_order.len()}"

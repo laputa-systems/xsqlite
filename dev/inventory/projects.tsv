@@ -4,3 +4,17 @@ laputa	laputa-systems/laputa	4380593755d99bf8fdab7d9c8359798e8dbdd98a	Rust (rusq
 stats	joshuarli/stats	3bbf9991fb0a05af5b59e296eccc048c2661d406	TypeScript (node:sqlite Node 26.13.1; Cloudflare Durable Objects SQLite compatibilityDate 2026-10-30)	not pinned; node:sqlite + workerd/miniflare 5.20261110.2-beta bundled	inventoried
 tinysentry	joshuarli/tinysentry	2ee732b9cf571bef1b84056da0b25093159fbb03	XSH scripts + sqlite3 CLI	sqlite3 >= 3.37 required (README); not pinned	inventoried
 xfx	laputa-systems/xfx	68f7058a992639147ed5c141da99f56469320dfd	none (no SQLite usage in tracked HEAD)	not applicable	no-sqlite
+extensions	joshuarli/extensions	d54138006c3a3b6695f6af54f8b907627fcc11dd	TypeScript (node:sqlite; Effect on companion stores)	not pinned; node:sqlite bundled	inventoried
+hickory-dns	laputa-systems/hickory-dns	51e74e599a86cc9c1d95c18985a9cff463feb7c9	Rust (rusqlite sqlite zone journal)	not pinned; rusqlite	inventoried
+kache	joshuarli/kache	a465922d2e30891c289a4511be7b5d2f28a0360e	Rust (rusqlite)	not pinned; rusqlite	inventoried
+tansu	joshuarli/tansu	d694793d842473f2e4cd51fcc01481abd81d8379	Rust (rusqlite)	not pinned; rusqlite	inventoried
+smolvm	laputa-systems/smolvm	fd368a20c49dfcbe36a90f034712e1c355d5378a	Rust (rusqlite)	not pinned; rusqlite	inventoried
+smolith	laputa-systems/smolith	6a71790dd3dbe585ed368c9b823bb43eef04f039	Rust (rusqlite; retired historical benchmark only)	not pinned; rusqlite	inventoried
+omlx	laputa-systems/omlx	659a348ccfd59136f2bca88a0fa8a4403f406ebd	Python 3 (sqlite3 stdlib)	not pinned; host sqlite3	inventoried
+shadowdriver	joshuarli/shadowdriver	e245a6a082536259fbb7add7ce5fc6d18e439e0a	Python 3 (sqlite3 stdlib, grab)	not pinned; host sqlite3	inventoried
+porygon	joshuarli/porygon	f47c808de9126b8724afa7f1567934469ab9eb06	Python 3 (sqlite3 stdlib, tools)	not pinned; host sqlite3	inventoried
+iphone	joshuarli/iphone	5707838cf50c92d68ffc0d5b0eb783ed11619cae	Rust (rusqlite; read-only device databases)	not pinned; rusqlite	inventoried
+syncthing	joshuarli/syncthing	1171b565408d1555fbf6867f7b1f88f3554748e1	Go (modernc.org/sqlite; CGO_ENABLED=0)	not pinned; modernc.org/sqlite	inventoried
+stuff	laputa-systems/stuff	3eddc2cdbf58e9576a437030328c339116c1d3c5	JavaScript/TypeScript (node:sqlite native coordinator)	not pinned; node:sqlite	inventoried
+node-build	laputa-systems/node-build	9dba76b2259d58eb6bd8b8fbeddb2a29a594dadb	Node.js (node:sqlite smoke fixture)	not pinned; node:sqlite	inventoried
+bun-build	laputa-systems/bun-build	999027c57083929e49753759a88bef5f75fdae57	Bun (bun:sqlite qualification fixture)	not pinned; bun:sqlite	inventoried
