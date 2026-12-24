@@ -76,7 +76,7 @@ EOF
 cat > "$SCRATCH/drivers/wrong_type.sh" <<'EOF'
 #!/bin/sh
 set -eu
-"$ORACLE" | awk 'BEGIN { FS = "\t" } $0 == "row\ti7" { print "row\tt37"; fflush(); next } { print; fflush() }'
+"$ORACLE" | awk 'BEGIN { FS = "\t" } $0 == "row\ti7" { print "row\tb37"; fflush(); next } { print; fflush() }'
 EOF
 cat > "$SCRATCH/drivers/missing_record.sh" <<'EOF'
 #!/bin/sh

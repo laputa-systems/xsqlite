@@ -187,20 +187,130 @@ pure render_real(hex: Str) -> Str? {
   render_real_value(value ?? 0.0)
 }
 
+pure render_int_from_real(hex: Str) -> Str? {
+  let value = decode_real(hex)
+  if value == null { return null }
+  let real = value ?? 0.0
+  let truncated = if real >= 0.0 { real.floor() } else { real.ceil() }
+  if let Ok(number) = truncated { return f"{number}" }
+  null
+}
+
+pure render_real_as_text(hex: Str) -> Str? {
+  let value = decode_real(hex)
+  if value == null { return null }
+  let real = value ?? 0.0
+  let formatted = real.format_number(conversion: "g", precision: 15)
+  if let Err(_) = formatted { return null }
+  if let Ok(text) = formatted {
+    if text.find(".") == null and text.find("e") == null and text.find("E") == null {
+      return text + ".0"
+    }
+    return text
+  }
+  null
+}
+
+pure integer_prefix(text: Str) -> Str {
+  let length = text.byte_len()
+  var index = 0
+  while index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte == 32 or byte == 9 or byte == 10 or byte == 13 { index += 1 } else { break }
+  }
+  var sign = ""
+  if index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte == 45 { sign = "-"; index += 1 } else if byte == 43 { index += 1 }
+  }
+  let start = index
+  while index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte >= 48 and byte <= 57 { index += 1 } else { break }
+  }
+  if index == start { return "0" }
+  sign + text.byte_slice(start, index - start)
+}
+
+pure float_prefix(text: Str) -> Str {
+  let length = text.byte_len()
+  var index = 0
+  while index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte == 32 or byte == 9 or byte == 10 or byte == 13 { index += 1 } else { break }
+  }
+  let start = index
+  if index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte == 45 or byte == 43 { index += 1 }
+  }
+  var digits = 0
+  while index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte >= 48 and byte <= 57 { index += 1; digits += 1 } else { break }
+  }
+  if index < length and text.byte_at(index) == 46 {
+    let dot = index
+    index += 1
+    while index < length {
+      let byte = text.byte_at(index) ?? 0
+      if byte >= 48 and byte <= 57 { index += 1; digits += 1 } else { break }
+    }
+    if digits == 0 and index == dot + 1 { index = dot }
+  }
+  if digits == 0 { return "0" }
+  if index < length {
+    let byte = text.byte_at(index) ?? 0
+    if byte == 101 or byte == 69 {
+      let exp_start = index
+      index += 1
+      if index < length {
+        let sign = text.byte_at(index) ?? 0
+        if sign == 45 or sign == 43 { index += 1 }
+      }
+      let exp_digits = index
+      while index < length {
+        let byte = text.byte_at(index) ?? 0
+        if byte >= 48 and byte <= 57 { index += 1 } else { break }
+      }
+      if index == exp_digits { index = exp_start }
+    }
+  }
+  text.byte_slice(start, index - start)
+}
+
 pure render_cell(cell: Str, type_char: Str) -> Str? {
   if cell == "n" { return "NULL" }
   let prefix = cell.byte_at(0) ?? 0
   let rest = cell.byte_slice(1)
   if type_char == "T" {
     if prefix == 116 { return render_hex_text(rest) }
+    if prefix == 105 { return rest }
+    if prefix == 102 { return render_real_as_text(rest) }
     return null
   }
   if type_char == "I" {
     if prefix == 105 { return rest }
+    if prefix == 102 { return render_int_from_real(rest) }
+    if prefix == 116 {
+      let text = render_hex_text(rest)
+      if text == null { return null }
+      return integer_prefix(text ?? "")
+    }
     return null
   }
   if type_char == "R" {
     if prefix == 102 { return render_real(rest) }
+    if prefix == 105 {
+      let number = rest.parse_int() ?? 0
+      return render_real_value(number.float())
+    }
+    if prefix == 116 {
+      let text = render_hex_text(rest)
+      if text == null { return null }
+      let parsed = float_prefix(text ?? "").parse_float() ?? 0.0
+      return render_real_value(parsed)
+    }
     return null
   }
   null
