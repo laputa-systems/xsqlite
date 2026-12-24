@@ -1,8 +1,10 @@
 ##! Reference-only differential check of accept versus syntax error.
 
+use src.contracts.ast
 use src.contracts.failure
 use src.contracts.transaction
 use src.sql.parser
+use src.sql.token
 use sqlite
 
 pure lim() -> transaction.Limits {
@@ -12,14 +14,27 @@ pure lim() -> transaction.Limits {
 pure our_verdict(sql: Str) -> Str {
   match parser.parse_next(sql, lim()) {
     Ok(_) => "accept",
-    Err(failure.DbError.Unsupported {..}) => "accept",
+    Err(failure.DbError.Unsupported {feature, ..}) => "unsupported:" + feature,
     Err(failure.DbError.Sql {..}) => "syntax",
     Err(_) => "other"
   }
 }
 
-pure agrees(ours: Str, reference: Str) -> Bool {
-  ours == reference
+pure verdict_base(ours: Str) -> Str {
+  if ours.starts_with("unsupported:") { "unsupported" } else { ours }
+}
+
+pure verdict_agrees(ours: Str, reference: Str) -> Bool {
+  let base = verdict_base(ours)
+  if base == "unsupported" {
+    reference == "accept"
+  } else {
+    base == reference
+  }
+}
+
+pure unsupported_feature(out: Str) -> Str {
+  out.byte_slice(offset: 12)
 }
 
 proc reference_verdict_with(db, sql: Str) -> Str {
@@ -40,8 +55,27 @@ proc reference_verdict_with(db, sql: Str) -> Str {
   }
 }
 
+proc reference_mutation_verdict_with(db, sql: Str) -> Str {
+  let prefixed = "EXPLAIN " + sql
+  match db.query(prefixed) {
+    Ok(_) => "accept",
+    Err(e) => {
+      if is_syntax_message(e.message) {
+        "syntax"
+      } else if e.message.find("query requires a statement with result columns") != null {
+        match db.execute(prefixed) {
+          Ok(_) => "accept",
+          Err(e2) => if is_syntax_message(e2.message) { "syntax" } else { "undecided" }
+        }
+      } else {
+        "undecided"
+      }
+    }
+  }
+}
+
 pure is_syntax_message(message: Str) -> Bool {
-  message.find("syntax error") != null or message.find("unrecognized token") != null or message.find("incomplete input") != null or message.find("hex literal too big") != null or message.find("variable number must be between") != null or message.find("unknown table option:") != null or message.find("a JOIN clause is required before ON") != null or message.find("error in generated column") != null
+  message.find("syntax error") != null or message.find("unrecognized token") != null or message.find("incomplete input") != null or message.find("hex literal too big") != null or message.find("variable number must be between") != null or message.find("unknown table option:") != null or message.find("a JOIN clause is required before ON") != null or message.find("error in generated column") != null or message.find("unknown join type") != null
 }
 
 proc reference_verdict(sql: Str) -> Str {
@@ -56,9 +90,103 @@ proc reference_verdict(sql: Str) -> Str {
   reference_verdict_with(db, sql)
 }
 
+pure empty_parsed() -> ast.Parsed {
+  ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
+}
+
+pure our_tail_check(sql: Str) -> Bool {
+  match parser.parse_next(sql, lim()) {
+    Ok(maybe) => {
+      let parsed = maybe ?? empty_parsed()
+      if maybe == null or parsed.tail.trim() != "SELECT 1" {
+        false
+      } else {
+        match parser.parse_next(parsed.tail, lim()) {
+          Ok(rest) => {
+            let second = rest ?? empty_parsed()
+            rest != null and second.tail == "" and second.text.trim() == "SELECT 1"
+          },
+          Err(_) => false
+        }
+      }
+    },
+    Err(_) => false
+  }
+}
+
+type RandStep = {state: Int, value: Int}
+
+pure next_rand(state: Int) -> RandStep {
+  let next_state = (state * 1103515245 + 12345) % 2147483647
+  let safe = if next_state <= 0 { 1 } else { next_state }
+  RandStep(state: safe, value: safe)
+}
+
+pure cut_text(text: Str, from: Int, to: Int) -> Str {
+  text.byte_slice(offset: from, length: to - from)
+}
+
+const MUTATION_KEYWORDS: List[Str] = [
+  "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "FULL", "INNER", "CROSS", "OUTER",
+  "NATURAL", "ON", "USING", "GROUP", "BY", "ORDER", "LIMIT", "UNION", "ALL", "VALUES",
+  "INTO", "SET", "TABLE", "INDEX", "VIEW", "TRIGGER", "PRAGMA", "BEGIN", "COMMIT",
+  "ROLLBACK", "DEFAULT", "NULL", "NOT", "AND", "OR", "IS", "IN", "LIKE", "BETWEEN",
+  "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "AS", "HAVING", "DISTINCT", "ASC",
+  "DESC", "RETURNING", "CONFLICT", "DO", "UPDATE", "DELETE", "INSERT", "CREATE", "ALTER",
+  "DROP", "STRICT", "WITHOUT", "ROWID", "GENERATED", "ALWAYS", "STORED", "VIRTUAL",
+  "CHECK", "UNIQUE", "PRIMARY", "KEY", "REFERENCES", "COLLATE", "AUTOINCREMENT",
+  "SAVEPOINT", "RELEASE", "TRANSACTION", "EXCLUSIVE", "IMMEDIATE", "DEFERRED", "EXPLAIN",
+  "ADD", "COLUMN", "RENAME", "TO", "OF", "EXISTS", "IF", "TEMP", "TEMPORARY", "WITH",
+  "RECURSIVE", "WINDOW", "OVER", "PARTITION", "ROWS", "RANGE", "GROUPS", "PRECEDING",
+  "FOLLOWING", "CURRENT", "ROW", "EXCLUDE", "TIES", "OTHERS", "UNBOUNDED", "FILTER",
+  "MATERIALIZED", "ATTACH", "DETACH", "VACUUM", "ANALYZE", "REINDEX", "CONSTRAINT",
+  "FOREIGN", "MATCH", "DEFERRABLE", "INITIALLY", "CASCADE", "RESTRICT", "ACTION"
+]
+
+const MUTATION_SCHEMA: List[Str] = [
+  "CREATE TABLE t(a, b, c, d, e, x, id, y, z)",
+  "CREATE TABLE u(a, b, c, d, e, x, id, y, z)",
+  "CREATE TABLE p(id INTEGER PRIMARY KEY, a, b, x)",
+  "CREATE TABLE a(x, id, y)",
+  "CREATE TABLE b(x, y)",
+  "CREATE TABLE c(x, y, path, d)",
+  "CREATE TABLE d(x, y)",
+  "CREATE TABLE t1(x, y)",
+  "CREATE TABLE t2(x, y)",
+  "CREATE VIEW v AS SELECT 1 AS a, 2 AS b"
+]
+
+pure mutate_sql(base: Str, toks: List[token.Tok], op: Int, ti: Int, keyword_index: Int) -> Str {
+  let n = toks.len() - 1
+  let tok = toks[ti]
+  let len = base.byte_len()
+  let head = cut_text(base, 0, tok.start)
+  let tail = cut_text(base, tok.end, len)
+  if op == 0 {
+    head + tail
+  } else if op == 1 {
+    cut_text(base, 0, tok.end) + " " + tok.text + cut_text(base, tok.end, len)
+  } else if op == 2 {
+    if ti + 1 < n {
+      let next_tok = toks[ti + 1]
+      cut_text(base, 0, tok.start) + next_tok.text + cut_text(base, tok.end, next_tok.start) + tok.text + cut_text(base, next_tok.end, len)
+    } else if ti > 0 {
+      let prev_tok = toks[ti - 1]
+      cut_text(base, 0, prev_tok.start) + tok.text + cut_text(base, prev_tok.end, tok.start) + prev_tok.text + cut_text(base, tok.end, len)
+    } else {
+      base
+    }
+  } else if op == 3 {
+    head + MUTATION_KEYWORDS[keyword_index % MUTATION_KEYWORDS.len()] + tail
+  } else if ti == 0 {
+    cut_text(base, 0, tok.end)
+  } else {
+    cut_text(base, 0, tok.start)
+  }
+}
+
 const VALID_ONE: List[Str] = [
   "SELECT 1",
-  "SELECT 1;",
   "SELECT NULL, TRUE, FALSE",
   "SELECT 0xFFFFFFFFFFFFFFFF, 0x8000000000000000, 0x7FFFFFFFFFFFFFFF",
   "SELECT 9223372036854775808, -9223372036854775808, 9999999999999999999999999999999999999999",
@@ -243,8 +371,7 @@ const VALID_ONE: List[Str] = [
   "REINDEX main.i",
   "-- leading comment\nSELECT 1",
   "SELECT 1 /* block comment */",
-  "SELECT 1 -- trailing comment",
-  "SELECT 1; "
+  "SELECT 1 -- trailing comment\n"
 ]
 
 const MALFORMED_ONE: List[Str] = [
@@ -282,7 +409,6 @@ const MALFORMED_ONE: List[Str] = [
   "SELECT $",
   "SELECT 1 #",
   "SELECT 1 \\",
-  "SELECT 1 /*",
   "SELECT 1 ===",
   "SELECT 1 !",
   "SELECT 1 +",
@@ -638,6 +764,96 @@ const MALFORMED_ONE: List[Str] = [
   "SELECT 1 + )"
 ]
 
+const EXTRA_ACCEPTED: List[Str] = [
+  "ALTER TABLE t ADD COLUMN a INT NOT NULL DEFAULT 0",
+  "ALTER TABLE t ADD a",
+  "BEGIN TRANSACTION foo",
+  "BEGIN IMMEDIATE TRANSACTION foo",
+  "COMMIT TRANSACTION foo",
+  "END TRANSACTION foo",
+  "ROLLBACK TRANSACTION foo",
+  "ROLLBACK TRANSACTION foo TO SAVEPOINT bar",
+  "CREATE TABLE a(b, c, UNIQUE(b) CHECK(c > 0))",
+  "SELECT * FROM t1 LEFT NATURAL JOIN t2",
+  "SELECT * FROM t1 NATURAL LEFT JOIN t2",
+  "SELECT * FROM t1 OUTER LEFT JOIN t2",
+  "SELECT * FROM t1 LEFT OUTER JOIN t2",
+  "SELECT * FROM t1 FULL LEFT JOIN t2",
+  "SELECT * FROM t1 LEFT RIGHT JOIN t2",
+  "SELECT * FROM t1 CROSS INNER JOIN t2",
+  "SELECT * FROM t1 INNER CROSS JOIN t2",
+  "SELECT * FROM t1 LEFT LEFT JOIN t2",
+  "SELECT * FROM t1 NATURAL NATURAL JOIN t2",
+  "SELECT * FROM t1 FULL OUTER JOIN t2",
+  "SELECT * FROM t1 NATURAL INNER JOIN t2",
+  "SELECT * FROM t1 LEFT NATURAL OUTER JOIN t2",
+  "SELECT * FROM t1 OUTER LEFT NATURAL JOIN t2",
+  "SELECT * FROM t1 NATURAL LEFT OUTER JOIN t2",
+  "SELECT * FROM a, b ON 1",
+  "SELECT * FROM a, b USING (x)",
+  "SELECT x IN t(1)",
+  "SELECT x IN t()",
+  "ALTER TABLE t ALTER COLUMN a DROP NOT NULL",
+  "ALTER TABLE t ALTER a DROP NOT NULL",
+  "ALTER TABLE t ALTER COLUMN a SET NOT NULL",
+  "ALTER TABLE t DROP CONSTRAINT x",
+  "ALTER TABLE t ADD CONSTRAINT c CHECK (1)",
+  "PRAGMA synchronous = ON",
+  "PRAGMA synchronous = DELETE",
+  "PRAGMA synchronous = DEFAULT",
+  "CREATE TABLE c(d TEXT DEFAULT (datetime('now')))",
+  "CREATE TABLE c(d TEXT DEFAULT CURRENT_TIMESTAMP)",
+  "CREATE TABLE c(d TEXT DEFAULT foo)"
+]
+
+const EXTRA_SYNTAX: List[Str] = [
+  "COMMIT END",
+  "COMMIT END TRANSACTION",
+  "UPDATE t SET a = 1 ORDER BY a",
+  "UPDATE t SET a = 1 LIMIT 1",
+  "UPDATE t SET a = 1 ORDER BY a LIMIT 1",
+  "DELETE FROM t ORDER BY a",
+  "DELETE FROM t LIMIT 1",
+  "DELETE FROM t WHERE a = 1 ORDER BY a LIMIT 2",
+  "UPDATE t x SET a = 1",
+  "DELETE FROM t x",
+  "INSERT INTO t x VALUES (1)",
+  "SELECT CAST(1 AS INT(1, 2, 3))",
+  "SELECT count(DISTINCT *)",
+  "PRAGMA synchronous = WHERE",
+  "PRAGMA synchronous = GROUP",
+  "PRAGMA synchronous = ORDER",
+  "PRAGMA synchronous = JOIN",
+  "PRAGMA synchronous = TABLE",
+  "PRAGMA synchronous = NULL",
+  "PRAGMA synchronous = OR",
+  "PRAGMA synchronous = SET",
+  "PRAGMA synchronous = COLLATE",
+  "PRAGMA synchronous = THEN",
+  "CREATE TABLE c(path LEFT TEXT)",
+  "CREATE TABLE c(path INNER TEXT)",
+  "CREATE TABLE c(path CROSS TEXT)",
+  "CREATE TABLE c(path NATURAL TEXT)",
+  "CREATE TABLE c(path RIGHT TEXT)",
+  "CREATE TABLE c(path FULL TEXT)",
+  "CREATE TABLE c(path OUTER TEXT)",
+  "CREATE TABLE c(d TEXT DEFAULT datetime('now'))",
+  "CREATE TABLE c(d TEXT DEFAULT datetime(('now')))",
+  "CREATE TABLE c(d TEXT DEFAULT -datetime('now'))",
+  "CREATE TABLE c(d TEXT DEFAULT foo(1))",
+  "CREATE TABLE c(d TEXT DEFAULT foo.bar)",
+  "SELECT * FROM t1 LEFT INNER JOIN t2",
+  "SELECT * FROM t1 CROSS LEFT JOIN t2",
+  "SELECT * FROM t1 OUTER JOIN t2",
+  "SELECT * FROM t1 NATURAL OUTER JOIN t2",
+  "SELECT * FROM t1 OUTER NATURAL JOIN t2",
+  "SELECT * FROM t1 CROSS INNER OUTER JOIN t2",
+  "SELECT * FROM t1 LEFT OUTER FULL JOIN t2",
+  "SELECT * FROM t1 NATURAL LEFT OUTER FULL JOIN t2",
+  "SELECT * FROM t1 JOIN JOIN t2",
+  "ALTER TABLE t ADD CONSTRAINT c UNIQUE (a)"
+]
+
 const GEN_EXPR: List[Str] = [
   "1 + 2 * 3",
   "a + b - c / d % e",
@@ -691,6 +907,12 @@ proc main() {
   for item in MALFORMED_ONE {
     statements += [item]
   }
+  for item in EXTRA_ACCEPTED {
+    statements += [item]
+  }
+  for item in EXTRA_SYNTAX {
+    statements += [item]
+  }
   for expr in GEN_EXPR {
     statements += ["SELECT " + expr]
     statements += ["SELECT " + expr + " FROM t"]
@@ -702,45 +924,159 @@ proc main() {
     statements += ["SELECT 1" + bad_tail]
   }
 
-  let deliberate_false_accept = agrees("accept", "syntax")
-  let deliberate_false_syntax = agrees("syntax", "accept")
-  let deliberate_true = agrees("accept", "accept") and agrees("syntax", "syntax")
-  if deliberate_false_accept or deliberate_false_syntax or !deliberate_true {
-    fail "deliberate verdict check failed"
+  let demo_actual: List[Str] = ["accept", "syntax", "unsupported:table-valued function in IN", "accept", "syntax"]
+  let demo_expected: List[Str] = ["accept", "syntax", "accept", "syntax", "syntax"]
+  var demo_reported: List[Str] = []
+  var di = 0
+  while di < demo_actual.len() {
+    if !verdict_agrees(demo_actual[di], demo_expected[di]) {
+      demo_reported += [f"index {di}: expected {demo_expected[di]}, got {demo_actual[di]}"]
+    }
+    di = di + 1
   }
+  if demo_reported.len() != 1 {
+    fail "deliberate comparison did not report exactly one mismatch"
+  }
+  print f"deliberate mismatch reported: {demo_reported[0]}"
 
   var total = 0
-  var accepts = 0
-  var syntaxes = 0
+  var ref_accepts = 0
+  var ref_syntaxes = 0
+  var unsupported_count = 0
+  var features: List[Str] = []
   var disagreements = 0
+  var tail_failures = 0
   var shown = 0
-  for sql in statements {
-    let ours = our_verdict(sql)
-    let reference = reference_verdict(sql)
-    total = total + 1
-    if reference == "accept" {
-      accepts = accepts + 1
-    } else if reference == "syntax" {
-      syntaxes = syntaxes + 1
+  for item in statements {
+    let variants: List[Str] = [item, item + ";", item + "; SELECT 1"]
+    var vi = 0
+    while vi < 3 {
+      let sql = variants[vi]
+      let ours = our_verdict(sql)
+      let base = verdict_base(ours)
+      let reference = reference_verdict(sql)
+      total = total + 1
+      if reference == "accept" {
+        ref_accepts = ref_accepts + 1
+      } else if reference == "syntax" {
+        ref_syntaxes = ref_syntaxes + 1
+      }
+      if base == "unsupported" {
+        unsupported_count = unsupported_count + 1
+        let feature = unsupported_feature(ours)
+        if !(feature in features) {
+          features += [feature]
+        }
+      }
+      let bad = !verdict_agrees(ours, reference)
+      if vi == 2 and base == "accept" and !our_tail_check(sql) {
+        tail_failures = tail_failures + 1
+        if shown < 80 {
+          print f"TAIL {sql}"
+          shown = shown + 1
+        }
+      }
+      if bad {
+        disagreements = disagreements + 1
+        if shown < 80 {
+          print f"DISAGREE ours={ours} reference={reference} :: {sql}"
+          shown = shown + 1
+        }
+      }
+      vi = vi + 1
     }
-    if !agrees(ours, reference) {
-      disagreements = disagreements + 1
-      if shown < 60 {
-        print f"DISAGREE ours={ours} reference={reference} :: {sql}"
-        shown = shown + 1
+  }
+  print f"corpus statements {statements.len()}, comparisons {total}: reference accepted {ref_accepts}, reference syntax errors {ref_syntaxes}, unsupported {unsupported_count}, tail failures {tail_failures}, disagreements {disagreements}"
+
+  let mut_db = sqlite.memory()?
+  for ddl in MUTATION_SCHEMA {
+    let _ = mut_db.execute(ddl)?
+  }
+  var mutation_base: List[Str] = []
+  for item in statements {
+    if reference_mutation_verdict_with(mut_db, item) == "accept" {
+      mutation_base += [item]
+    }
+  }
+  print f"mutation base statements {mutation_base.len()}"
+  let base_count = mutation_base.len()
+  var seed = 20261224
+  var mut_count = 0
+  var mut_attempts = 0
+  var mut_accepts = 0
+  var mut_syntaxes = 0
+  var mut_undecided = 0
+  var mut_unsupported = 0
+  var mut_disagreements = 0
+  while mut_count < 3000 and mut_attempts < 20000 {
+    mut_attempts = mut_attempts + 1
+    let r1 = next_rand(seed)
+    seed = r1.state
+    let base_sql = mutation_base[r1.value % base_count]
+    let toks = token.tokenize(base_sql)
+    let n = toks.len() - 1
+    if n > 0 {
+      let r2 = next_rand(seed)
+      seed = r2.state
+      let r3 = next_rand(seed)
+      seed = r3.state
+      let r4 = next_rand(seed)
+      seed = r4.state
+      var op = r2.value % 5
+      if op == 2 and n < 2 {
+        op = 1
+      }
+      let mutated = mutate_sql(base_sql, toks, op, r3.value % n, r4.value)
+      if mutated.trim().byte_len() > 0 {
+        mut_count = mut_count + 1
+        let prefixed = "EXPLAIN " + mutated
+        let ours = our_verdict(prefixed)
+        if verdict_base(ours) == "unsupported" {
+          mut_unsupported = mut_unsupported + 1
+          let feature = unsupported_feature(ours)
+          if !(feature in features) {
+            features += [feature]
+          }
+        }
+        let reference = reference_mutation_verdict_with(mut_db, mutated)
+        if reference == "accept" {
+          mut_accepts = mut_accepts + 1
+        } else if reference == "syntax" {
+          mut_syntaxes = mut_syntaxes + 1
+        } else if reference == "undecided" {
+          mut_undecided = mut_undecided + 1
+        }
+        if reference != "undecided" and !verdict_agrees(ours, reference) {
+          mut_disagreements = mut_disagreements + 1
+          if mut_disagreements <= 30 {
+            print f"MUT-DISAGREE ours={ours} reference={reference} :: {mutated}"
+          }
+        }
       }
     }
   }
-  print f"checked {total} statements: reference accepted {accepts}, reference syntax errors {syntaxes}, disagreements {disagreements}"
-  if total < 400 {
+  print f"mutations checked {mut_count}: reference accepted {mut_accepts}, reference syntax errors {mut_syntaxes}, undecided {mut_undecided}, unsupported {mut_unsupported}, disagreements {mut_disagreements}"
+  print f"unsupported total {unsupported_count + mut_unsupported}: corpus {unsupported_count}, mutations {mut_unsupported}"
+  let feature_text = features.join(", ")
+  print f"unsupported features ({features.len()}): {feature_text}"
+  if statements.len() < 400 {
     fail "corpus has fewer than 400 statements"
   }
-  if accepts == 0 or syntaxes == 0 {
+  if ref_accepts == 0 or ref_syntaxes == 0 {
     fail "corpus must contain both valid and malformed statements"
   }
-  if disagreements > 0 {
+  if disagreements > 0 or tail_failures > 0 {
     fail "differential disagreement"
   }
-  print "deliberate wrong verdict detected: yes"
+  if mut_count < 3000 {
+    fail "fewer than 3000 mutations"
+  }
+  if mut_undecided * 10 >= mut_count {
+    fail "undecided mutations are not below 10 percent"
+  }
+  if mut_disagreements > 0 {
+    fail "mutation disagreement"
+  }
+  print "deliberate wrong verdict reported: yes"
 }
 
