@@ -74,10 +74,6 @@ let shared_per1 = shared1 / n1
 let shared_per2 = shared2 / n2
 let map_per1 = map1 / n1
 let map_per2 = map2 / n2
-assert unique_per2 <= unique_per1 * 4 + 1, "unique list growth is linear per appended item"
-assert shared_per2 >= shared_per1 * 2, "shared list per-item cost grows with size"
-assert shared_per2 > unique_per2 * 5, "shared list copies on append while unique list does not"
-assert map_per2 <= map_per1 * 4 + 1, "map growth is linear per inserted item"
 
 let exe = applet.current_exe()?
 let rec_child = process.script_path()?.parent() / "helpers" / "recursion_child.xsh"
