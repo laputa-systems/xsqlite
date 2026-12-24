@@ -2,7 +2,14 @@
 
 ## Status — 2026-12-24
 
-Tier 2; C0 not started. This is a campaign specification and initial machine-readable dependency ledger, not an engine or a qualified test harness. Start with C0's four independent units. Freeze the real scope and reference version before claiming feature completion. Initial work is offline-friendly after acquisition; no dependency on the separate Tier 1 typed SQL campaign. Production SQLite remains authoritative.
+Tier 2; C0 in progress. No engine, native score or qualified harness exists yet. Production SQLite remains authoritative.
+
+- Landed: Apache-2.0 for original work; shared contracts in src/contracts at eae7c74, checked by make check (3 contract tests, no conformance claim). The syntax tree recurses through enums because XSH rejects recursive records. A database view is an immutable snapshot value, so savepoints and rollback are retained values.
+- Reference: SQLite 3.54.1, the version XSH bundles and the fleet runs. 3.50.4 stays as a secondary corpus. sqllogictest is pinned.
+- Active lanes, each on its branch: hill/oracle, hill/census, hill/toolchain, hill/parser, hill/codec. The parser and codec are pure code and started before toolchain admission; they are not accepted until it is.
+- Shared prerequisite: XSH has only whole-file flock locks. Interoperable rollback and WAL locking needs byte-range open file description locks. The owner authorized the generic addition in laputa-systems/xsh; it is in progress on its branch feat/fs-range-locks. The vfs unit then needs a new exact xsh/xsht pin.
+- Next: review and land the C0 lanes, freeze the scope from the census, then dispatch values, vfs and catalog.
+- Hosts: only macOS arm64 has been used. Linux amd64 and arm64 musl are unqualified.
 
 ## Mission
 
@@ -16,7 +23,7 @@ Exclude PostgreSQL protocol/dialect, replication/sync, CDC, serverless, distribu
 
 ## References and donor strategy
 
-See [pins](../sources.lock.json). SQLite 3.50.4 source mirror commit is a reproducible initial public corpus anchor (also the Turso compatibility target observed at planning); C0 independently inventories XSH bundled/deployed SQLite versions, queries sqlite_source_id(), and pins the actual fleet oracle and build flags. If different, preserve the initial corpus as secondary evidence, choose one target for the product and document differences; no legacy version modes. Pin archives/build inputs/checksums before use. SQLite C source, file format, VFS, tests and docs define behavior; check public-domain provenance per file. Turso MIT source at pinned fleet fork is a selective donor for record/page codecs, B-tree algorithms, parser/planner, VDBE semantics, and deterministic simulation, not its architecture or dependency graph. Inspect exact source paths and licensing before porting. No bulk mechanical translation. Public sqllogictest, SQLite Tcl tests with audited adapter applicability, independently generated fixtures, and Turso differential/simulator patterns. TH3 is not public: never claim upstream equivalent coverage. See [qualification](qualification.md).
+See [pins](../sources.lock.json). SQLite 3.54.1 is the product reference because it is the version XSH bundles and the fleet runs. SQLite 3.50.4 is secondary corpus evidence and the Turso compatibility target observed at planning. The product has one reference version and no legacy version modes. Pin archives/build inputs/checksums before use. SQLite C source, file format, VFS, tests and docs define behavior; check public-domain provenance per file. Turso MIT source at pinned fleet fork is a selective donor for record/page codecs, B-tree algorithms, parser/planner, VDBE semantics, and deterministic simulation, not its architecture or dependency graph. Inspect exact source paths and licensing before porting. No bulk mechanical translation. Public sqllogictest, SQLite Tcl tests with audited adapter applicability, independently generated fixtures, and Turso differential/simulator patterns. TH3 is not public: never claim upstream equivalent coverage. See [qualification](qualification.md).
 
 ## Architecture / shared contracts
 

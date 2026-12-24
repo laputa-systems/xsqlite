@@ -1,19 +1,36 @@
 {
   "schema": 1,
-  "status": "initial source anchors; C0 must verify archive digests, deployed oracle and build flags before admission",
+  "status": "reference version chosen from the SQLite that XSH bundles; the oracle unit verifies input digests and build flags",
   "sources": [
     {
-      "role": "initial public SQLite reference corpus",
+      "role": "product reference: public tests and documentation for the deployed version",
+      "repository": "https://github.com/sqlite/sqlite",
+      "tag": "version-3.54.1",
+      "commit": "57520227c95396ce39ba6ecaac8d475b78dd3964"
+    },
+    {
+      "role": "oracle build input",
+      "crate": "libsqlite3-sys",
+      "version": "0.40.0",
+      "crate_sha256": "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215",
+      "sqlite_version": "3.54.1",
+      "source_id": "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
+    },
+    {
+      "role": "secondary public SQLite reference corpus",
       "repository": "https://github.com/sqlite/sqlite",
       "tag": "version-3.50.4",
-      "commit": "8ed5e7365e6f12f427910188bbf6b254daad2ef6",
-      "archive_sha256": null
+      "commit": "8ed5e7365e6f12f427910188bbf6b254daad2ef6"
+    },
+    {
+      "role": "public SQL logic corpus; a Git mirror of the upstream Fossil repository, license choice MIT or CC0",
+      "repository": "https://github.com/gregrahn/sqllogictest",
+      "commit": "c93ac416f05635ff5cc490009add936d9753d01d"
     },
     {
       "role": "selective donor",
       "repository": "https://github.com/laputa-systems/turso",
-      "commit": "d324e41052600b460da9df792c91a430c21944ca",
-      "archive_sha256": null
+      "commit": "d324e41052600b460da9df792c91a430c21944ca"
     },
     {
       "role": "campaign reference",
@@ -27,9 +44,8 @@
     }
   ],
   "unresolved": [
-    "deployed SQLite source ID, build flags and source digest",
-    "sqllogictest corpus pin and license",
+    "oracle build flags compared with the deployed XSH binary",
     "Tcl test adapter and corpus applicability",
-    "XSH toolchain admission (candidate tools.toml)"
+    "XSH toolchain admission (candidate tools.toml); byte-range locks need a newer pair"
   ]
 }
