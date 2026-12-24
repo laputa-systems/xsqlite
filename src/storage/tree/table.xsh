@@ -1,0 +1,345 @@
+##! Rowid table B-tree reader. scan yields TableRow values (rowid and raw record payload) in rowid order, forward or backward, optionally starting at a rowid; seek finds one exact rowid. Each page is read once along the current path and stopping a scan early stops further reads. Validation rejects wrong page kinds, depth over 20, path cycles, unsorted keys, duplicate rowids and keys outside parent bounds with Corrupt naming the page. The record payload is raw: catalog concerns such as INTEGER PRIMARY KEY stored as NULL, columns omitted from short records and REAL values stored as integers are not interpreted here.
+
+use src.contracts.failure
+use src.contracts.page as page
+use src.storage.codec.page as pagecodec
+use src.storage.tree.payload
+use src.storage.tree.source
+use src.storage.tree.types as tree
+
+## One rowid table entry: its rowid and raw record payload bytes.
+export type TableRow = {rowid: Int, record: Bytes}
+
+type Bounds = {has_lo: Bool, lo: Int, has_hi: Bool, hi: Int}
+type Frame = {page_number: Int, data: pagecodec.BTreePage, next: Int, bounds: Bounds}
+type Descent = {stack: List[Frame], remaining: Int}
+
+pure is_forward(direction: tree.Direction) -> Bool {
+  match direction {
+    tree.Forward => true
+    tree.Backward => false
+  }
+}
+
+pure table_interior_key(cell: pagecodec.Cell, page_number: Int) -> Result[Int, failure.DbError] {
+  match cell {
+    pagecodec.TableInterior(c) => Ok(c.key)
+    else => Err(failure.DbError.Corrupt(page: page_number, message: "expected a table interior cell"))
+  }
+}
+
+pure leaf_rowid(cell: pagecodec.Cell, page_number: Int) -> Result[Int, failure.DbError] {
+  match cell {
+    pagecodec.TableLeaf(c) => Ok(c.rowid)
+    else => Err(failure.DbError.Corrupt(page: page_number, message: "expected a table leaf cell"))
+  }
+}
+
+pure leaf_cell(cell: pagecodec.Cell, page_number: Int) -> Result[pagecodec.TableLeafCell, failure.DbError] {
+  match cell {
+    pagecodec.TableLeaf(c) => Ok(c)
+    else => Err(failure.DbError.Corrupt(page: page_number, message: "expected a table leaf cell"))
+  }
+}
+
+pure validate_page(decoded: pagecodec.BTreePage, page_number: Int, bounds: Bounds) -> Result[Unit, failure.DbError] {
+  match decoded.kind {
+    pagecodec.LeafTable => {
+      var has_prev = false
+      var prev = 0
+      for cell in decoded.cells {
+        let rowid = leaf_rowid(cell, page_number)?
+        if has_prev and rowid <= prev {
+          return Err(failure.DbError.Corrupt(page: page_number, message: "table leaf rowids are not strictly increasing"))
+        }
+        if bounds.has_lo and rowid <= bounds.lo {
+          return Err(failure.DbError.Corrupt(page: page_number, message: f"rowid {rowid} is below parent lower bound {bounds.lo}"))
+        }
+        if bounds.has_hi and rowid > bounds.hi {
+          return Err(failure.DbError.Corrupt(page: page_number, message: f"rowid {rowid} is above parent upper bound {bounds.hi}"))
+        }
+        prev = rowid
+        has_prev = true
+      }
+      Ok(())
+    }
+    pagecodec.InteriorTable => {
+      var has_prev = false
+      var prev = 0
+      for cell in decoded.cells {
+        let key = table_interior_key(cell, page_number)?
+        if has_prev and key <= prev {
+          return Err(failure.DbError.Corrupt(page: page_number, message: "table interior keys are not strictly increasing"))
+        }
+        if bounds.has_lo and key <= bounds.lo {
+          return Err(failure.DbError.Corrupt(page: page_number, message: f"interior key {key} is below parent lower bound {bounds.lo}"))
+        }
+        if bounds.has_hi and key > bounds.hi {
+          return Err(failure.DbError.Corrupt(page: page_number, message: f"interior key {key} is above parent upper bound {bounds.hi}"))
+        }
+        prev = key
+        has_prev = true
+      }
+      let right = decoded.right_child ?? 0
+      if right <= 0 {
+        return Err(failure.DbError.Corrupt(page: page_number, message: "interior table page has no right child"))
+      }
+      Ok(())
+    }
+    else => Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not a table b-tree page"))
+  }
+}
+
+pure child_bounds(frame: Frame, child_index: Int) -> Result[Bounds, failure.DbError] {
+  let n = frame.data.cells.len()
+  var has_lo = frame.bounds.has_lo
+  var lo = frame.bounds.lo
+  var has_hi = frame.bounds.has_hi
+  var hi = frame.bounds.hi
+  if child_index > 0 {
+    has_lo = true
+    lo = table_interior_key(frame.data.cells[child_index - 1], frame.page_number)?
+  }
+  if child_index < n {
+    has_hi = true
+    hi = table_interior_key(frame.data.cells[child_index], frame.page_number)?
+  }
+  Ok(Bounds(has_lo: has_lo, lo: lo, has_hi: has_hi, hi: hi))
+}
+
+pure child_page(frame: Frame, child_index: Int) -> Result[Int, failure.DbError] {
+  let n = frame.data.cells.len()
+  if child_index < n {
+    match frame.data.cells[child_index] {
+      pagecodec.TableInterior(c) => Ok(c.left_child)
+      else => Err(failure.DbError.Corrupt(page: frame.page_number, message: "expected a table interior cell"))
+    }
+  } else {
+    let right = frame.data.right_child ?? 0
+    if right <= 0 {
+      Err(failure.DbError.Corrupt(page: frame.page_number, message: "interior table page has no right child"))
+    } else {
+      Ok(right)
+    }
+  }
+}
+
+pure choose_child(frame: Frame, direction: tree.Direction, has_start: Bool, start_value: Int) -> Result[Int, failure.DbError] {
+  let n = frame.data.cells.len()
+  if !has_start {
+    match direction {
+      tree.Forward => { return Ok(0) }
+      tree.Backward => { return Ok(n) }
+    }
+  }
+  for i in range(n) {
+    let key = table_interior_key(frame.data.cells[i], frame.page_number)?
+    if key >= start_value {
+      return Ok(i)
+    }
+  }
+  Ok(n)
+}
+
+pure initial_cell(decoded: pagecodec.BTreePage, page_number: Int, direction: tree.Direction, has_start: Bool, start_value: Int) -> Result[Int, failure.DbError] {
+  let n = decoded.cells.len()
+  if is_forward(direction) {
+    if !has_start {
+      return Ok(0)
+    }
+    for i in range(n) {
+      let rowid = leaf_rowid(decoded.cells[i], page_number)?
+      if rowid >= start_value {
+        return Ok(i)
+      }
+    }
+    Ok(n)
+  } else {
+    if !has_start {
+      return Ok(n - 1)
+    }
+    var i = n - 1
+    while i >= 0 {
+      let rowid = leaf_rowid(decoded.cells[i], page_number)?
+      if rowid <= start_value {
+        return Ok(i)
+      }
+      i -= 1
+    }
+    Ok(-1)
+  }
+}
+
+proc descend_to_leaf(snapshot: page.Snapshot, page_number: Int, bounds: Bounds, direction: tree.Direction, has_start: Bool, start_value: Int, stack_prefix: List[Frame], remaining_in: Int) -> Result[Descent, failure.DbError] {
+  var stack = stack_prefix
+  var current = page_number
+  var current_bounds = bounds
+  var remaining = remaining_in
+  loop {
+    for frame in stack {
+      if frame.page_number == current {
+        return Err(failure.DbError.Corrupt(page: current, message: f"table tree path revisits page {current}"))
+      }
+    }
+    let depth = stack.len() + 1
+    if depth > tree.max_depth() {
+      return Err(failure.DbError.Corrupt(page: current, message: f"table tree depth {depth} exceeds {tree.max_depth()}"))
+    }
+    if remaining <= 0 {
+      return Err(failure.DbError.Corrupt(page: current, message: "table page visits exceed the snapshot page count"))
+    }
+    remaining -= 1
+    let image = source.read_page(snapshot, current)?
+    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
+    validate_page(decoded, current, current_bounds)?
+    let leaf = match decoded.kind {
+      pagecodec.LeafTable => true
+      else => false
+    }
+    if leaf {
+      let first_cell = initial_cell(decoded, current, direction, has_start, start_value)?
+      stack += [Frame(page_number: current, data: decoded, next: first_cell, bounds: current_bounds)]
+      return Ok(Descent(stack: stack, remaining: remaining))
+    }
+    let frame = Frame(page_number: current, data: decoded, next: 0, bounds: current_bounds)
+    let child_index = choose_child(frame, direction, has_start, start_value)?
+    let next_child = if is_forward(direction) { child_index + 1 } else { child_index - 1 }
+    let advanced = Frame(page_number: current, data: decoded, next: next_child, bounds: current_bounds)
+    let bounds_next = child_bounds(frame, child_index)?
+    let child = child_page(frame, child_index)?
+    stack += [advanced]
+    current = child
+    current_bounds = bounds_next
+  }
+}
+
+## Yields rowid and raw record payload in rowid order; Forward starts at the first rowid >= start or the first row when start is null, Backward starts at the first rowid <= start or the last row when start is null.
+export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction, start: Int?, max_payload: Int) -> Stream[TableRow] {
+  let has_start = start != null
+  let start_value = start ?? 0
+  let root_bounds = Bounds(has_lo: false, lo: 0, has_hi: false, hi: 0)
+  let first = descend_to_leaf(snapshot, root, root_bounds, direction, has_start, start_value, [], snapshot.page_count)?
+  var stack = first.stack
+  var remaining = first.remaining
+  while stack.len() > 0 {
+    let top = stack[stack.len() - 1]
+    let leaf = match top.data.kind {
+      pagecodec.LeafTable => true
+      else => false
+    }
+    if leaf {
+      let count = top.data.cells.len()
+      var has_cell = false
+      var cell_index = 0
+      if is_forward(direction) {
+        if top.next < count {
+          has_cell = true
+          cell_index = top.next
+        }
+      } else {
+        if top.next >= 0 {
+          has_cell = true
+          cell_index = top.next
+        }
+      }
+      if !has_cell {
+        stack = stack[..stack.len() - 1]
+      } else {
+        let cell = leaf_cell(top.data.cells[cell_index], top.page_number)?
+        let next_index = if is_forward(direction) { cell_index + 1 } else { cell_index - 1 }
+        stack = stack[..stack.len() - 1]
+        stack += [Frame(page_number: top.page_number, data: top.data, next: next_index, bounds: top.bounds)]
+        let record = payload.assemble_payload(snapshot, top.page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+        yield TableRow(rowid: cell.rowid, record: record)
+      }
+    } else {
+      let count = top.data.cells.len()
+      var has_child = false
+      var child_index = 0
+      if is_forward(direction) {
+        if top.next <= count {
+          has_child = true
+          child_index = top.next
+        }
+      } else {
+        if top.next >= 0 {
+          has_child = true
+          child_index = top.next
+        }
+      }
+      if !has_child {
+        stack = stack[..stack.len() - 1]
+      } else {
+        let next_child = if is_forward(direction) { child_index + 1 } else { child_index - 1 }
+        let advanced = Frame(page_number: top.page_number, data: top.data, next: next_child, bounds: top.bounds)
+        let bounds_next = child_bounds(top, child_index)?
+        let child = child_page(top, child_index)?
+        var prefix = stack[..stack.len() - 1]
+        prefix += [advanced]
+        let descended = descend_to_leaf(snapshot, child, bounds_next, direction, false, 0, prefix, remaining)?
+        stack = descended.stack
+        remaining = descended.remaining
+      }
+    }
+  }
+}
+
+## Returns the row with exactly rowid, or null when absent, reading only the root-to-leaf path.
+export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: Int) -> Result[TableRow?, failure.DbError] {
+  var path: List[Int] = []
+  var current = root
+  var bounds = Bounds(has_lo: false, lo: 0, has_hi: false, hi: 0)
+  loop {
+    for seen in path {
+      if seen == current {
+        return Err(failure.DbError.Corrupt(page: current, message: f"table tree path revisits page {current}"))
+      }
+    }
+    let depth = path.len() + 1
+    if depth > tree.max_depth() {
+      return Err(failure.DbError.Corrupt(page: current, message: f"table tree depth {depth} exceeds {tree.max_depth()}"))
+    }
+    let image = source.read_page(snapshot, current)?
+    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
+    validate_page(decoded, current, bounds)?
+    match decoded.kind {
+      pagecodec.LeafTable => {
+        for cell in decoded.cells {
+          match cell {
+            pagecodec.TableLeaf(c) => {
+              if c.rowid == rowid {
+                let record = payload.assemble_payload(snapshot, current, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
+                let found: TableRow? = TableRow(rowid: c.rowid, record: record)
+                return Ok(found)
+              }
+            }
+            else => {}
+          }
+        }
+        let absent: TableRow? = null
+        return Ok(absent)
+      }
+      pagecodec.InteriorTable => {
+        let frame = Frame(page_number: current, data: decoded, next: 0, bounds: bounds)
+        let count = decoded.cells.len()
+        var child_index = count
+        var found_key = false
+        for i in range(count) {
+          let key = table_interior_key(decoded.cells[i], current)?
+          if !found_key and key >= rowid {
+            child_index = i
+            found_key = true
+          }
+        }
+        let bounds_next = child_bounds(frame, child_index)?
+        let child = child_page(frame, child_index)?
+        path += [current]
+        current = child
+        bounds = bounds_next
+      }
+      else => {
+        return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not a table b-tree page"))
+      }
+    }
+  }
+}
