@@ -1176,22 +1176,19 @@ export pure index_key_parts(resolved: schema.Table, target: schema.Index) -> Res
       return Ok(parts)
     }
     let primary = synthetic_index(resolved)?
-    if target.automatic {
-      for key in primary.keys {
-        var covered = false
-        for existing in target.keys {
-          let left_col = existing.column ?? -99
-          let right_col = key.column ?? -98
-          if left_col == right_col and existing.collation == key.collation {
-            covered = true
-          }
-        }
-        if !covered {
-          parts += [ordering.KeyPart(collation: key.collation, descending: false)]
+    for key in primary.keys {
+      var covered = false
+      for existing in target.keys {
+        let left_col = existing.column ?? -99
+        let right_col = key.column ?? -98
+        if left_col == right_col and existing.collation == key.collation {
+          covered = true
         }
       }
-    } else {
-      parts += primary_parts(primary)
+      if !covered {
+        let appended_desc = if target.automatic { false } else { key.descending }
+        parts += [ordering.KeyPart(collation: key.collation, descending: appended_desc)]
+      }
     }
   } else {
     parts += [ordering.KeyPart(collation: value.Binary, descending: false)]

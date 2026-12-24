@@ -292,13 +292,11 @@ proc verify_index(label: Str, cat: catalog.Catalog, table: schema.Table, ix: sch
   } else if table.body.without_rowid {
     for key in primary_index.keys {
       var covered = false
-      if ix.automatic {
-        for existing in ix.keys {
-          let left_col = existing.column ?? -99
-          let right_col = key.column ?? -98
-          if left_col == right_col and existing.collation == key.collation {
-            covered = true
-          }
+      for existing in ix.keys {
+        let left_col = existing.column ?? -99
+        let right_col = key.column ?? -98
+        if left_col == right_col and existing.collation == key.collation {
+          covered = true
         }
       }
       if !covered {
@@ -715,6 +713,12 @@ proc build_synthetic(path: Path, page_size: Int) -> Result[Unit] {
     "CREATE UNIQUE INDEX wr_bc ON wr(a COLLATE RTRIM, b)",
     "CREATE INDEX wr_expr ON wr(lower(c))",
     "INSERT INTO wr VALUES ('a', 1, 'c', 1.5), ('b', 2, 'b', 2.5), ('c', 3, 'a', -1.0)",
+    "CREATE TABLE wr_cover(a INT, b TEXT, c TEXT COLLATE NOCASE, d TEXT, PRIMARY KEY(a DESC, c)) WITHOUT ROWID",
+    "CREATE INDEX wr_cover_c ON wr_cover(c COLLATE NOCASE, b)",
+    "CREATE INDEX wr_cover_d ON wr_cover(d)",
+    "CREATE UNIQUE INDEX wr_cover_b ON wr_cover(b)",
+    "CREATE INDEX wr_cover_other ON wr_cover(c COLLATE BINARY)",
+    "INSERT INTO wr_cover VALUES (1, 'b1', 'C1', 'd1'), (2, 'b2', 'c2', 'd2')",
     "CREATE TABLE wr_merge(a TEXT UNIQUE, b TEXT, PRIMARY KEY(a DESC)) WITHOUT ROWID",
     "INSERT INTO wr_merge VALUES ('m1', 'x'), ('m2', 'y')",
     "CREATE TABLE strict_t(id INTEGER PRIMARY KEY, a TEXT NOT NULL, b REAL, c BLOB, d ANY) STRICT",
