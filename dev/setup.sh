@@ -11,7 +11,8 @@ CRATE=libsqlite3-sys-0.40.0
 fail() { echo "setup: $*" >&2; exit 1; }
 
 digest() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
+    sum=$(PATH="$PATH:/sbin" sha256sum "$1") || return 1
+    echo "${sum%% *}"
 }
 
 case "$(uname -s)-$(uname -m)" in

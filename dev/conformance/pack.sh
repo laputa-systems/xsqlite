@@ -11,17 +11,19 @@ cd "$ROOT"
 OUT=.work/conformance/packs
 mkdir -p "$OUT"
 digest() {
-    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi
+    sum=$(PATH="$PATH:/sbin" sha256sum "$1") || return 1
+    echo "${sum%% *}"
 }
 STATUS=0
 for pack in "$@"; do
     file=tests/packs/$pack.test
     [ -f "$file" ] || { echo "pack: missing $file" >&2; exit 1; }
-    statements=$(grep -c '^statement ' "$file" || true)
-    queries=$(grep -c '^query ' "$file" || true)
+    statements=$(awk '/^statement / { n++ } END { print n + 0 }' "$file")
+    queries=$(awk '/^query / { n++ } END { print n + 0 }' "$file")
     [ "$queries" -ge 25 ] || { echo "pack: $pack has $queries queries; at least 25 are required" >&2; exit 1; }
     if grep -n -E '^(skipif|onlyif|halt)' "$file" >&2; then echo "pack: $pack may not skip records" >&2; exit 1; fi
-    printf 'pack:%s\tpacks\t%s.test\t%s\t%s\t%s\tpack\t%s\trequired\tproject pack\n' "$pack" "$pack" "$(digest "$file")" "$statements" "$queries" "$pack" > "$OUT/$pack.inventory.tsv"
+    digest_value=$(digest "$file")
+    printf 'pack:%s\tpacks\t%s.test\t%s\t%s\t%s\tpack\t%s\trequired\tproject pack\n' "$pack" "$pack" "$digest_value" "$statements" "$queries" "$pack" > "$OUT/$pack.inventory.tsv"
     for driver in $DRIVERS; do
         .work/tools/xsh dev/conformance/run.xsh --driver "$driver" --memory --all --inventory "$OUT/$pack.inventory.tsv" --corpus tests/packs --out "$OUT/$pack.$driver.tsv" || STATUS=1
     done

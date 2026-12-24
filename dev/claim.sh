@@ -15,6 +15,6 @@ READY=$(awk -v mode=field -v field=ready -v unit="$UNIT" -v briefs=.work/tmp/cla
 [ "$READY" = yes ] || { echo "claim: $UNIT is not ready on origin/main, or an active unit owns its files" >&2; exit 1; }
 [ ! -e "$WT" ] || { echo "claim: $WT already exists" >&2; exit 1; }
 git push -q --force-with-lease="refs/heads/hill/$UNIT:" origin "origin/main:refs/heads/hill/$UNIT" || { echo "claim: hill/$UNIT is already claimed" >&2; exit 1; }
-git worktree add -q -b "hill/$UNIT" "$WT" origin/main
+git worktree add -q -b "hill/$UNIT" "$WT" origin/main || { echo "claim: hill/$UNIT is claimed on origin but its worktree failed; fix the cause, then: git worktree add -B hill/$UNIT $WT origin/hill/$UNIT" >&2; exit 1; }
 sh "$WT/dev/setup.sh"
 echo "claim: $UNIT at $WT; the coordinator now sets its state to active"

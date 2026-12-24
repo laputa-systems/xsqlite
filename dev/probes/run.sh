@@ -35,11 +35,7 @@ python3 -c 'import fcntl' >/dev/null 2>&1 || fail "python3 fcntl is required for
 "$XSH" -V | grep -q "$REV" || fail "xsh is not pinned revision $REV"
 "$XSHT" -V | grep -q "$REV" || fail "xsht is not pinned revision $REV"
 printf 'toolchain: %s\n' "$("$XSH" -V)"
-if command -v shasum >/dev/null 2>&1; then
-  shasum -a 256 "$XSH" "$XSHT"
-elif command -v sha256sum >/dev/null 2>&1; then
-  sha256sum "$XSH" "$XSHT"
-fi
+PATH="$PATH:/sbin" sha256sum "$XSH" "$XSHT"
 
 rm -rf "$SCRATCH"
 mkdir -p "$SCRATCH"

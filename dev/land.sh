@@ -15,12 +15,13 @@ trap 'git -C "$PRIMARY" worktree remove --force "$WT"' EXIT
 trap 'exit 1' HUP INT TERM
 cd "$WT"
 sh dev/setup.sh
+cp dev/scope.sh .work/tmp/scope-base.sh
 git merge -q --no-ff -m "chore($UNIT): merge hill/$UNIT" "origin/hill/$UNIT" || { echo "land: conflict with main; the worker must merge main first" >&2; exit 1; }
-sh dev/scope.sh "$UNIT" "$BASE"
+sh .work/tmp/scope-base.sh "$UNIT" "$BASE"
 make unit UNIT="$UNIT"
 make ratchet
-awk -v unit="$UNIT" 'BEGIN { FS = OFS = "\t" } $1 == unit { $4 = "landed" } { print }' conformance/units.tsv > .work/tmp/units.tsv
-cat .work/tmp/units.tsv > conformance/units.tsv
+awk -v unit="$UNIT" 'BEGIN { FS = OFS = "\t" } $1 == unit { $4 = "landed" } { print }' conformance/units.tsv > conformance/units.tsv.new
+mv conformance/units.tsv.new conformance/units.tsv
 make check-ledger
 cp .work/conformance/score.tsv conformance/native.tsv
 git add conformance/units.tsv conformance/native.tsv

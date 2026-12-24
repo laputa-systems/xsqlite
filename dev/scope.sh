@@ -1,21 +1,39 @@
 #!/bin/sh
 # Fails when HEAD changes a file outside the unit's paths, or adds text that must not be public.
+# Ownership comes from BASE, so a branch cannot widen its own scope.
 set -eu
 
 UNIT=${1:?usage: scope.sh UNIT [BASE]}
 BASE=${2:-origin/main}
-ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-cd "$ROOT"
+cd "$(git rev-parse --show-toplevel)"
 COMMON=$(git rev-parse --path-format=absolute --git-common-dir)
 NAMES=$COMMON/info/private-names
-OWNS=$(awk -v mode=field -v field=owns -v unit="$UNIT" -v briefs=conformance/briefs.md -f dev/ledger.awk conformance/units.tsv)
-git diff --name-only "$BASE...HEAD" | awk -v unit="$UNIT" -v owns="$OWNS" '
+[ -s "$NAMES" ] || { echo "scope: $NAMES is missing; it lists private names, one extended regular expression per line" >&2; exit 1; }
+TMP=.work/tmp/scope
+mkdir -p "$TMP"
+git show "$BASE:conformance/units.tsv" > "$TMP/units.tsv"
+git show "$BASE:conformance/briefs.md" > "$TMP/briefs.md"
+git show "$BASE:dev/ledger.awk" > "$TMP/ledger.awk"
+OWNS=$(awk -v mode=field -v field=owns -v unit="$UNIT" -v briefs="$TMP/briefs.md" -f "$TMP/ledger.awk" "$TMP/units.tsv")
+git diff --no-renames --name-only "$BASE...HEAD" > "$TMP/paths"
+[ -s "$TMP/paths" ] || { echo "scope: $UNIT changes nothing" >&2; exit 1; }
+awk -v unit="$UNIT" -v owns="$OWNS" '
     BEGIN { n = split(owns, path, ",") }
     { ok = 0; for (i = 1; i <= n; i++) if (index($0, path[i]) == 1) ok = 1; if (!ok) { print "scope: " unit " may not change " $0; bad = 1 } }
-    END { exit bad }' >&2
-[ -s "$NAMES" ] || { echo "scope: $NAMES is missing; it lists private names, one extended regular expression per line" >&2; exit 1; }
-mkdir -p .work/tmp
-git log -p --format='%B' "$BASE..HEAD" > .work/tmp/scope.diff
-if grep -n -E '^[+ ]?.*(/Users/|/home/)[a-z]' .work/tmp/scope.diff | grep -v '^[0-9]*:-' >&2; then echo "scope: a personal path would become public" >&2; exit 1; fi
-if grep -n -i -E -f "$NAMES" .work/tmp/scope.diff | grep -v '^[0-9]*:-' >&2; then echo "scope: a private name would become public" >&2; exit 1; fi
+    END { exit bad }' "$TMP/paths" >&2
+git log -p --format='%B' "$BASE..HEAD" > "$TMP/log"
+awk '!/^-/' "$TMP/log" > "$TMP/text"
+refuse() {
+    label=$1
+    shift
+    status=0
+    grep -n "$@" "$TMP/text" >&2 || status=$?
+    case "$status" in
+        0) echo "scope: $label would become public" >&2; exit 1 ;;
+        1) ;;
+        *) echo "scope: the search for $label failed" >&2; exit 1 ;;
+    esac
+}
+refuse "a personal path" -E '(/Users/|/home/)[a-z]'
+refuse "a private name" -i -E -f "$NAMES"
 echo "scope: $UNIT stays inside its paths"

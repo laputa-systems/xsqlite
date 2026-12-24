@@ -49,10 +49,11 @@ END {
     }
     for (id in section) if (!(id in states)) err("brief for unknown unit " id)
     if (bad) exit 2
+    if (mode !~ /^(check|status|next|brief|field)$/) { err("unknown mode " mode); exit 2 }
     if (mode == "check") { print "Ledger valid: " count " units (not conformance)"; exit }
     if (mode == "brief" || mode == "field") {
         if (!(unit in states)) { err("unknown UNIT " unit); exit 2 }
-        if (mode == "field") { if (field == "check") print check[unit]; else if (field == "owns") print owns[unit]; else if (field == "state") print states[unit]; else if (field == "ready") print (states[unit] == "pending" && ready(unit) && clash(unit) == "") ? "yes" : "no"; exit }
+        if (mode == "field") { if (field == "check") print check[unit]; else if (field == "owns") print owns[unit]; else if (field == "state") print states[unit]; else if (field == "ready") print (states[unit] == "pending" && ready(unit) && clash(unit) == "") ? "yes" : "no"; else { err("unknown field " field); exit 2 } exit }
         print "Unit: " unit "\nLane: " lanes[unit] "\nNeeds: " needs[unit] "\nState: " states[unit] "\nWrite only: " owns[unit] "\nCheck: " check[unit] "\n"
         while ((getline line < briefs) > 0) { if (line ~ /^## /) on = (substr(line, 4) == unit); else if (on) print line }
         exit

@@ -42,7 +42,7 @@ status:
 	@$(LEDGER) -v mode=status conformance/units.tsv
 	@awk -F '\t' '!/^#/ { p += $$2; t += $$3 } END { printf "Native score: %d of %d records in the smoke corpus and packs\n", p, t }' conformance/native.tsv
 next:
-	@git fetch -q --prune origin && claims=$$(git for-each-ref --format='%(refname:lstrip=4)' refs/remotes/origin/hill | tr '\n' ' ') && \
+	@git fetch -q --prune origin && claims=$$(git for-each-ref --format='%(refname:lstrip=4)' refs/remotes/origin/hill) && claims=$$(echo $$claims) && \
 	$(LEDGER) -v mode=next -v claims="$$claims" conformance/units.tsv
 brief:
 	@$(LEDGER) -v mode=brief -v unit="$(UNIT)" conformance/units.tsv
