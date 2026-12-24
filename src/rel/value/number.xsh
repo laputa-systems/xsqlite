@@ -294,6 +294,45 @@ pure negate_float(value: Float) -> Float {
   float_from_bits(bits_from_float(value).word_xor(-9223372036854775807 - 1))
 }
 
+## Reports whether a real is NaN.
+export pure real_is_nan(value: Float) -> Bool {
+  let bits = bits_from_float(value)
+  bits.word_shr(52).word_and(2047) == 2047 and bits.word_and(4503599627370495) != 0
+}
+
+## Converts a real to the integer SQLite's sqlite3RealToI64 returns, saturating at the int64 limits and truncating toward zero.
+export pure real_to_integer(value: Float) -> Int {
+  if value < -9223372036854774784.0 { return -9223372036854775807 - 1 }
+  if value > 9223372036854774784.0 { return 9223372036854775807 }
+  if value >= 0.0 { return value.floor() ?? 0 }
+  value.ceil() ?? 0
+}
+
+## Reports whether SQLite's sqlite3RealSameAsInt holds for a real and the integer it converts to.
+export pure real_same_as_integer(value: Float, integer: Int) -> Bool {
+  value == 0.0 or (value == integer.float() and integer >= -2251799813685248 and integer < 2251799813685248)
+}
+
+## Converts text to the integer CAST(text AS INTEGER) yields, using the saturating Atoi64 result.
+export pure cast_text_to_integer(text: Bytes) -> Int {
+  parse_integer_text(text).value
+}
+
+## Converts text to the real CAST(text AS REAL) yields, using the AtoF prefix value.
+export pure cast_text_to_real(text: Bytes) -> Float {
+  parse_real_text(text).value
+}
+
+## Converts a real to the integer SQLite's sqlite3VdbeIntegerAffinity keeps, or returns the real unchanged when no lossless non-extreme integer exists.
+export pure integer_affinity_real(real: Float) -> value.Value {
+  if real_is_nan(real) { return value.SqlNull }
+  let integer = real_to_integer(real)
+  if real == integer.float() and integer > -9223372036854775807 - 1 and integer < 9223372036854775807 {
+    return value.SqlInt(integer)
+  }
+  value.SqlReal(real)
+}
+
 pure fp10_convert2(d: Int, p: Int) -> Float {
   if p < -348 { return 0.0 }
   if p > 347 { return infinity_float() }
