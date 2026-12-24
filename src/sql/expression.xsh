@@ -285,6 +285,7 @@ pure parse_column_ref(ctx: Ctx, pos: Int) -> Result[Step[ast.Expr], failure.DbEr
 pure parse_function_call(ctx: Ctx, name: Str, pos: Int, depth: Int) -> Result[Step[ast.Expr], failure.DbError] {
   var p = expect_op(ctx, pos, "(")?
   var distinct = false
+  var all_flag = false
   var star = false
   var args: List[ast.Expr] = []
   var order_by: List[ast.OrderTerm] = []
@@ -295,11 +296,15 @@ pure parse_function_call(ctx: Ctx, name: Str, pos: Int, depth: Int) -> Result[St
       distinct = true
       p = p + 1
     } else if is_word(peek(ctx, p), "all") {
+      all_flag = true
       p = p + 1
     }
     if is_op(peek(ctx, p), ")") {
       p = p + 1
     } else if is_op(peek(ctx, p), "*") {
+      if distinct or all_flag {
+        return Err(fail_at(peek(ctx, p)))
+      }
       star = true
       p = p + 1
       p = expect_op(ctx, p, ")")?
@@ -404,6 +409,7 @@ pure parse_cast(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failur
     }
     let opened = expect_op(ctx, p, "(")?
     var q = opened
+    var count = 0
     var more = true
     while more {
       let sign = peek(ctx, q)
@@ -416,8 +422,12 @@ pure parse_cast(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failur
         token.RealLit(_) => q = q + 1,
         else => return Err(fail_at(number))
       }
+      count = count + 1
       last_end = peek(ctx, q - 1).end
       if is_op(peek(ctx, q), ",") {
+        if count >= 2 {
+          return Err(fail_at(peek(ctx, q)))
+        }
         q = q + 1
       } else {
         more = false
@@ -645,7 +655,22 @@ pure parse_in_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.InSource
     }
   } else {
     let name = parse_table_name(ctx, pos)?
-    Ok(Step(pos: name.pos, value: ast.InTable(name.value)))
+    if is_op(peek(ctx, name.pos), "(") {
+      var q = expect_op(ctx, name.pos, "(")?
+      if !is_op(peek(ctx, q), ")") {
+        let first = parse_expr(ctx, q, depth + 1)?
+        q = first.pos
+        var more = true
+        while more and is_op(peek(ctx, q), ",") {
+          let item = parse_expr(ctx, q + 1, depth + 1)?
+          q = item.pos
+        }
+      }
+      q = expect_op(ctx, q, ")")?
+      Err(failure.DbError.Unsupported(feature: "table-valued function in IN", message: "a table-valued function IN source cannot be represented"))
+    } else {
+      Ok(Step(pos: name.pos, value: ast.InTable(name.value)))
+    }
   }
 }
 
@@ -1084,10 +1109,20 @@ pure parse_table_hint(ctx: Ctx, pos: Int) -> Result[Step[ast.IndexHint], failure
   }
 }
 
-## Parses one table reference with its alias and index hint.
+pure parse_as_alias(ctx: Ctx, pos: Int) -> Result[AliasStep, failure.DbError] {
+  if is_word(peek(ctx, pos), "as") {
+    let name = parse_ident(ctx, pos + 1)?
+    let opt: Str? = name.value
+    Ok(AliasStep(alias: opt, pos: name.pos))
+  } else {
+    Ok(AliasStep(alias: null, pos: pos))
+  }
+}
+
+## Parses one table reference with its AS alias and index hint.
 export pure parse_table_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.TableSource], failure.DbError] {
   let table = parse_table_name(ctx, pos)?
-  let alias = parse_optional_alias(ctx, table.pos, true)?
+  let alias = parse_as_alias(ctx, table.pos)?
   let hint = parse_table_hint(ctx, alias.pos)?
   Ok(Step(pos: hint.pos, value: ast.TableSource(table: table.value, alias: alias.alias, hint: hint.value)))
 }
@@ -1154,11 +1189,8 @@ pure parse_source_primary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Sou
   }
 }
 
-pure join_kind_at(ctx: Ctx, pos: Int) -> Int {
-  let tok = peek(ctx, pos)
-  if is_word(tok, "join") {
-    1
-  } else if is_word(tok, "inner") and is_word(peek(ctx, pos + 1), "join") {
+pure join_modifier_code(tok: token.Tok) -> Int {
+  if is_word(tok, "natural") {
     1
   } else if is_word(tok, "left") {
     2
@@ -1166,28 +1198,115 @@ pure join_kind_at(ctx: Ctx, pos: Int) -> Int {
     3
   } else if is_word(tok, "full") {
     4
-  } else if is_word(tok, "cross") and is_word(peek(ctx, pos + 1), "join") {
+  } else if is_word(tok, "inner") {
     5
+  } else if is_word(tok, "cross") {
+    6
+  } else if is_word(tok, "outer") {
+    7
   } else {
     0
   }
 }
 
-pure join_after_kind(ctx: Ctx, pos: Int, kind: Int) -> Int {
-  if kind == 1 {
-    if is_word(peek(ctx, pos), "join") {
-      pos + 1
+type JoinInfo = {present: Bool, pos: Int, natural: Bool, left: Bool, right: Bool, full: Bool, inner: Bool, cross: Bool, outer: Bool}
+
+pure scan_join(ctx: Ctx, pos: Int) -> Result[JoinInfo, failure.DbError] {
+  var q = pos
+  var count = 0
+  var natural = false
+  var left = false
+  var right = false
+  var full = false
+  var inner = false
+  var cross = false
+  var outer = false
+  var names: List[Str] = []
+  var mod_go = true
+  while mod_go and count < 3 {
+    let tok = peek(ctx, q)
+    let code = join_modifier_code(tok)
+    if code == 0 {
+      mod_go = false
     } else {
-      pos + 2
+      if code == 1 {
+        natural = true
+      } else if code == 2 {
+        left = true
+      } else if code == 3 {
+        right = true
+      } else if code == 4 {
+        full = true
+      } else if code == 5 {
+        inner = true
+      } else if code == 6 {
+        cross = true
+      } else {
+        outer = true
+      }
+      names += [tok.text]
+      q = q + 1
+      count = count + 1
     }
-  } else if kind == 5 {
-    pos + 2
+  }
+  let tok = peek(ctx, q)
+  if count == 0 {
+    if is_word(tok, "join") {
+      Ok(JoinInfo(present: true, pos: q + 1, natural: false, left: false, right: false, full: false, inner: false, cross: false, outer: false))
+    } else {
+      Ok(JoinInfo(present: false, pos: pos, natural: false, left: false, right: false, full: false, inner: false, cross: false, outer: false))
+    }
+  } else if is_word(tok, "join") {
+    let lateral = left or right or full
+    let mixed = (inner or cross) and lateral
+    let outer_bad = outer and !lateral
+    if mixed or outer_bad {
+      Err(failure.DbError.Sql(message: "unknown join type: " + names.join(" ")))
+    } else {
+      Ok(JoinInfo(present: true, pos: q + 1, natural: natural, left: left, right: right, full: full, inner: inner, cross: cross, outer: outer))
+    }
   } else {
-    if is_word(peek(ctx, pos + 1), "outer") {
-      pos + 3
-    } else {
-      pos + 2
+    Err(fail_at(tok))
+  }
+}
+
+pure join_kind_of(info: JoinInfo) -> ast.JoinKind {
+  if info.full {
+    ast.FullJoin
+  } else if info.left and info.right {
+    ast.FullJoin
+  } else if info.left {
+    ast.LeftJoin
+  } else if info.right {
+    ast.RightJoin
+  } else if info.cross {
+    ast.CrossJoin
+  } else {
+    ast.InnerJoin
+  }
+}
+
+type JoinConstraint = {pos: Int, on: ast.Expr?, using_columns: List[Str]}
+
+pure parse_join_constraint(ctx: Ctx, pos: Int, depth: Int) -> Result[JoinConstraint, failure.DbError] {
+  if is_word(peek(ctx, pos), "on") {
+    let cond = parse_expr(ctx, pos + 1, depth + 1)?
+    JoinConstraint(pos: cond.pos, on: cond.value, using_columns: [])
+  } else if is_word(peek(ctx, pos), "using") {
+    let open = expect_op(ctx, pos + 1, "(")?
+    let first_col = parse_ident(ctx, open)?
+    var columns: List[Str] = [first_col.value]
+    var cp = first_col.pos
+    var more = true
+    while more and is_op(peek(ctx, cp), ",") {
+      let col = parse_ident(ctx, cp + 1)?
+      columns += [col.value]
+      cp = col.pos
     }
+    let close = expect_op(ctx, cp, ")")?
+    JoinConstraint(pos: close, on: null, using_columns: columns)
+  } else {
+    JoinConstraint(pos: pos, on: null, using_columns: [])
   }
 }
 
@@ -1204,60 +1323,20 @@ export pure parse_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Sour
     let tok = peek(ctx, p)
     if is_op(tok, ",") {
       let right = parse_source_primary(ctx, p + 1, depth)?
-      let join = ast.JoinSource(kind: ast.CrossJoin, natural: false, left: left, right: right.value, on: null, using_columns: [])
+      let cons = parse_join_constraint(ctx, right.pos, depth)?
+      let join = ast.JoinSource(kind: ast.CrossJoin, natural: false, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns)
       left = ast.FromJoin(join)
-      p = right.pos
+      p = cons.pos
     } else {
-      var natural = false
-      var q = p
-      if is_word(tok, "natural") {
-        natural = true
-        q = p + 1
-      }
-      let kind_code = join_kind_at(ctx, q)
-      if kind_code == 0 {
-        go = false
-      } else {
-        let after_kind = join_after_kind(ctx, q, kind_code)
-        let keyword = peek(ctx, after_kind - 1)
-        if !is_word(keyword, "join") {
-          return Err(fail_at(peek(ctx, after_kind)))
-        }
-        let kind = if kind_code == 1 {
-          ast.InnerJoin
-        } else if kind_code == 2 {
-          ast.LeftJoin
-        } else if kind_code == 3 {
-          ast.RightJoin
-        } else if kind_code == 4 {
-          ast.FullJoin
-        } else {
-          ast.CrossJoin
-        }
-        let right = parse_source_primary(ctx, after_kind, depth)?
-        var on: ast.Expr? = null
-        var using_columns: List[Str] = []
-        var next_pos = right.pos
-        if is_word(peek(ctx, next_pos), "on") {
-          let cond = parse_expr(ctx, next_pos + 1, depth + 1)?
-          on = cond.value
-          next_pos = cond.pos
-        } else if is_word(peek(ctx, next_pos), "using") {
-          let open = expect_op(ctx, next_pos + 1, "(")?
-          let first_col = parse_ident(ctx, open)?
-          using_columns += [first_col.value]
-          var cp = first_col.pos
-          var more = true
-          while more and is_op(peek(ctx, cp), ",") {
-            let col = parse_ident(ctx, cp + 1)?
-            using_columns += [col.value]
-            cp = col.pos
-          }
-          next_pos = expect_op(ctx, cp, ")")?
-        }
-        let join = ast.JoinSource(kind: kind, natural: natural, left: left, right: right.value, on: on, using_columns: using_columns)
+      let info = scan_join(ctx, p)?
+      if info.present {
+        let right = parse_source_primary(ctx, info.pos, depth)?
+        let cons = parse_join_constraint(ctx, right.pos, depth)?
+        let join = ast.JoinSource(kind: join_kind_of(info), natural: info.natural, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns)
         left = ast.FromJoin(join)
-        p = next_pos
+        p = cons.pos
+      } else {
+        go = false
       }
     }
   }
@@ -1612,7 +1691,7 @@ pure alias_stop(tok: token.Tok, table_level: Bool) -> Bool {
   let word = token.fold(tok.text)
   var stops = ["from", "where", "group", "having", "window", "order", "limit", "union", "intersect", "except"]
   if table_level {
-    stops = stops + ["on", "using", "join", "inner", "left", "right", "full", "cross", "natural", "indexed", "not", "set", "returning", "do", "values"]
+    stops = stops + ["on", "using", "join", "inner", "left", "right", "full", "cross", "outer", "natural", "indexed", "not", "set", "returning", "do", "values"]
   }
   word in stops
 }

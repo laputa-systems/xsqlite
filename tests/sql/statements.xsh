@@ -241,7 +241,7 @@ test statements_insert_shapes {
 }
 
 test statements_update_delete_shapes {
-  match one("WITH c AS (SELECT 1) UPDATE OR IGNORE main.t AS x INDEXED BY i SET a = 1, (b, c) = (2, 3) FROM u JOIN v ON u.id = v.id WHERE x.a = 1 RETURNING a ORDER BY a DESC LIMIT 2 OFFSET 1").statement {
+  match one("WITH c AS (SELECT 1) UPDATE OR IGNORE main.t AS x INDEXED BY i SET a = 1, (b, c) = (2, 3) FROM u JOIN v ON u.id = v.id WHERE x.a = 1 RETURNING a").statement {
     ast.UpdateRows(update) => {
       assert update.with_clause != null and update.conflict == ast.ConflictIgnore, "update with and conflict"
       assert update.target.table.name == "t" and update.target.alias != null and (update.target.alias ?? "") == "x", "update target"
@@ -252,12 +252,11 @@ test statements_update_delete_shapes {
       assert update.assignments.len() == 2, "update assignments"
       assert update.source != null and update.filter != null, "update source and where"
       assert update.returning.len() == 1, "update returning"
-      assert update.order_by.len() == 1 and update.order_by[0].descending, "update order"
-      assert update.limit != null and update.offset != null, "update limit"
+      assert update.order_by.len() == 0 and update.limit == null and update.offset == null, "update order and limit fields left empty"
     },
     else => assert false, "update rows"
   }
-  match one("DELETE FROM t AS x NOT INDEXED WHERE a = 1 RETURNING a ORDER BY a LIMIT 5").statement {
+  match one("DELETE FROM t AS x NOT INDEXED WHERE a = 1 RETURNING a").statement {
     ast.DeleteRows(deletion) => {
       assert deletion.target.table.name == "t" and deletion.target.alias != null and (deletion.target.alias ?? "") == "x", "delete target"
       match deletion.target.hint {
@@ -265,11 +264,16 @@ test statements_update_delete_shapes {
         else => assert false, "delete hint"
       }
       assert deletion.filter != null and deletion.returning.len() == 1, "delete filter and returning"
-      assert deletion.order_by.len() == 1 and deletion.limit != null, "delete order and limit"
+      assert deletion.order_by.len() == 0 and deletion.limit == null and deletion.offset == null, "delete order and limit fields left empty"
     },
     else => assert false, "delete rows"
   }
-  assert sql_error("UPDATE t SET a = 1 ORDER BY a LIMIT 1 RETURNING a") == "near \"RETURNING\": syntax error", "returning order in update"
+  assert sql_error("UPDATE t SET a = 1 ORDER BY a LIMIT 1") == "near \"ORDER\": syntax error", "update order rejected"
+  assert sql_error("UPDATE t SET a = 1 LIMIT 1") == "near \"LIMIT\": syntax error", "update limit rejected"
+  assert sql_error("DELETE FROM t ORDER BY a") == "near \"ORDER\": syntax error", "delete order rejected"
+  assert sql_error("DELETE FROM t LIMIT 1") == "near \"LIMIT\": syntax error", "delete limit rejected"
+  assert sql_error("UPDATE t x SET a = 1") == "near \"x\": syntax error", "update bare alias rejected"
+  assert sql_error("DELETE FROM t x") == "near \"x\": syntax error", "delete bare alias rejected"
 }
 
 test statements_triggers {

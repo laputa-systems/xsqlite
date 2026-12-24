@@ -53,6 +53,24 @@ pure unsupported_statement(feature: Str) -> failure.DbError {
   failure.DbError.Unsupported(feature: feature, message: feature + " is not supported")
 }
 
+pure unsupported_after(ctx: expression.Ctx, pos: Int, feature: Str) -> failure.DbError {
+  let tok = expression.peek(ctx, pos)
+  if tok.kind == token.Eof or expression.is_op(tok, ";") {
+    failure.DbError.Unsupported(feature: feature, message: feature + " is not supported")
+  } else {
+    expression.fail_at(tok)
+  }
+}
+
+pure ident_word(tok: token.Tok) -> Str? {
+  match tok.kind {
+    token.Word => if token.is_reserved_keyword(tok.text) { null } else { tok.text },
+    token.Quoted(_, decoded) => decoded,
+    token.StringLit(decoded) => decoded,
+    else => null
+  }
+}
+
 pure parse_explain(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
   if expression.is_word(expression.peek(ctx, p), "query") and expression.is_word(expression.peek(ctx, p + 1), "plan") {
@@ -186,20 +204,34 @@ pure parse_begin(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
       go = false
     }
   }
+  if saw_transaction {
+    let next = expression.peek(ctx, p)
+    if ident_word(next) != null and !expression.is_word(next, "deferred") and !expression.is_word(next, "immediate") and !expression.is_word(next, "exclusive") and !expression.is_word(next, "transaction") {
+      p = p + 1
+    }
+  }
   Ok(expression.Step(pos: p, value: ast.Begin(mode)))
 }
 
-pure parse_commit(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError> {
+pure parse_commit(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
-  if expression.is_word(expression.peek(ctx, p), "transaction") or expression.is_word(expression.peek(ctx, p), "end") {
+  if expression.is_word(expression.peek(ctx, p), "transaction") {
     p = p + 1
+    if ident_word(expression.peek(ctx, p)) != null {
+      p = p + 1
+    }
   }
   Ok(expression.Step(pos: p, value: ast.Commit))
 }
 
 pure parse_rollback(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
+  var saw_transaction = false
   if expression.is_word(expression.peek(ctx, p), "transaction") {
+    saw_transaction = true
+    p = p + 1
+  }
+  if saw_transaction and ident_word(expression.peek(ctx, p)) != null and !expression.is_word(expression.peek(ctx, p), "to") {
     p = p + 1
   }
   if expression.is_word(expression.peek(ctx, p), "to") {
@@ -254,6 +286,20 @@ pure parse_default(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[DefaultS
     let text = ctx.text.byte_slice(offset: first.start, length: last.end - first.start)
     Ok(DefaultStep(pos: close, value: expr.value, text: text))
   } else {
+    if expression.is_op(tok, "+") or expression.is_op(tok, "-") {
+      let number = expression.peek(ctx, pos + 1)
+      let numeric = match number.kind {
+        token.IntLit(_) => true,
+        token.RealLit(_) => true,
+        token.HexBig => true,
+        else => false
+      }
+      if !numeric {
+        return Err(expression.fail_at(number))
+      }
+    } else if expression.is_op(expression.peek(ctx, pos + 1), "(") or expression.is_op(expression.peek(ctx, pos + 1), ".") {
+      return Err(expression.fail_at(expression.peek(ctx, pos + 1)))
+    }
     let expr = expression.parse_default_expr(ctx, pos, depth + 1)?
     let first = expression.peek(ctx, pos)
     let last = expression.peek(ctx, expr.pos - 1)
@@ -364,7 +410,7 @@ pure parse_references(ctx: expression.Ctx, pos: Int, depth: Int, child_columns: 
 
 pure type_name_token(tok: token.Tok) -> Bool {
   match tok.kind {
-    token.Word => !token.is_reserved_keyword(tok.text),
+    token.Word => !token.is_reserved_keyword(tok.text) and !(token.fold(tok.text) in ["left", "right", "full", "inner", "cross", "outer", "natural", "join"]),
     token.Quoted(_, _) => true,
     else => false
   }
@@ -403,6 +449,7 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   if type_start >= 0 and expression.is_op(expression.peek(ctx, p), "(") {
     let opened = expression.expect_op(ctx, p, "(")?
     var q = opened
+    var count = 0
     var more = true
     while more {
       let sign = expression.peek(ctx, q)
@@ -415,7 +462,11 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
         token.RealLit(_) => q = q + 1,
         else => return Err(expression.fail_at(number))
       }
+      count = count + 1
       if expression.is_op(expression.peek(ctx, q), ",") {
+        if count >= 2 {
+          return Err(expression.fail_at(expression.peek(ctx, q)))
+        }
         q = q + 1
       } else {
         more = false
@@ -446,7 +497,7 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   var done = false
   while !done {
     let tok = expression.peek(ctx, p)
-    if expression.is_op(tok, ",") or expression.is_op(tok, ")") or tok.kind == token.Eof {
+    if expression.is_op(tok, ",") or expression.is_op(tok, ")") or expression.is_op(tok, ";") or tok.kind == token.Eof {
       done = true
     } else if expression.is_word(tok, "constraint") {
       let named = expression.parse_ident(ctx, p + 1)?
@@ -556,6 +607,10 @@ pure parse_indexed_column_list(ctx: expression.Ctx, pos: Int, depth: Int) -> Res
   Ok(expression.Step(pos: p, value: items))
 }
 
+pure table_constraint_start(tok: token.Tok) -> Bool {
+  expression.is_word(tok, "constraint") or expression.is_word(tok, "primary") or expression.is_word(tok, "unique") or expression.is_word(tok, "check") or expression.is_word(tok, "foreign")
+}
+
 pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.TableBody], failure.DbError] {
   var p = pos
   var columns: List[ast.ColumnDef] = []
@@ -563,6 +618,7 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   var checks: List[ast.CheckRule] = []
   var foreign_keys: List[ast.ForeignKey] = []
   var need_item = true
+  var last_was_constraint = false
   var done = false
   while !done {
     let tok = expression.peek(ctx, p)
@@ -574,7 +630,8 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
     } else if tok.kind == token.Eof {
       return Err(expression.fail_at(tok))
     } else {
-      if expression.is_word(tok, "constraint") or expression.is_word(tok, "primary") or expression.is_word(tok, "unique") or expression.is_word(tok, "check") or expression.is_word(tok, "foreign") {
+      if table_constraint_start(tok) {
+        last_was_constraint = true
         var q = p
         var constraint_name: Str? = null
         if expression.is_word(tok, "constraint") {
@@ -618,6 +675,7 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
           return Err(expression.fail_at(head))
         }
       } else {
+        last_was_constraint = false
         let col = parse_column_def(ctx, p, depth)?
         columns += [col.value]
         if columns.len() > ctx.limits.columns {
@@ -626,13 +684,14 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
         p = col.pos
       }
       need_item = false
-      if expression.is_op(expression.peek(ctx, p), ",") {
+      let next = expression.peek(ctx, p)
+      if expression.is_op(next, ",") {
         p = p + 1
         need_item = true
-      } else if expression.is_op(expression.peek(ctx, p), ")") {
+      } else if expression.is_op(next, ")") {
         done = true
-      } else {
-        return Err(expression.fail_at(expression.peek(ctx, p)))
+      } else if !(last_was_constraint and table_constraint_start(next)) {
+        return Err(expression.fail_at(next))
       }
     }
   }
@@ -944,6 +1003,14 @@ pure parse_alter(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
     }
   } else if expression.is_word(action_tok, "add") {
     var q = table.pos + 1
+    if expression.is_word(expression.peek(ctx, q), "constraint") {
+      let named = expression.parse_ident(ctx, q + 1)?
+      let after_check = expression.expect_word(ctx, named.pos, "check")?
+      let open = expression.expect_op(ctx, after_check, "(")?
+      let cond = expression.parse_expr(ctx, open, depth)?
+      let close = expression.expect_op(ctx, cond.pos, ")")?
+      return Err(unsupported_after(ctx, close, "ADD CONSTRAINT"))
+    }
     if expression.is_word(expression.peek(ctx, q), "column") {
       q = q + 1
     }
@@ -953,6 +1020,10 @@ pure parse_alter(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
     Ok(expression.Step(pos: col.pos, value: ast.Alter(alter)))
   } else if expression.is_word(action_tok, "drop") {
     var q = table.pos + 1
+    if expression.is_word(expression.peek(ctx, q), "constraint") {
+      let named = expression.parse_ident(ctx, q + 1)?
+      return Err(unsupported_after(ctx, named.pos, "DROP CONSTRAINT"))
+    }
     if expression.is_word(expression.peek(ctx, q), "column") {
       q = q + 1
     }
@@ -960,6 +1031,25 @@ pure parse_alter(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
     let action = ast.DropColumn(col.value)
     let alter = ast.AlterTable(table: table.value, action: action)
     Ok(expression.Step(pos: col.pos, value: ast.Alter(alter)))
+  } else if expression.is_word(action_tok, "alter") {
+    var q = table.pos + 1
+    if expression.is_word(expression.peek(ctx, q), "column") {
+      q = q + 1
+    }
+    let col = expression.parse_ident(ctx, q)?
+    var r = col.pos
+    let mode = expression.peek(ctx, r)
+    if expression.is_word(mode, "drop") {
+      r = expression.expect_word(ctx, r + 1, "not")?
+      r = expression.expect_word(ctx, r, "null")?
+      Err(unsupported_after(ctx, r, "ALTER COLUMN DROP NOT NULL"))
+    } else if expression.is_word(mode, "set") {
+      r = expression.expect_word(ctx, r + 1, "not")?
+      r = expression.expect_word(ctx, r, "null")?
+      Err(unsupported_after(ctx, r, "ALTER COLUMN SET NOT NULL"))
+    } else {
+      Err(expression.fail_at(mode))
+    }
   } else {
     Err(expression.fail_at(action_tok))
   }
@@ -1154,20 +1244,9 @@ pure parse_update(ctx: expression.Ctx, pos: Int, depth: Int, with_clause: ast.Wi
     returning = listed.value
     p = listed.pos
   }
-  var order_by: List[ast.OrderTerm] = []
-  if expression.is_word(expression.peek(ctx, p), "order") {
-    let ordered = expression.parse_order_by(ctx, p, depth)?
-    order_by = ordered.value
-    p = ordered.pos
-  }
-  var limit: ast.Expr? = null
-  var offset: ast.Expr? = null
-  if expression.is_word(expression.peek(ctx, p), "limit") {
-    let bounds = expression.parse_limit_offset(ctx, p, depth)?
-    limit = bounds.value.limit
-    offset = bounds.value.offset
-    p = bounds.pos
-  }
+  let order_by: List[ast.OrderTerm] = []
+  let limit: ast.Expr? = null
+  let offset: ast.Expr? = null
   let update = ast.Update(with_clause: with_clause, conflict: conflict, target: target.value, assignments: assigns.value, source: source, filter: filter, returning: returning, order_by: order_by, limit: limit, offset: offset)
   Ok(expression.Step(pos: p, value: ast.UpdateRows(update)))
 }
@@ -1189,20 +1268,9 @@ pure parse_delete(ctx: expression.Ctx, pos: Int, depth: Int, with_clause: ast.Wi
     returning = listed.value
     p = listed.pos
   }
-  var order_by: List[ast.OrderTerm] = []
-  if expression.is_word(expression.peek(ctx, p), "order") {
-    let ordered = expression.parse_order_by(ctx, p, depth)?
-    order_by = ordered.value
-    p = ordered.pos
-  }
-  var limit: ast.Expr? = null
-  var offset: ast.Expr? = null
-  if expression.is_word(expression.peek(ctx, p), "limit") {
-    let bounds = expression.parse_limit_offset(ctx, p, depth)?
-    limit = bounds.value.limit
-    offset = bounds.value.offset
-    p = bounds.pos
-  }
+  let order_by: List[ast.OrderTerm] = []
+  let limit: ast.Expr? = null
+  let offset: ast.Expr? = null
   let deletion = ast.Delete(with_clause: with_clause, target: target.value, filter: filter, returning: returning, order_by: order_by, limit: limit, offset: offset)
   Ok(expression.Step(pos: p, value: ast.DeleteRows(deletion)))
 }
@@ -1355,6 +1423,11 @@ pure parse_pragma_value(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[exp
       Err(expression.fail_at(tok))
     },
     token.Word => {
+      let word = token.fold(tok.text)
+      let allowed = ident_word(tok) != null or word == "on" or word == "delete" or word == "default"
+      if !allowed {
+        return Err(expression.fail_at(tok))
+      }
       let ref = ast.ColumnRef(schema: null, table: null, name: tok.text, double_quoted: false)
       Ok(expression.Step(pos: pos + 1, value: ast.Column(ref)))
     },
