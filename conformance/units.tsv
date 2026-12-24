@@ -8,7 +8,7 @@ values	B	contracts	landed	src/rel/value/,tests/rel/value/,tests/rel/differential
 codec	C	contracts	landed	src/storage/codec/	xsh tests/storage/interop.xsh && xsh tests/storage/reference_edges.xsh
 read-tree	C	codec	landed	src/storage/tree/table.xsh,src/storage/tree/index.xsh,src/storage/tree/source.xsh,src/storage/tree/payload.xsh	xsh tests/storage/tree/shapes.xsh && xsh tests/storage/tree/reference.xsh
 catalog	E	read-tree,parser,values	active	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
-shm	D	-	active	dev/shm/	sh dev/shm/run.sh
+shm	D	-	landed	dev/shm/	sh dev/shm/run.sh
 census-traces	E	-	active	dev/inventory/	xsh dev/inventory/verify.xsh .work/tmp/src
 census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
