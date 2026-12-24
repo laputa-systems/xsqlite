@@ -42,6 +42,14 @@ test corrections_accepts {
     ast.Begin(ast.BeginDeferred) => assert true, "begin transaction name",
     else => assert false, "begin named"
   }
+  match one("BEGIN TRANSACTION IMMEDIATE").statement {
+    ast.Begin(ast.BeginImmediate) => assert true, "begin transaction immediate",
+    else => assert false, "begin transaction immediate"
+  }
+  match one("BEGIN IMMEDIATE TRANSACTION foo").statement {
+    ast.Begin(ast.BeginImmediate) => assert true, "begin immediate transaction name",
+    else => assert false, "begin immediate named"
+  }
   match one("COMMIT TRANSACTION foo").statement {
     ast.Commit => assert true, "commit transaction name",
     else => assert false, "commit named"
@@ -102,6 +110,10 @@ test corrections_unsupported {
 
 test corrections_rejects {
   assert outcome("COMMIT END") == "syntax:near \"END\": syntax error", "commit end"
+  assert outcome("BEGIN TRANSACTION IMMEDIATE foo") == "syntax:near \"foo\": syntax error", "begin transaction immediate name"
+  assert outcome("EXPLAIN EXPLAIN SELECT 1") == "syntax:near \"EXPLAIN\": syntax error", "nested explain"
+  assert outcome("EXPLAIN SELECT 1 )") == "syntax:near \")\": syntax error", "explain trailing token"
+  assert outcome("SELECT x IN t()1") == "syntax:near \"1\": syntax error", "table-valued IN trailing token"
   assert outcome("SELECT * FROM a LEFT INNER JOIN b") == "syntax:unknown join type: LEFT INNER", "left inner join"
   assert outcome("SELECT * FROM a CROSS LEFT JOIN b") == "syntax:unknown join type: CROSS LEFT", "cross left join"
   assert outcome("SELECT * FROM a OUTER JOIN b") == "syntax:unknown join type: OUTER", "outer join"

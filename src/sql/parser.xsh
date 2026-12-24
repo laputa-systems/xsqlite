@@ -76,8 +76,19 @@ pure parse_explain(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressi
   if expression.is_word(expression.peek(ctx, p), "query") and expression.is_word(expression.peek(ctx, p + 1), "plan") {
     p = p + 2
   }
+  let first = expression.peek(ctx, p)
+  if expression.is_word(first, "explain") {
+    return Err(expression.fail_at(first))
+  }
   match parse_statement(ctx, p, depth + 1) {
-    Ok(_) => Err(unsupported_statement("EXPLAIN")),
+    Ok(step) => {
+      let after = expression.peek(ctx, step.pos)
+      if after.kind == token.Eof or expression.is_op(after, ";") {
+        Err(unsupported_statement("EXPLAIN"))
+      } else {
+        Err(expression.fail_at(after))
+      }
+    },
     Err(e) => match e {
       failure.DbError.Sql {..} => Err(e),
       else => Err(unsupported_statement("EXPLAIN"))
@@ -182,6 +193,7 @@ pure parse_begin(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
   var mode = ast.BeginDeferred
   var saw_transaction = false
   var saw_mode = false
+  var mode_after_transaction = false
   var go = true
   while go {
     let tok = expression.peek(ctx, p)
@@ -191,20 +203,29 @@ pure parse_begin(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression
     } else if !saw_mode and expression.is_word(tok, "deferred") {
       mode = ast.BeginDeferred
       saw_mode = true
+      if saw_transaction {
+        mode_after_transaction = true
+      }
       p = p + 1
     } else if !saw_mode and expression.is_word(tok, "immediate") {
       mode = ast.BeginImmediate
       saw_mode = true
+      if saw_transaction {
+        mode_after_transaction = true
+      }
       p = p + 1
     } else if !saw_mode and expression.is_word(tok, "exclusive") {
       mode = ast.BeginExclusive
       saw_mode = true
+      if saw_transaction {
+        mode_after_transaction = true
+      }
       p = p + 1
     } else {
       go = false
     }
   }
-  if saw_transaction {
+  if saw_transaction and !mode_after_transaction {
     let next = expression.peek(ctx, p)
     if ident_word(next) != null and !expression.is_word(next, "deferred") and !expression.is_word(next, "immediate") and !expression.is_word(next, "exclusive") and !expression.is_word(next, "transaction") {
       p = p + 1

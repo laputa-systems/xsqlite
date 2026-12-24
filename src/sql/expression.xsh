@@ -631,6 +631,15 @@ pure decimal_min_candidate(tok: token.Tok) -> Bool {
   }
 }
 
+pure tvf_follow_ok(tok: token.Tok) -> Bool {
+  match tok.kind {
+    token.Eof => true,
+    token.Op => tok.text == ";" or tok.text == "," or tok.text == ")" or tok.text == "+" or tok.text == "-" or tok.text == "*" or tok.text == "/" or tok.text == "%" or tok.text == "||" or tok.text == "&" or tok.text == "|" or tok.text == "<<" or tok.text == ">>" or tok.text == "<" or tok.text == "<=" or tok.text == ">" or tok.text == ">=" or tok.text == "=" or tok.text == "==" or tok.text == "!=" or tok.text == "<>" or tok.text == "->" or tok.text == "->>",
+    token.Word => ident_text(tok) != null or token.fold(tok.text) in ["and", "or", "is", "in", "like", "glob", "match", "regexp", "between", "not", "collate", "isnull", "notnull", "escape", "from", "where", "group", "having", "window", "order", "limit", "offset", "union", "intersect", "except", "as", "returning", "on", "using", "join", "left", "right", "full", "inner", "cross", "outer", "natural", "indexed", "set", "values", "then", "when", "else", "end"],
+    else => false
+  }
+}
+
 pure parse_in_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.InSource], failure.DbError] {
   if is_op(peek(ctx, pos), "(") {
     let inside = pos + 1
@@ -667,6 +676,10 @@ pure parse_in_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.InSource
         }
       }
       q = expect_op(ctx, q, ")")?
+      let after = peek(ctx, q)
+      if !tvf_follow_ok(after) {
+        return Err(fail_at(after))
+      }
       Err(failure.DbError.Unsupported(feature: "table-valued function in IN", message: "a table-valued function IN source cannot be represented"))
     } else {
       Ok(Step(pos: name.pos, value: ast.InTable(name.value)))
