@@ -597,6 +597,9 @@ int main(void)
             fail("unknown op");
         }
         printf("end\n");
+        if (fflush(stdout) != 0) {
+            fail("output error");
+        }
     }
     while (connection_count > 0) {
         connection_count--;

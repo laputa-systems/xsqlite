@@ -8,8 +8,8 @@ CRATE_SHA256=b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215
 SQLITE_VERSION_EXPECTED=3.54.1
 SQLITE_SOURCE_ID_EXPECTED='2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76'
 if [ "${XSH_BIN:-}" = "" ]; then
-    TOOLS_DIR=$(CDPATH= cd -- "$ROOT/../../tools" && pwd)
-    XSH_BIN="$TOOLS_DIR/xsh"
+    COMMON_DIR=$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)
+    XSH_BIN="$(dirname -- "$COMMON_DIR")/.work/tools/xsh"
 fi
 CC_BIN=${CC:-cc}
 OPT_FLAG=-O2
@@ -168,12 +168,6 @@ function cause(opt, direction) {
   if (opt ~ /^COMPILER=/) {
     return "reported C compiler identity differs between the adapter build toolchain and the pinned xsh release toolchain"
   }
-  if (direction == "adapter-only" && opt ~ /^ENABLE_/) {
-    return "adapter build defines this feature through the build.rs flags; pinned xsh does not report it"
-  }
-  if (direction == "xsh-only" && opt ~ /^ENABLE_/) {
-    return "pinned xsh reports this feature; adapter build.rs flags do not define it"
-  }
   return "UNEXPLAINED"
 }
 BEGIN {
@@ -329,8 +323,8 @@ LC_ALL=C awk \
     -v xsh_options_file="$TMP_DIR/xsh_options.txt" \
     -v differences_file="$TMP_DIR/option_differences.tsv" \
     -f "$TMP_DIR/write_pins.awk" > "$TMP_DIR/pins.json.generated"
-mv "$TMP_DIR/pins.json.generated" "$ROOT/dev/oracle/pins.json"
+mv "$TMP_DIR/pins.json.generated" "$ORACLE_DIR/receipt.json"
 
-[ "$OPTION_STATUS" -eq 0 ] || fail "unexplained compile option differences; see dev/oracle/pins.json"
+[ "$OPTION_STATUS" -eq 0 ] || fail "unexplained compile option differences; see .work/oracle/receipt.json"
 echo "adapter built: .work/oracle/adapter"
-echo "pins: dev/oracle/pins.json"
+echo "receipt: .work/oracle/receipt.json"

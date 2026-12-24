@@ -14,8 +14,8 @@
 | Extracted source | `.work/src/libsqlite3-sys-0.40.0/sqlite3/` |
 | Adapter binary | `.work/oracle/adapter` |
 | Adapter source | `dev/oracle/adapter.c` |
-| Build record | `dev/oracle/pins.json` |
-| Comparison interpreter | `../../tools/xsh` (pinned `xsh 0.0.1`, revision `be6de06694f173768f54a60d178e327a070ff3aa`) |
+| Build receipt, not tracked | `.work/oracle/receipt.json` |
+| Comparison interpreter | `.work/tools/xsh` of the primary checkout, or `XSH_BIN` (pinned `xsh 0.0.1`, revision `be6de06694f173768f54a60d178e327a070ff3aa`) |
 
 ## Build
 
@@ -23,7 +23,7 @@
 
 `-DSQLITE_CORE -DSQLITE_DEFAULT_FOREIGN_KEYS=1 -DSQLITE_ENABLE_API_ARMOR -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_DBSTAT_VTAB -DSQLITE_ENABLE_FTS3 -DSQLITE_ENABLE_FTS3_PARENTHESIS -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_JSON1 -DSQLITE_ENABLE_LOAD_EXTENSION=1 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_STAT4 -DSQLITE_SOUNDEX -DSQLITE_THREADSAFE=1 -DSQLITE_USE_URI -DHAVE_USLEEP=1 -DHAVE_ISNAN -D_POSIX_THREAD_SAFE_FUNCTIONS -DHAVE_LOCALTIME_R`
 
-It writes input digests, SQLite source id, flags, xsh identity, both `pragma compile_options` lists, and every option difference with its cause to `dev/oracle/pins.json`. It fails closed on digest or source-id mismatch, and on unexplained compile-option differences. The pinned xsh reports the same version, source id, and compile-option set on this host.
+It writes input digests, SQLite source id, flags, xsh identity, both `pragma compile_options` lists, and every option difference with its cause to `.work/oracle/receipt.json`. It fails closed on digest or source-id mismatch, and on any compile-option difference except the compiler name. The pinned xsh reports the same version, source id, and compile-option set on this host.
 
 ## Protocol
 
@@ -41,7 +41,7 @@ exec	CONN	SQLHEX	[VALUE...]
 - `MODE` is `ro`, `rw`, or `rwc` (`sqlite3_open_v2` without `SQLITE_OPEN_URI`; no busy timeout is set).
 - `exec` prepares and runs every statement in `SQLHEX`. Bindings apply positionally to the first statement and its parameter count must equal the number of VALUE fields; later statements receive no bindings.
 - Values: `n` NULL; `i<decimal>` signed 64-bit integer; `f<16 lowercase hex>` big-endian IEEE-754 double bits; `t<hex>` UTF-8 text bytes; `b<hex>` blob bytes. Empty `t` and `b` are zero-length text and blob, distinct from `n`.
-- Each operation ends with a line `end`. `open` and `close` print no other line on success; an `open` failure prints `err` then `end`.
+- Each operation ends with a line `end`, and output is flushed there, so a caller can hold a process open between operations. `open` and `close` print no other line on success; an `open` failure prints `err` then `end`.
 - Each statement prints `cols` followed by one TAB-separated hex column name per column (duplicate and empty names preserved; zero columns means bare `cols`), then one `row` line per row with TAB-separated typed cells, then `done<TAB>changes<TAB>last_rowid`. Names and cells are validated by `tests/controls/validate.awk`.
 - Cells use the same `n`, `i`, `f`, `t`, `b` encoding. Floats preserve bit patterns, including `-0.0` and infinities; embedded NUL bytes are preserved.
 - A statement failure prints `err<TAB>primary<TAB>extended<TAB>messagehex` and stops the remaining statements in that operation. prepare, step, bind and open failures report SQLite primary and extended codes.
