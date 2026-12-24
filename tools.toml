@@ -1,0 +1,37 @@
+# Candidate exact pair and Buildlib copied from pinned xts tools.toml; C0 admits/verifies before use.
+revision = "be6de06694f173768f54a60d178e327a070ff3aa"
+
+[targets.aarch64-apple-darwin]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsh-release-be6de06694f173768f54a60d178e327a070ff3aa-aarch64-apple-darwin"
+size = 23929056
+sha256 = "291c82e538c00c7fbb86ed71e2c655fdf928df512b4cfc200ae6566a3d92f6cd"
+
+[targets.aarch64-linux-musl]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsh-release-be6de06694f173768f54a60d178e327a070ff3aa-aarch64-linux-musl"
+size = 27967744
+sha256 = "693c4abed492ab147b358eae86eee54135d4e4dba8fa333693db71a8f28842f5"
+
+[targets.x86_64-linux-musl]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsh-release-be6de06694f173768f54a60d178e327a070ff3aa-x86_64-linux-musl"
+size = 33492504
+sha256 = "0bedcd24457e53cb6f6ca82644128256839baa413cc4820b1eb7e63d145b0714"
+
+[xsht.aarch64-apple-darwin]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsht-release-be6de06694f173768f54a60d178e327a070ff3aa-aarch64-apple-darwin"
+size = 36369904
+sha256 = "55a9408ce2af56693fe4fcba86b21a58420cfcb07fc387cbf1cd9bc07b4ff76e"
+
+[xsht.aarch64-linux-musl]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsht-release-be6de06694f173768f54a60d178e327a070ff3aa-aarch64-linux-musl"
+size = 41207168
+sha256 = "a5e320472858efe9afd6b2f1e34ad41046a69a4495f03dab8386ceadc9d299cc"
+
+[xsht.x86_64-linux-musl]
+url = "https://github.com/laputa-systems/xsh/releases/download/release-be6de06694f173768f54a60d178e327a070ff3aa/xsht-release-be6de06694f173768f54a60d178e327a070ff3aa-x86_64-linux-musl"
+size = 48789144
+sha256 = "c0d74b4535638437220895a83e4ed87c9aecd5161be4a993c4eef088bbcb4fde"
+
+[buildlib]
+url = "https://github.com/laputa-systems/buildlib/releases/download/release-c92aedf9ca574bcc4d25f2956d9f2fbd02b50e4f/buildlib-xsh.zip"
+size = 275801
+sha256 = "ebcbcab8e8da51941cb871c09fc5c68042057d9e7c8be1b6d3022e44d4e9477c"

@@ -1,0 +1,25 @@
+# id	lane	needs	state	owns	proof
+oracle	F	-	pending	dev/oracle,tests/controls	pin/build reference and native controls; failing-first differential
+census	E	-	pending	dev/inventory	freeze actual fleet capability and case scope
+toolchain	D	-	pending	dev/probes	admit exact xsh/xsht/buildlib and generic IO primitives
+contracts	coordinator	-	pending	src/contracts	shared value/page/transaction/API contracts and graph
+parser	A	contracts,toolchain	pending	src/sql	token/AST and invalid SQL differential
+values	B	contracts,toolchain	pending	src/rel/value	storage classes affinity comparison
+codec	C	contracts,toolchain	pending	src/storage/codec	varints record/page header byte interop
+vfs	D	contracts,toolchain	pending	src/io/vfs	positioned IO locks fault model
+catalog	E	contracts,codec	pending	src/catalog	schema validation and unsupported detection
+read-tree	C	codec,vfs	pending	src/storage/tree	upstream DB read-only and overflow
+select	B	parser,values,catalog	pending	src/rel/query	in-memory relational differential
+pager	D	vfs,codec	pending	src/io/pager	bounded page cache and validated images
+write-tree	C	read-tree,pager	pending	src/storage/tree	fixture mutation and page invariants
+rollback	D	pager,write-tree	pending	src/io/journal	atomic rollback recovery and fault cases
+dml	B	select,write-tree,rollback	pending	src/rel/dml	constraints DML upstream integrity
+api	E	catalog,select,rollback	pending	src/api,src/cli	binding stepping error close interop
+wal	D	rollback,dml	pending	src/io/wal	WAL recovery checkpoint concurrent read
+sql-complete	A	parser,dml,census	pending	src/sql	remaining admitted grammar
+rel-complete	B	sql-complete,dml,census	pending	src/rel	remaining admitted relational semantics
+consumer	E	api,wal,rel-complete,census	pending	src/api,dev/replay	all frozen consumer replays and adapter
+qualification	F	oracle,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
+perf-baseline	coordinator	qualification	pending	bench	P0 correctness unlock only
+perf-hill	coordinator	perf-baseline	pending	bench	P1 evidence-led optimization
+adoption	coordinator	perf-hill	pending	docs	P2 qualification and rollback no rollout

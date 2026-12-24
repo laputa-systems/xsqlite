@@ -1,0 +1,10 @@
+# concept	owner	path
+contracts	coordinator	src/contracts
+frontend	A	src/sql
+relational	B	src/rel
+format-tree	C	src/storage
+pager-durability	D	src/io
+catalog	E	src/catalog
+api	E	src/api
+cli	E	src/cli
+verification	F	tests,dev

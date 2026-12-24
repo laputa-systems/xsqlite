@@ -1,0 +1,10 @@
+# family	owner	disposition	reason
+sql-public	F	required	expand pinned sqllogictest and SQLite public cases at C0
+typed-values	F	required	API reference and exact storage class/error parity
+file-interop	F	required	bidirectional SQLite and integrity checks
+fault-recovery	F	required	journal/WAL deterministic crash and process tests
+consumer-replay	F	required	pinned synthetic fleet traces
+native-controls	F	required	no delegation and dishonest-pass controls
+fts-json-extra	F	conditional	census must resolve feature and case applicability
+sqlite-internal-c-api	F	conditional	audit public Tcl tests case by case
+postgres-sync-vector	F	excluded	explicit product non-goals
