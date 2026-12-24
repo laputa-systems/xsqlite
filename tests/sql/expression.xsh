@@ -32,11 +32,11 @@ test expression_literals {
     else => assert false, "null"
   }
   match parse_ok("TRUE") {
-    ast.Literal(value.SqlInt(v)) => assert v == 1, "true literal",
+    ast.Boolean(word) => assert word, "true word",
     else => assert false, "true"
   }
   match parse_ok("FALSE") {
-    ast.Literal(value.SqlInt(v)) => assert v == 0, "false literal",
+    ast.Boolean(word) => assert !word, "false word",
     else => assert false, "false"
   }
   match parse_ok("'a''b'") {

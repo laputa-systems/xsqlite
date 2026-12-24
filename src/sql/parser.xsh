@@ -267,6 +267,7 @@ pure parse_rollback(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[express
   }
 }
 
+type ColumnStep = {pos: Int, value: ast.ColumnDef, constraint_name: Str?}
 type DefaultStep = {pos: Int, value: ast.Expr, text: Str}
 
 pure parse_conflict_clause(ctx: expression.Ctx, pos: Int) -> Result[expression.Step[ast.Conflict], failure.DbError] {
@@ -437,7 +438,7 @@ pure type_name_token(tok: token.Tok) -> Bool {
   }
 }
 
-pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.ColumnDef], failure.DbError] {
+pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[ColumnStep, failure.DbError] {
   let name = expression.parse_ident(ctx, pos)?
   var p = name.pos
   var type_start = -1
@@ -512,7 +513,8 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   var default_value: ast.Expr? = null
   var default_text: Str? = null
   var collation: Str? = null
-  var checks: List[ast.Expr] = []
+  var checks: List[ast.CheckRule] = []
+  var constraint_name: Str? = null
   var references: ast.ForeignKey? = null
   var generated: ast.Generated? = null
   var done = false
@@ -522,6 +524,7 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
       done = true
     } else if expression.is_word(tok, "constraint") {
       let named = expression.parse_ident(ctx, p + 1)?
+      constraint_name = named.value
       p = named.pos
     } else if expression.is_word(tok, "primary") {
       p = expression.expect_word(ctx, p + 1, "key")?
@@ -556,7 +559,7 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
       let open = expression.expect_op(ctx, p + 1, "(")?
       let cond = expression.parse_expr(ctx, open, depth + 1)?
       let close = expression.expect_op(ctx, cond.pos, ")")?
-      checks += [cond.value]
+      checks += [ast.CheckRule(name: constraint_name, expr: cond.value, source_text: expression.text_between(ctx, open - 1, cond.pos))]
       p = close
     } else if expression.is_word(tok, "default") {
       let value = parse_default(ctx, p + 1, depth)?
@@ -599,7 +602,7 @@ pure parse_column_def(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
     }
   }
   let col = ast.ColumnDef(name: name.value, declared_type: declared_type, primary_key: primary_key, primary_key_descending: primary_key_descending, primary_key_conflict: primary_key_conflict, autoincrement: autoincrement, not_null: not_null, not_null_conflict: not_null_conflict, unique: unique, unique_conflict: unique_conflict, default_value: default_value, default_text: default_text, collation: collation, checks: checks, references: references, generated: generated)
-  Ok(expression.Step(pos: p, value: col))
+  Ok(ColumnStep(pos: p, value: col, constraint_name: constraint_name))
 }
 
 pure parse_ident_list(ctx: expression.Ctx, pos: Int) -> Result[expression.Step[List[Str]], failure.DbError] {
@@ -640,6 +643,7 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
   var foreign_keys: List[ast.ForeignKey] = []
   var need_item = true
   var last_was_constraint = false
+  var constraint_name: Str? = null
   var done = false
   while !done {
     let tok = expression.peek(ctx, p)
@@ -654,7 +658,6 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
       if table_constraint_start(tok) {
         last_was_constraint = true
         var q = p
-        var constraint_name: Str? = null
         if expression.is_word(tok, "constraint") {
           let named = expression.parse_ident(ctx, p + 1)?
           constraint_name = named.value
@@ -681,7 +684,7 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
           let open = expression.expect_op(ctx, q + 1, "(")?
           let cond = expression.parse_expr(ctx, open, depth)?
           let close = expression.expect_op(ctx, cond.pos, ")")?
-          checks += [ast.CheckRule(name: constraint_name, expr: cond.value)]
+          checks += [ast.CheckRule(name: constraint_name, expr: cond.value, source_text: expression.text_between(ctx, open - 1, cond.pos))]
           p = close
         } else if expression.is_word(head, "foreign") {
           let after_key = expression.expect_word(ctx, q + 1, "key")?
@@ -703,12 +706,16 @@ pure parse_table_body(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expre
           return Err(failure.DbError.ResourceLimit(limit: "columns", message: "too many columns"))
         }
         p = col.pos
+        constraint_name = col.constraint_name
       }
       need_item = false
       let next = expression.peek(ctx, p)
       if expression.is_op(next, ",") {
         p = p + 1
         need_item = true
+        if last_was_constraint {
+          constraint_name = null
+        }
       } else if expression.is_op(next, ")") {
         done = true
       } else if !(last_was_constraint and table_constraint_start(next)) {
@@ -1265,10 +1272,7 @@ pure parse_update(ctx: expression.Ctx, pos: Int, depth: Int, with_clause: ast.Wi
     returning = listed.value
     p = listed.pos
   }
-  let order_by: List[ast.OrderTerm] = []
-  let limit: ast.Expr? = null
-  let offset: ast.Expr? = null
-  let update = ast.Update(with_clause: with_clause, conflict: conflict, target: target.value, assignments: assigns.value, source: source, filter: filter, returning: returning, order_by: order_by, limit: limit, offset: offset)
+  let update = ast.Update(with_clause: with_clause, conflict: conflict, target: target.value, assignments: assigns.value, source: source, filter: filter, returning: returning)
   Ok(expression.Step(pos: p, value: ast.UpdateRows(update)))
 }
 
@@ -1289,10 +1293,7 @@ pure parse_delete(ctx: expression.Ctx, pos: Int, depth: Int, with_clause: ast.Wi
     returning = listed.value
     p = listed.pos
   }
-  let order_by: List[ast.OrderTerm] = []
-  let limit: ast.Expr? = null
-  let offset: ast.Expr? = null
-  let deletion = ast.Delete(with_clause: with_clause, target: target.value, filter: filter, returning: returning, order_by: order_by, limit: limit, offset: offset)
+  let deletion = ast.Delete(with_clause: with_clause, target: target.value, filter: filter, returning: returning)
   Ok(expression.Step(pos: p, value: ast.DeleteRows(deletion)))
 }
 

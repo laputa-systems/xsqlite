@@ -101,6 +101,33 @@ test corrections_accepts {
   }
 }
 
+pure check_labels(body: Str) -> List[Str] {
+  match one(f"CREATE TABLE t({body})").statement {
+    ast.MakeTable(table) => match table.definition {
+      ast.DefineColumns(parsed) => {
+        var labels: List[Str] = []
+        for column in parsed.columns {
+          for rule in column.checks { labels += [rule.name ?? rule.source_text] }
+        }
+        for rule in parsed.checks { labels += [rule.name ?? rule.source_text] }
+        labels
+      }
+      else => ["not columns"]
+    }
+    else => ["not a table"]
+  }
+}
+
+test check_labels_match_the_name_sqlite_reports {
+  assert check_labels("a CONSTRAINT n NOT NULL CHECK(a > 0)") == ["n"], "a name covers later constraints of its column"
+  assert check_labels("a CHECK(  a  >  0 )") == ["a  >  0"], "outer space is dropped and inner space kept"
+  assert check_labels("a CHECK(/* x */ a > 0 /* y */)") == ["/* x */ a > 0 /* y */"], "comments are kept"
+  assert check_labels("a, CONSTRAINT c UNIQUE(a) CHECK(a>0)") == ["c"], "a name lasts until a comma"
+  assert check_labels("a, CONSTRAINT c UNIQUE(a), CHECK(a>0)") == ["a>0"], "a comma after a table constraint ends the name"
+  assert check_labels("a CONSTRAINT n, CHECK(a>0)") == ["n"], "a name on the last column reaches the first table constraint"
+  assert check_labels("a CONSTRAINT n CHECK(1), b CHECK(b>0)") == ["n", "b>0"], "a new column ends the name"
+}
+
 test corrections_unsupported {
   assert outcome("SELECT x IN t(1)") == "unsupported:table-valued function in IN", "table-valued function in IN"
   assert outcome("ALTER TABLE t ALTER COLUMN a DROP NOT NULL") == "unsupported:ALTER COLUMN DROP NOT NULL", "alter column drop not null"

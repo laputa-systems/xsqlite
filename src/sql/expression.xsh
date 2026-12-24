@@ -507,10 +507,8 @@ pure parse_word_primary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr]
   let word = token.fold(tok.text)
   if word == "null" {
     Ok(Step(pos: pos + 1, value: ast.Literal(value.SqlNull)))
-  } else if word == "true" {
-    Ok(Step(pos: pos + 1, value: ast.Literal(value.SqlInt(1))))
-  } else if word == "false" {
-    Ok(Step(pos: pos + 1, value: ast.Literal(value.SqlInt(0))))
+  } else if (word == "true" or word == "false") and !is_op(peek(ctx, pos + 1), ".") and !is_op(peek(ctx, pos + 1), "(") {
+    Ok(Step(pos: pos + 1, value: ast.Boolean(word == "true")))
   } else if word == "case" {
     parse_case(ctx, pos, depth)
   } else if word == "cast" {
@@ -1726,6 +1724,12 @@ pure parse_optional_alias(ctx: Ctx, pos: Int, table_level: Bool) -> Result[Alias
       Ok(AliasStep(alias: null, pos: pos))
     }
   }
+}
+
+## The source text between two tokens, without surrounding space but with any comments.
+export pure text_between(ctx: Ctx, open_tok: Int, close_tok: Int) -> Str {
+  let start = peek(ctx, open_tok).end
+  ctx.text.byte_slice(offset: start, length: peek(ctx, close_tok).start - start).trim()
 }
 
 pure default_source_text(ctx: Ctx, expr: ast.Expr, start_tok: Int, end_tok: Int) -> Str {

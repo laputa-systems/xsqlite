@@ -163,6 +163,7 @@ pure print_function(call: ast.FunctionCall) -> Str {
 pure print_expr(expr: ast.Expr) -> Str {
   match expr {
     ast.Literal(v) => print_value(v),
+    ast.Boolean(word) => if word { "TRUE" } else { "FALSE" },
     ast.Unary(op, inner) => print_unary(op, inner),
     ast.Binary(op, left, right) => "(" + print_expr(left) + " " + binary_symbol(op) + " " + print_expr(right) + ")",
     ast.Pattern(test) => print_pattern(test),
@@ -196,7 +197,7 @@ pure next_rand(state: Int) -> RandStep {
 
 pure gen_atom(seed: Int) -> GenStep {
   let first = next_rand(seed)
-  let choice = first.value % 6
+  let choice = first.value % 7
   if choice == 0 {
     let second = next_rand(first.state)
     let number = (second.value % 21) - 10
@@ -215,6 +216,9 @@ pure gen_atom(seed: Int) -> GenStep {
   } else if choice == 4 {
     let second = next_rand(first.state)
     GenStep(state: second.state, text: BLOB_TEXTS[second.value % BLOB_TEXTS.len()])
+  } else if choice == 5 {
+    let second = next_rand(first.state)
+    GenStep(state: second.state, text: if second.value % 2 == 0 { "TRUE" } else { "FALSE" })
   } else {
     let second = next_rand(first.state)
     let number = (second.value % 7) - 3
@@ -381,7 +385,7 @@ proc main() {
     match parser.parse_expression(original, limits) {
       Ok(expr) => {
         let printed = print_expr(expr)
-        let query = "SELECT typeof((" + original + ")) = typeof((" + printed + ")) AND ((" + original + ") IS (" + printed + "))"
+        let query = "SELECT typeof((" + original + ")) = typeof((" + printed + ")) AND quote((" + original + ")) = quote((" + printed + "))"
         match db.query(query) {
           Ok(rows) => {
             let cell = rows.rows[0][0]

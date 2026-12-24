@@ -38,9 +38,9 @@ export type FunctionCall = {name: Str, distinct: Bool, star: Bool, args: List[Ex
 ## The action of RAISE.
 export enum RaiseAction { RaiseIgnore, RaiseRollback, RaiseAbort, RaiseFail }
 
-## An expression. Parameters carry their one-based binding index.
+## An expression. Parameters carry their one-based binding index. Boolean is the bare word TRUE or FALSE, never a column: IS and IS NOT test truth against it, and elsewhere it is 1 or 0.
 export enum Expr {
-  Literal(value.Value), Parameter(Int), Column(ColumnRef), Unary(UnaryOp, Expr), Binary(BinaryOp, Expr, Expr),
+  Literal(value.Value), Boolean(Bool), Parameter(Int), Column(ColumnRef), Unary(UnaryOp, Expr), Binary(BinaryOp, Expr, Expr),
   Pattern(PatternTest), Between(RangeTest), In(InTest), Collate(Expr, Str), Cast(Expr, Str), Case(CaseExpr),
   Function(FunctionCall), Exists(Select), Scalar(Select), RowValue(List[Expr]), Raise(RaiseAction, Expr?)
 }
@@ -142,10 +142,10 @@ export enum InsertSource { InsertSelect(Select), InsertDefaults }
 export type Insert = {with_clause: WithClause?, conflict: Conflict, table: TableName, alias: Str?, columns: List[Str], source: InsertSource, upserts: List[Upsert], returning: List[OutputColumn]}
 
 ## UPDATE.
-export type Update = {with_clause: WithClause?, conflict: Conflict, target: TableSource, assignments: List[Assignment], source: Source?, filter: Expr?, returning: List[OutputColumn], order_by: List[OrderTerm], limit: Expr?, offset: Expr?}
+export type Update = {with_clause: WithClause?, conflict: Conflict, target: TableSource, assignments: List[Assignment], source: Source?, filter: Expr?, returning: List[OutputColumn]}
 
 ## DELETE.
-export type Delete = {with_clause: WithClause?, target: TableSource, filter: Expr?, returning: List[OutputColumn], order_by: List[OrderTerm], limit: Expr?, offset: Expr?}
+export type Delete = {with_clause: WithClause?, target: TableSource, filter: Expr?, returning: List[OutputColumn]}
 
 ## A foreign key action.
 export enum ForeignAction { NoAction, Restrict, SetNull, SetDefault, Cascade }
@@ -157,13 +157,13 @@ export type ForeignKey = {columns: List[Str], table: Str, parent_columns: List[S
 export type Generated = {expr: Expr, stored: Bool}
 
 ## A column definition. A null declared_type means none was written.
-export type ColumnDef = {name: Str, declared_type: Str?, primary_key: Bool, primary_key_descending: Bool, primary_key_conflict: Conflict, autoincrement: Bool, not_null: Bool, not_null_conflict: Conflict, unique: Bool, unique_conflict: Conflict, default_value: Expr?, default_text: Str?, collation: Str?, checks: List[Expr], references: ForeignKey?, generated: Generated?}
+export type ColumnDef = {name: Str, declared_type: Str?, primary_key: Bool, primary_key_descending: Bool, primary_key_conflict: Conflict, autoincrement: Bool, not_null: Bool, not_null_conflict: Conflict, unique: Bool, unique_conflict: Conflict, default_value: Expr?, default_text: Str?, collation: Str?, checks: List[CheckRule], references: ForeignKey?, generated: Generated?}
 
 ## A PRIMARY KEY or UNIQUE table constraint.
 export type KeyConstraint = {name: Str?, primary: Bool, columns: List[IndexedColumn], conflict: Conflict}
 
-## A CHECK table constraint.
-export type CheckRule = {name: Str?, expr: Expr}
+## A CHECK constraint. source_text is the text between its parentheses; a violation reports the name, or the source text when there is none.
+export type CheckRule = {name: Str?, expr: Expr, source_text: Str}
 
 ## CREATE TABLE with a column list.
 export type TableBody = {columns: List[ColumnDef], keys: List[KeyConstraint], checks: List[CheckRule], foreign_keys: List[ForeignKey], strict: Bool, without_rowid: Bool}

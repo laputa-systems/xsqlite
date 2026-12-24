@@ -252,7 +252,6 @@ test statements_update_delete_shapes {
       assert update.assignments.len() == 2, "update assignments"
       assert update.source != null and update.filter != null, "update source and where"
       assert update.returning.len() == 1, "update returning"
-      assert update.order_by.len() == 0 and update.limit == null and update.offset == null, "update order and limit fields left empty"
     },
     else => assert false, "update rows"
   }
@@ -264,7 +263,6 @@ test statements_update_delete_shapes {
         else => assert false, "delete hint"
       }
       assert deletion.filter != null and deletion.returning.len() == 1, "delete filter and returning"
-      assert deletion.order_by.len() == 0 and deletion.limit == null and deletion.offset == null, "delete order and limit fields left empty"
     },
     else => assert false, "delete rows"
   }
