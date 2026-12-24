@@ -7,7 +7,7 @@ parser	A	contracts	landed	src/sql/,tests/sql/	xsh tests/sql/differential.xsh && 
 values	B	contracts	landed	src/rel/value/,tests/rel/value/,tests/rel/differential.xsh	xsh tests/rel/differential.xsh
 codec	C	contracts	landed	src/storage/codec/	xsh tests/storage/interop.xsh && xsh tests/storage/reference_edges.xsh
 read-tree	C	codec	landed	src/storage/tree/table.xsh,src/storage/tree/index.xsh,src/storage/tree/source.xsh,src/storage/tree/payload.xsh	xsh tests/storage/tree/shapes.xsh && xsh tests/storage/tree/reference.xsh
-catalog	E	read-tree,parser,values	active	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
+catalog	E	read-tree,parser,values	landed	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
 shm	D	-	landed	dev/shm/	sh dev/shm/run.sh
 census-traces	E	-	landed	dev/inventory/	sh dev/inventory/fetch.sh
 census-run	E	census-traces	pending	dev/inventory/	sh dev/inventory/fetch.sh
