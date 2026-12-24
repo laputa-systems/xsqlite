@@ -17,6 +17,10 @@ Load the schema of a database SQLite created and read any ordinary table by name
 
 Trace the SQL each public consumer in dev/inventory really runs, on synthetic data in clones under .work/tmp/src, and record the page size, encoding and journal mode of the databases it creates. Never open a database you did not create. Never name a private repository. Record a reason for each consumer not traced.
 
+## census-run
+
+In dev/inventory/runtime.tsv only consumers marked `traced` ran their own storage code. The ones marked `replayed` had their SQL typed in from source, which cannot find SQL built at run time. Turn as many as possible into real traces: install each project's dependencies in a clone under .work/tmp, run its own tests or storage code on synthetic data, and capture the SQL. Where that stays impossible, write why. Then correct the dispositions that dev/inventory/README.md lists as wrong: a feature a consumer needs in production is required.
+
 ## census-private
 
 Needs the owner or an agent the owner trusts with the private repositories. Repeat census-traces for the private consumers. Results go only to the private census repository. In this repository change only feature dispositions and totals, without names.
