@@ -8,3 +8,4 @@ catalog	E	src/catalog
 api	E	src/api
 cli	E	src/cli
 verification	F	tests,dev
+contract-tests	coordinator	tests/contracts

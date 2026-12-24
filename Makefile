@@ -1,5 +1,9 @@
 # Planning bootstrap, not engine qualification.
-.PHONY: check-ledger status next brief
+XSHT ?= .work/tools/xsht
+.PHONY: check check-ledger status next brief
+check: check-ledger
+	$(XSHT) check src tests
+	$(XSHT) test
 check-ledger:
 	@awk -v mode=check -f dev/ledger.awk conformance/units.tsv
 status:
