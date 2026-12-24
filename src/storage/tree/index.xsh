@@ -93,35 +93,55 @@ pure validate_record(record: List[value.Value], keys: List[ordering.KeyPart], bo
   Ok(())
 }
 
+pure validate_sequence(records: List[List[value.Value]], keys: List[ordering.KeyPart], bounds: KeyBounds, page_number: Int) -> Result[Unit, failure.DbError] {
+  for i in range(records.len()) {
+    if records[i].len() < keys.len() {
+      return Err(failure.DbError.Corrupt(page: page_number, message: f"index record has {records[i].len()} values, fewer than {keys.len()} key parts"))
+    }
+    if i > 0 {
+      let order = compare_full(records[i - 1], records[i], keys, page_number)?
+      if order >= 0 {
+        return Err(failure.DbError.Corrupt(page: page_number, message: "index keys are not strictly increasing"))
+      }
+    }
+  }
+  if records.len() > 0 {
+    if bounds.has_lo {
+      let order = compare_full(records[0], bounds.lo, keys, page_number)?
+      if order <= 0 {
+        return Err(failure.DbError.Corrupt(page: page_number, message: "index keys are at or below the parent lower bound"))
+      }
+    }
+    if bounds.has_hi {
+      let order = compare_full(records[records.len() - 1], bounds.hi, keys, page_number)?
+      if order >= 0 {
+        return Err(failure.DbError.Corrupt(page: page_number, message: "index keys are at or above the parent upper bound"))
+      }
+    }
+  }
+  Ok(())
+}
+
 proc decode_page_records(snapshot: page.Snapshot, decoded: pagecodec.BTreePage, page_number: Int, keys: List[ordering.KeyPart], bounds: KeyBounds, max_payload: Int) -> Result[List[List[value.Value]], failure.DbError] {
   var records: List[List[value.Value]] = []
-  var has_prev = false
-  var prev: List[value.Value] = no_values()
   match decoded.kind {
     pagecodec.LeafIndex => {
       for cell in decoded.cells {
         match cell {
           pagecodec.IndexLeaf(c) => {
             let record = decode_cell_record(snapshot, page_number, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
-            validate_record(record, keys, bounds, has_prev, prev, page_number)?
             records += [record]
-            prev = record
-            has_prev = true
           }
           else => { return Err(failure.DbError.Corrupt(page: page_number, message: "non-index-leaf cell on a leaf index page")) }
         }
       }
-      Ok(records)
     }
     pagecodec.InteriorIndex => {
       for cell in decoded.cells {
         match cell {
           pagecodec.IndexInterior(c) => {
             let record = decode_cell_record(snapshot, page_number, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
-            validate_record(record, keys, bounds, has_prev, prev, page_number)?
             records += [record]
-            prev = record
-            has_prev = true
           }
           else => { return Err(failure.DbError.Corrupt(page: page_number, message: "non-index-interior cell on an interior index page")) }
         }
@@ -130,10 +150,11 @@ proc decode_page_records(snapshot: page.Snapshot, decoded: pagecodec.BTreePage, 
       if right <= 0 {
         return Err(failure.DbError.Corrupt(page: page_number, message: "interior index page has no right child"))
       }
-      Ok(records)
     }
-    else => Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not an index b-tree page"))
+    else => { return Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not an index b-tree page")) }
   }
+  validate_sequence(records, keys, bounds, page_number)?
+  Ok(records)
 }
 
 pure child_bounds(frame: Frame, child_index: Int) -> KeyBounds {
