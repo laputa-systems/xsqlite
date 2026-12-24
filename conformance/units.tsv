@@ -1,25 +1,26 @@
 # id	lane	needs	state	owns	proof
 oracle	F	-	active	dev/oracle,tests/controls	pin/build reference and native controls; failing-first differential
+harness	F	oracle	active	dev/conformance,tests/conformance	immutable case inventory, oracle baseline twice, purity audit and one failing native differential
 census	E	-	active	dev/inventory	freeze actual fleet capability and case scope
 toolchain	D	-	active	dev/probes	admit exact xsh/xsht/buildlib and generic IO primitives
 contracts	coordinator	-	active	src/contracts	shared value/page/transaction/API contracts and graph
-parser	A	contracts,toolchain	pending	src/sql	token/AST and invalid SQL differential
-values	B	contracts,toolchain	pending	src/rel/value	storage classes affinity comparison
-codec	C	contracts,toolchain	pending	src/storage/codec	varints record/page header byte interop
-vfs	D	contracts,toolchain	pending	src/io/vfs	positioned IO locks fault model
+parser	A	contracts,toolchain	active	src/sql	token/AST and invalid SQL differential
+values	B	contracts,toolchain	active	src/rel/value	storage classes affinity comparison
+codec	C	contracts,toolchain	active	src/storage/codec	varints record/page header byte interop
+vfs	D	contracts,toolchain	pending	src/io/vfs	positioned IO fault model; range locks proven separately on macOS and Linux against real SQLite processes, same-process connections and unrelated descriptor close
 catalog	E	contracts,codec	pending	src/catalog	schema validation and unsupported detection
-read-tree	C	codec,vfs	pending	src/storage/tree	upstream DB read-only and overflow
-select	B	parser,values,catalog	pending	src/rel/query	in-memory relational differential
-pager	D	vfs,codec	pending	src/io/pager	bounded page cache and validated images
+read-tree	C	codec	pending	src/storage/tree	native read of upstream-created databases with rowid, index and overflow, typed rows equal to the oracle
+select	B	parser,values,catalog	pending	src/rel/query	in-memory relational differential through a pulled cursor; no full result retained for a plain scan
+pager	D	vfs,codec	pending	src/io/pager	bounded page cache and validated images; commit takes authority from the lock handle and refuses a stale snapshot base
 write-tree	C	read-tree,pager	pending	src/storage/tree	fixture mutation and page invariants
 rollback	D	pager,write-tree	pending	src/io/journal	atomic rollback recovery and fault cases
 dml	B	select,write-tree,rollback	pending	src/rel/dml	constraints DML upstream integrity
 api	E	catalog,select,rollback	pending	src/api,src/cli	binding stepping error close interop
-wal	D	rollback,dml	pending	src/io/wal	WAL recovery checkpoint concurrent read
+wal	D	rollback,dml	pending	src/io/wal	WAL recovery and checkpoint; reader lifetimes against a real SQLite checkpointer in both directions
 sql-complete	A	parser,dml,census	pending	src/sql	remaining admitted grammar
 rel-complete	B	sql-complete,dml,census	pending	src/rel	remaining admitted relational semantics
 consumer	E	api,wal,rel-complete,census	pending	src/api,dev/replay	all frozen consumer replays and adapter
-qualification	F	oracle,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
+qualification	F	oracle,harness,consumer,read-tree,wal	pending	tests,dev	C6 native full and fault sweeps all required hosts
 perf-baseline	coordinator	qualification	pending	bench	P0 correctness unlock only
 perf-hill	coordinator	perf-baseline	pending	bench	P1 evidence-led optimization
 adoption	coordinator	perf-hill	pending	docs	P2 qualification and rollback no rollout

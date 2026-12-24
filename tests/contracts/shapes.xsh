@@ -29,7 +29,8 @@ test nested_expressions_keep_their_shape { |_|
 
 test snapshots_keep_earlier_pages { |_|
   let format = page.PageFormat(page_size: 4096, usable_size: 4096)
-  var current = page.Snapshot(path: null, format:, page_count: 1, overlay: {}, frames: {}, wal_path: null)
+  let base = page.Generation(change_counter: 1, page_count: 1, wal_salt: null, wal_frame: 0)
+  var current = page.Snapshot(path: null, base:, format:, page_count: 1, overlay: {}, frames: {}, wal_path: null)
   current.overlay["1"] = bytes.from_text("before")
   let savepoint = current
   current.overlay["1"] = bytes.from_text("after")
