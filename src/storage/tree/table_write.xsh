@@ -140,8 +140,8 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
   check_interior_order(cells, number)?
   let n = cells.len()
   let right = decoded.right_child ?? 0
-  if n == 0 or right <= 0 {
-    return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no cells or no right child"))
+  if right <= 0 {
+    return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))
   }
   var j = n
   for i in range(n) {
@@ -297,8 +297,8 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
   check_interior_order(cells, number)?
   let n = cells.len()
   let right = decoded.right_child ?? 0
-  if n == 0 or right <= 0 {
-    return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no cells or no right child"))
+  if right <= 0 {
+    return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))
   }
   var j = n
   for i in range(n) {
@@ -359,6 +359,9 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     }
     Gone => {
       let freed = space.free(step.snapshot, child, limits)?
+      if n == 0 {
+        return Ok(DeleteStep(snapshot: freed, removed: true, kind: Gone, adopt: 0, max_changed: true, max_after: 0))
+      }
       var updated: List[pagecodec.TableInteriorCell] = []
       var new_right = right
       var page_max_changed = false

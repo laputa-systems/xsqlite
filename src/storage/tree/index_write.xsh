@@ -137,7 +137,13 @@ export proc delete(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPa
       if !step.has_split { return Ok(step.snapshot) }
       promote_root_split(step.snapshot, root, step.split_right, step.promoted, limits)
     }
-    Gone => collapse_root(step.snapshot, root, limits)
+    Gone => {
+      let decoded = read_decoded(step.snapshot, root)?
+      match decoded.kind {
+        pagecodec.LeafIndex => Ok(step.snapshot)
+        else => collapse_root(step.snapshot, root, limits)
+      }
+    }
   }
 }
 
@@ -595,8 +601,8 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
   let cells = interior_cells_of(decoded.cells, number)?
   let n = cells.len()
   let right = decoded.right_child ?? 0
-  if n == 0 or right <= 0 {
-    return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no cells or no right child"))
+  if right <= 0 {
+    return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
   let records = interior_records(snapshot, number, cells, keys, bounds)?
   var j = n
@@ -753,8 +759,8 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
   let cells = interior_cells_of(decoded.cells, number)?
   let n = cells.len()
   let right = decoded.right_child ?? 0
-  if n == 0 or right <= 0 {
-    return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no cells or no right child"))
+  if right <= 0 {
+    return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
   let records = interior_records(snapshot, number, cells, keys, bounds)?
   var j = n
@@ -787,6 +793,11 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
   match step.kind {
     Unchanged => Ok(unchanged_step(step.snapshot))
     Gone => {
+      if n == 0 {
+        let freed = space.free(step.snapshot, child, limits)?
+        let written = write_page(freed, number, leaf_page_content([]), limits)?
+        return Ok(gone_step(written))
+      }
       let fix = fix_empty_child(step.snapshot, number, keys, cells, records, right, bounds, j, limits)?
       finish_fixed_parent(fix.snapshot, number, fix, limits)
     }
@@ -901,16 +912,25 @@ proc extract_max(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
       let cells = interior_cells_of(decoded.cells, number)?
       let n = cells.len()
       let right = decoded.right_child ?? 0
-      if n == 0 or right <= 0 {
-        return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no cells or no right child"))
+      if right <= 0 {
+        return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
       }
       check_child(snapshot, number, right, f"index interior child page {right} is invalid")?
       let records = interior_records(snapshot, number, cells, keys, bounds)?
-      let child_bounds = KeyBounds(has_lo: true, lo: records[n - 1], has_hi: bounds.has_hi, hi: bounds.hi)
+      let child_bounds = if n == 0 {
+        bounds
+      } else {
+        KeyBounds(has_lo: true, lo: records[n - 1], has_hi: bounds.has_hi, hi: bounds.hi)
+      }
       let step = extract_max(snapshot, right, keys, child_bounds, depth + 1, limits)?
       match step.kind {
         Unchanged => Err(failure.DbError.Corrupt(page: number, message: "index subtree has no maximum entry"))
         Gone => {
+          if n == 0 {
+            let freed = space.free(step.snapshot, right, limits)?
+            let written = write_page(freed, number, leaf_page_content([]), limits)?
+            return Ok(Extracted(snapshot: written, payload: step.payload, values: step.values, kind: Gone, has_split: false, split_right: 0, promoted: zero_payload()))
+          }
           let fix = fix_empty_child(step.snapshot, number, keys, cells, records, right, bounds, n, limits)?
           if fix.cells.len() == 0 {
             var none: List[pagecodec.IndexInteriorCell] = []
