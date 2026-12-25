@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs make check, interop, differential, controls and conformance on Linux musl amd64 and arm64
-# inside a pinned Alpine container, using the pinned tools for each target, and writes a receipt.
+# Runs make check, interop, differential, controls and conformance on Linux musl in a pinned
+# Alpine container, using the pinned tools for each target, and writes a receipt. With no
+# arguments it tests the host architecture; pass amd64 and/or arm64 to select targets.
 set -eu
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -17,10 +18,17 @@ fail() {
     exit 1
 }
 
+HOST_ARCH=$(uname -m)
+case "$HOST_ARCH" in
+    arm64|aarch64) host=arm64 ;;
+    x86_64|amd64) host=amd64 ;;
+    *) host=$HOST_ARCH ;;
+esac
+
 if [ "$#" -gt 0 ]; then
     ARCHES=$*
 else
-    ARCHES="amd64 arm64"
+    ARCHES=$host
 fi
 for arch in $ARCHES; do
     case "$arch" in
@@ -40,17 +48,14 @@ fi
 
 COMMIT=$(git -C "$ROOT" rev-parse --verify "$REVISION^{commit}") || fail "unknown revision $REVISION"
 ADAPTER_STAMP=$(cat "$ROOT/dev/oracle/adapter.c" "$ROOT/dev/oracle/build.sh" | PATH="$PATH:/sbin" sha256sum | awk '{print $1}')
-HOST_ARCH=$(uname -m)
-case "$HOST_ARCH" in
-    arm64|aarch64) host=arm64 ;;
-    x86_64|amd64) host=amd64 ;;
-    *) host=$HOST_ARCH ;;
-esac
 mkdir -p "$RECEIPT_DIR"
 
 CONTAINER_SCRIPT=$(cat <<'EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+if [ "$EMULATED" = no ] && grep -qi 'QEMU Virtual CPU' /proc/cpuinfo 2>/dev/null; then
+    EMULATED=yes
+fi
 receipt=/out/$ARCH.tsv
 results=/tmp/results.tsv
 : > "$results"
