@@ -27,7 +27,7 @@ space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh
 table-write	C	space,read-tree	landed	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
 index-write	C	space,read-tree	landed	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
 integrity	C	catalog	landed	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
-expr	B	parser,values	active	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
+expr	B	parser,values	landed	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
 fn-scalar	B	values	landed	src/rel/functions/scalar.xsh,tests/rel/functions/scalar_reference.xsh	xsh tests/rel/functions/scalar_reference.xsh
 fn-date	B	values	landed	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
 fn-json	B	values	pending	src/rel/functions/json.xsh,tests/rel/functions/json_reference.xsh	xsh tests/rel/functions/json_reference.xsh
