@@ -36,7 +36,7 @@ op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_refe
 op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
 op-window	B	fn-aggregate,op-sort	landed	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
-select-join	B	select-core	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
+select-join	B	select-core	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
@@ -58,7 +58,7 @@ fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
 wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
 fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
-vfs	D	file-handle,fault-model	pending	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
+vfs	D	file-handle,fault-model	active	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
 locks	D	vfs	pending	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
 pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
 rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
