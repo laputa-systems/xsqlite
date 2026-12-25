@@ -15,7 +15,7 @@ census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts,census-run	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
 file-handle	coordinator	toolchain	landed	tools.toml,dev/probes/	make probes
 shared-map	coordinator	file-handle,shm	blocked	tools.toml,dev/probes/	make probes
-linux	F	harness	active	dev/linux/	sh dev/linux/run.sh
+linux	F	harness	landed	dev/linux/	sh dev/linux/run.sh
 packs-query	F	harness	landed	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
 packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
 packs-schema	F	harness	pending	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
