@@ -52,7 +52,7 @@ conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/
 foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
 triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
 pragma	E	engine,integrity	pending	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
-fts-tokenizer	B	values	pending	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
+fts-tokenizer	B	values	active	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	pending	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
 fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.sh both fts_match fts_write
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
