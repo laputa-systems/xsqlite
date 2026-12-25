@@ -34,7 +34,7 @@ fn-json	B	values	pending	src/rel/functions/json.xsh,tests/rel/functions/json_ref
 fn-aggregate	B	values	landed	src/rel/functions/aggregate.xsh,tests/rel/functions/aggregate_reference.xsh	xsh tests/rel/functions/aggregate_reference.xsh
 op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_reference.xsh	xsh tests/rel/operators/sort_reference.xsh
 op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
-op-window	B	fn-aggregate,op-sort	active	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
+op-window	B	fn-aggregate,op-sort	landed	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
 select-join	B	select-core	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
