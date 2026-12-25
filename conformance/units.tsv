@@ -18,7 +18,7 @@ shared-map	coordinator	file-handle,shm	blocked	tools.toml,dev/probes/	make probe
 linux	F	harness	landed	dev/linux/	sh dev/linux/run.sh
 packs-query	F	harness	landed	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
 packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
-packs-schema	F	harness	active	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
+packs-schema	F	harness	landed	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
 packs-functions	F	harness	pending	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
 packs-fts	F	harness	pending	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
 grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
