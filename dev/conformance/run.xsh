@@ -706,8 +706,12 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
   var applicable = 0
   for record in records {
     if sqllogictest.is_skipped(record.conditions, engine) {
-      if applicable >= record_start and (record_end < 0 or applicable < record_end) {
-        skipped += 1
+      if applicable >= record_start {
+        if record_end < 0 {
+          skipped += 1
+        } else if applicable < record_end {
+          skipped += 1
+        }
       }
       continue
     }
@@ -719,7 +723,9 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       break
     }
     if applicable < record_start {
-      if prefix_statements and record.kind == "statement" {
+      var replaying = prefix_statements
+      if record.kind != "statement" { replaying = false }
+      if replaying {
         let prefix_hex = bytes.from_text(record.sql).hex()
         let prefix_sent = proto_send(handle, f"exec\tmain\t{prefix_hex}")
         if let Err(error) = prefix_sent {
@@ -736,8 +742,10 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       applicable += 1
       continue
     }
-    if record_end >= 0 and applicable >= record_end {
-      break
+    if record_end >= 0 {
+      if applicable >= record_end {
+        break
+      }
     }
     applicable += 1
     let now_result = time.monotonic()
@@ -1073,7 +1081,10 @@ pure not_run_eval() -> Eval {
 
 let main_clock = time.monotonic()
 var main_started = 0
-if let Ok(value) = main_clock { main_started = value }
+match main_clock {
+  Ok(value) => { main_started = value },
+  Err(_) => {},
+}
 
 var driver_kind = ""
 var out_arg = ""
@@ -1148,13 +1159,14 @@ if driver_kind != "oracle" and driver_kind != "native" {
 }
 
 let inventory_path = if inventory_arg == "" { p"conformance/cases.tsv" } else { fp"{inventory_arg}" }
-let loaded = read_inventory(inventory_path)
-if let Err(error) = loaded {
-  eprint f"run: {error}"
-  exit 1
-}
 var rows: List[InvRow] = []
-if let Ok(value) = loaded { rows = value }
+match read_inventory(inventory_path) {
+  Ok(value) => { rows = value },
+  Err(error) => {
+    eprint f"run: {error}"
+    exit 1
+  },
+}
 if rows.len() == 0 {
   eprint f"run: inventory has no rows: {inventory_path.display()}"
   exit 1
@@ -1162,13 +1174,14 @@ if rows.len() == 0 {
 var corpus_revision = rows[0].source_revision
 if corpus_revision == "" { corpus_revision = DEFAULT_REVISION }
 
-let corpus_result = find_corpus(corpus_arg)
-if let Err(error) = corpus_result {
-  eprint f"run: {error}"
-  exit 1
-}
 var corpus_root = p"."
-if let Ok(value) = corpus_result { corpus_root = value }
+match find_corpus(corpus_arg) {
+  Ok(value) => { corpus_root = value },
+  Err(error) => {
+    eprint f"run: {error}"
+    exit 1
+  },
+}
 
 var selected: List[InvRow] = []
 if select_all {
@@ -1216,20 +1229,23 @@ if driver_kind == "oracle" {
   if !(native_entry.exists() ?? false) { missing_entry = true }
 }
 
-let revision_result = engine_info(driver_kind, driver)
-if let Err(error) = revision_result {
-  eprint f"run: {error}"
-  exit 1
-}
 var engine_revision = ""
-if let Ok(value) = revision_result { engine_revision = value }
-
-let errors_result = read_expected_errors(p"conformance/expected_errors.tsv")
-if let Err(error) = errors_result {
-  eprint f"run: {error}"
-  exit 1
+match engine_info(driver_kind, driver) {
+  Ok(value) => { engine_revision = value },
+  Err(error) => {
+    eprint f"run: {error}"
+    exit 1
+  },
 }
-let expected_errors = errors_result ?? []
+
+var expected_errors: List[ExpectedError] = []
+match read_expected_errors(p"conformance/expected_errors.tsv") {
+  Ok(value) => { expected_errors = value },
+  Err(error) => {
+    eprint f"run: {error}"
+    exit 1
+  },
+}
 
 let timeout = timeout_ms * 1ms
 let db_dir = p".work/tmp/conformance" / driver_kind
@@ -1281,15 +1297,19 @@ for row in rows {
               f"{evaluated.unsupported}", f"{evaluated.divergent}", f"{evaluated.limited}", tsv_safe(evaluated.detail)].join("\t")
   report_lines += [line]
 }
-let prepared = out_path.parent().mkdir()
-if let Err(error) = prepared {
-  eprint f"run: cannot create report directory: {error.message}"
-  exit 1
+match out_path.parent().mkdir() {
+  Ok(_) => {},
+  Err(error) => {
+    eprint f"run: cannot create report directory: {error.message}"
+    exit 1
+  },
 }
-let written = out_path.write_atomic(report_lines.join("\n") + "\n")
-if let Err(error) = written {
-  eprint f"run: cannot write report: {error.message}"
-  exit 1
+match out_path.write_atomic(report_lines.join("\n") + "\n") {
+  Ok(_) => {},
+  Err(error) => {
+    eprint f"run: cannot write report: {error.message}"
+    exit 1
+  },
 }
 print f"run: driver={driver_kind} rows={rows.len()} selected={selected_count} report={out_path.display()}"
 for {key, value} in outcome_counts {
