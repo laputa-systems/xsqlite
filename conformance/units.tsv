@@ -60,7 +60,7 @@ wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xs
 fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
 vfs	D	file-handle,fault-model	landed	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
 locks	D	vfs	landed	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
-pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
+pager	D	locks,space	active	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
 rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
 file-engine	E	engine,rollback	pending	src/api/,src/cli/,tests/api/	xsh tests/api/file_reference.xsh
 wal-read	D	wal-format,locks,shm,shared-map	pending	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
