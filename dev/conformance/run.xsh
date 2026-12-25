@@ -44,6 +44,7 @@ type ReportRow = {
   passed: Int,
   unsupported: Int,
   divergent: Int,
+  limited: Int,
   detail: Str
 }
 
@@ -54,6 +55,7 @@ type Eval = {
   passed: Int,
   unsupported: Int,
   divergent: Int,
+  limited: Int,
   detail: Str
 }
 
@@ -61,7 +63,7 @@ type ExpectedError = {id: Str, line: Int, message: Str}
 type DriverConfig = {kind: Str, target: Path, argv: List[Str]}
 type ProtoRead = {line: Str?, total: Int}
 type SimpleEnd = {errored: Bool, message: Str, total: Int}
-type ExecResult = {errored: Bool, message: Str, column_counts: List[Int], rows: List[List[Str]], total: Int}
+type ExecResult = {errored: Bool, message: Str, extended: Int, column_counts: List[Int], rows: List[List[Str]], total: Int}
 type RenderedRow = {key: Str, cells: List[Str]}
 type Canary = {a: Int, b: Int, expected: Int}
 
@@ -396,7 +398,7 @@ proc map_process(error: ProcessError) -> RunError {
 
 pure make_eval(outcome: Str, executed: Int, skipped: Int, passed: Int, unsupported: Int, divergent: Int, detail: Str) -> Eval {
   Eval(outcome: outcome, executed: executed, skipped: skipped, passed: passed,
-       unsupported: unsupported, divergent: divergent, detail: detail)
+       unsupported: unsupported, divergent: divergent, limited: 0, detail: detail)
 }
 
 pure canary_for(row: InvRow) -> Canary {
@@ -492,6 +494,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
   var total = start_total
   var errored = false
   var message = ""
+  var extended_code = 0
   var column_counts: List[Int] = []
   var rows: List[List[Str]] = []
   var in_block = false
@@ -511,7 +514,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
       if in_block {
         return Err(RunError.Crashed(message: "driver ended result block without done"))
       }
-      return Ok(ExecResult(errored: errored, message: message,
+      return Ok(ExecResult(errored: errored, message: message, extended: extended_code,
                            column_counts: column_counts, rows: rows, total: total))
     }
     let fields = line.split(separator: "\t")
@@ -567,6 +570,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
       }
       errored = true
       message = decoded ?? ""
+      if let Ok(number) = extended { extended_code = number }
       in_block = false
     } else {
       return Err(RunError.Crashed(message: f"unknown driver line: {clip(line, 120)}"))
@@ -657,12 +661,13 @@ proc read_expected_errors(path: Path) -> Result[List[ExpectedError], Str] {
 }
 
 proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogictest.SlqRecord], errors: List[ExpectedError], engine: Str,
-                     db_path: Path, timeout_ms: Int, output_limit: Int) -> Eval {
+                     db_path: Path, timeout_ms: Int, output_limit: Int, record_start: Int, record_end: Int, prefix_statements: Bool) -> Eval {
   var executed = 0
   var skipped = 0
   var passed = 0
   var unsupported = 0
   var divergent = 0
+  var limited = 0
   var details: List[Str] = []
   var total = 0
   var threshold = 8
@@ -698,9 +703,12 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     return make_eval("crashed", executed, skipped, passed, unsupported, divergent, f"open main failed: {opened.message}")
   }
 
+  var applicable = 0
   for record in records {
     if sqllogictest.is_skipped(record.conditions, engine) {
-      skipped += 1
+      if applicable >= record_start and (record_end < 0 or applicable < record_end) {
+        skipped += 1
+      }
       continue
     }
     if record.kind == "hash-threshold" {
@@ -710,6 +718,28 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     if record.kind == "halt" {
       break
     }
+    if applicable < record_start {
+      if prefix_statements and record.kind == "statement" {
+        let prefix_hex = bytes.from_text(record.sql).hex()
+        let prefix_sent = proto_send(handle, f"exec\tmain\t{prefix_hex}")
+        if let Err(error) = prefix_sent {
+          abort_process(handle)
+          return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+        }
+        let prefix_read = read_exec_response(handle, total, output_limit)
+        if let Err(error) = prefix_read {
+          abort_process(handle)
+          return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+        }
+        if let Ok(value) = prefix_read { total = value.total }
+      }
+      applicable += 1
+      continue
+    }
+    if record_end >= 0 and applicable >= record_end {
+      break
+    }
+    applicable += 1
     let now_result = time.monotonic()
     var now = started
     if let Ok(value) = now_result { now = value }
@@ -729,7 +759,7 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       abort_process(handle)
       return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
     }
-    var response = ExecResult(errored: false, message: "", column_counts: [], rows: [], total: total)
+    var response = ExecResult(errored: false, message: "", extended: 0, column_counts: [], rows: [], total: total)
     if let Ok(value) = response_result { response = value }
     total = response.total
 
@@ -744,6 +774,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       } else if response.errored {
         if contains_unsupported(response.message) {
           unsupported += 1
+        } else if response.extended == 7 {
+          limited += 1
         } else {
           divergent += 1
         }
@@ -773,6 +805,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     if response.errored {
       if contains_unsupported(response.message) {
         unsupported += 1
+      } else if response.extended == 7 {
+        limited += 1
       } else {
         divergent += 1
       }
@@ -891,13 +925,14 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     return make_eval("crashed", executed, skipped, passed, unsupported, divergent, f"driver exited with status {exit_code}")
   }
   let joined = details.join(" | ")
-  let outcome = if divergent > 0 { "divergent" } else if unsupported > 0 { "unsupported" } else if executed == 0 { "unsupported" } else { "pass" }
-  let detail = if executed == 0 and divergent == 0 and unsupported == 0 { "no applicable records" } else { clip(joined, 8000) }
-  make_eval(outcome, executed, skipped, passed, unsupported, divergent, detail)
+  let outcome = if divergent > 0 { "divergent" } else if limited > 0 { "limited" } else if unsupported > 0 { "unsupported" } else if executed == 0 { "unsupported" } else { "pass" }
+  let detail = if executed == 0 and divergent == 0 and unsupported == 0 and limited == 0 { "no applicable records" } else { clip(joined, 8000) }
+  Eval(outcome: outcome, executed: executed, skipped: skipped, passed: passed, unsupported: unsupported, divergent: divergent, limited: limited, detail: detail)
 }
 
 proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[ExpectedError], engine: Str,
-                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path, in_memory: Bool) -> Eval {
+                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path, in_memory: Bool,
+                   record_start: Int, record_end: Int, prefix_statements: Bool) -> Eval {
   let parsed = sqllogictest.parse_file(path)
   if let Err(error) = parsed {
     return make_eval("crashed", 0, 0, 0, 0, 0, clip(f"parse: {sqllogictest.describe_error(error)}", 300))
@@ -914,7 +949,7 @@ proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[E
   let command = process.command_argv(driver.target, driver.argv)
   let spawned = process.spawn_duplex(command, timeout)
   match spawned {
-    Ok(handle) => run_with_handle(handle, row, records, errors, engine, db_path, timeout_ms, output_limit)
+    Ok(handle) => run_with_handle(handle, row, records, errors, engine, db_path, timeout_ms, output_limit, record_start, record_end, prefix_statements)
     Err(error) => {
       let mapped = map_process(error)
       make_eval(error_outcome(mapped), 0, 0, 0, 0, 0, clip(error_message(mapped), 300))
@@ -1050,18 +1085,32 @@ var in_memory = false
 var timeout_ms = DEFAULT_FILE_TIMEOUT_MS
 var output_limit = DEFAULT_OUTPUT_LIMIT
 var engine_name = DEFAULT_ENGINE_NAME
+var record_start = 0
+var record_end = -1
+var prefix_statements = false
 var index = 0
 while index < args.len() {
   let arg = args[index]
   if arg == "--driver" or arg == "--out" or arg == "--inventory" or arg == "--corpus"
-     or arg == "--select" or arg == "--file-timeout-ms" or arg == "--output-limit" or arg == "--engine-name" {
+     or arg == "--select" or arg == "--file-timeout-ms" or arg == "--output-limit" or arg == "--engine-name"
+     or arg == "--records" {
     if index + 1 >= args.len() {
       eprint f"run: {arg} needs a value"
       exit 2
     }
     let value = args[index + 1]
     index += 2
-    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--file-timeout-ms" {
+    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--records" {
+      let parts = value.split(separator: ":")
+      let start_value = if parts.len() == 2 { parts[0].parse_int() ?? -1 } else { -1 }
+      let end_value = if parts.len() == 2 { parts[1].parse_int() ?? -2 } else { -2 }
+      if start_value < 0 or end_value <= start_value {
+        eprint f"run: --records must be START:END with 0 <= START < END: {value}"
+        exit 2
+      }
+      record_start = start_value
+      record_end = end_value
+    } else if arg == "--file-timeout-ms" {
       let parsed = value.parse_int() ?? -1
       if parsed <= 0 {
         eprint f"run: --file-timeout-ms must be positive: {value}"
@@ -1076,6 +1125,9 @@ while index < args.len() {
       }
       output_limit = parsed
     }
+  } else if arg == "--prefix-statements" {
+    prefix_statements = true
+    index += 1
   } else if arg == "--memory" {
     in_memory = true
     index += 1
@@ -1083,7 +1135,7 @@ while index < args.len() {
     select_all = true
     index += 1
   } else if arg == "--help" {
-    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--memory] [--file-timeout-ms N] [--output-limit N]"
+    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--memory] [--file-timeout-ms N] [--output-limit N] [--records START:END] [--prefix-statements]"
     exit 0
   } else {
     eprint f"run: unknown argument: {arg}"
@@ -1196,7 +1248,7 @@ for row in selected {
     results[row.path] = make_eval("crashed", 0, 0, 0, 0, 0, f"missing corpus file: {row.path}")
     continue
   }
-  let evaluated = evaluate_file(row, file_path, driver, expected_errors, engine_name, timeout, timeout_ms, output_limit, db_dir, in_memory)
+  let evaluated = evaluate_file(row, file_path, driver, expected_errors, engine_name, timeout, timeout_ms, output_limit, db_dir, in_memory, record_start, record_end, prefix_statements)
   results[row.path] = evaluated
   print f"run: file {row.id} outcome={evaluated.outcome} executed={evaluated.executed} passed={evaluated.passed} divergent={evaluated.divergent}"
 }
@@ -1208,7 +1260,7 @@ var report_lines: List[Str] = [
   f"# engine_revision\t{tsv_safe(engine_revision)}",
   f"# corpus_revision\t{tsv_safe(corpus_revision)}",
   f"# driver\t{tsv_safe(driver_description)}",
-  "# id\tpath\tdisposition\tunit\tcapability\toutcome\texecuted\tskipped\tpassed\tunsupported\tdivergent\tdetail"
+  "# id\tpath\tdisposition\tunit\tcapability\toutcome\texecuted\tskipped\tpassed\tunsupported\tdivergent\tlimited\tdetail"
 ]
 var outcome_counts: Map[Int] = {}
 var selected_count = 0
@@ -1226,7 +1278,7 @@ for row in rows {
   outcome_counts[evaluated.outcome] = (outcome_counts.get(evaluated.outcome) ?? 0) + 1
   let line = [row.id, row.path, row.disposition, row.unit, row.capability, evaluated.outcome,
               f"{evaluated.executed}", f"{evaluated.skipped}", f"{evaluated.passed}",
-              f"{evaluated.unsupported}", f"{evaluated.divergent}", tsv_safe(evaluated.detail)].join("\t")
+              f"{evaluated.unsupported}", f"{evaluated.divergent}", f"{evaluated.limited}", tsv_safe(evaluated.detail)].join("\t")
   report_lines += [line]
 }
 let prepared = out_path.parent().mkdir()

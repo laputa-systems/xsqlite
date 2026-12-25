@@ -1,0 +1,5 @@
+# Large smoke corpus files split into fixed record ranges; each partition replays the preceding statements only.
+# One slt id per line; see dev/conformance/partitions.xsh.
+slt:select3
+slt:select4
+slt:select5

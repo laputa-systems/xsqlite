@@ -33,6 +33,9 @@ while [ "$i" -lt "$SHARDS" ]; do
     part="$OUT/smoke-$i.tsv"
     if [ -s "$OUT/smoke-$i.ids" ]; then
         [ -s "$part" ] || { echo "score: no report for smoke shard $i" >&2; cat "$OUT/smoke-$i.log" >&2; exit 1; }
+        while read -r id; do
+            grep -qF "$id	" "$part" || { echo "score: smoke shard $i report lacks $id" >&2; cat "$OUT/smoke-$i.log" >&2; exit 1; }
+        done < "$OUT/smoke-$i.ids"
         if [ "$first" = 1 ]; then
             grep '^#' "$part" > "$OUT/native.tsv" || true
             first=0
@@ -44,11 +47,22 @@ done
 [ -s "$OUT/native.tsv" ] || { cat "$OUT/native.log" >&2; exit 1; }
 REPORTS=$OUT/native.tsv
 INVENTORIES=conformance/cases.tsv
+PACK_JOBS=${SCORE_PACK_JOBS:-4}
+rm -f "$OUT"/packs/*.native.tsv "$OUT"/packs/*.log
+packs=""
 for file in tests/packs/*.test; do
     [ -f "$file" ] || continue
-    pack=$(basename "$file" .test)
-    rm -f "$OUT/packs/$pack.native.tsv"
-    sh dev/conformance/pack.sh native "$pack" >> "$OUT/native.log" 2>&1 || true
+    packs="$packs $(basename "$file" .test)"
+done
+running=0
+for pack in $packs; do
+    sh dev/conformance/pack.sh native "$pack" > "$OUT/packs/$pack.log" 2>&1 &
+    running=$((running + 1))
+    if [ "$running" -ge "$PACK_JOBS" ]; then wait; running=0; fi
+done
+wait
+for pack in $packs; do
+    cat "$OUT/packs/$pack.log" >> "$OUT/native.log" 2>/dev/null || true
     [ -s "$OUT/packs/$pack.native.tsv" ] || { echo "score: no report for $pack" >&2; exit 1; }
     REPORTS="$REPORTS $OUT/packs/$pack.native.tsv"
     INVENTORIES="$INVENTORIES $OUT/packs/$pack.inventory.tsv"
@@ -57,11 +71,18 @@ done
 cat $INVENTORIES > "$OUT/inventory.tsv"
 # shellcheck disable=SC2086
 cat $REPORTS > "$OUT/reports.tsv"
+.work/tools/xsh dev/conformance/manifest.xsh > "$OUT/manifest.tsv"
+awk -f dev/conformance/account.awk "$OUT/manifest.tsv" "$OUT/reports.tsv" > "$OUT/score.raw.tsv"
 {
-    printf '# id\tpassed\ttotal\n'
-    awk 'BEGIN { FS = OFS = "\t" } /^#/ { next }
-        FNR == NR { total[$1] = $5 + $6; next }
-        $6 == "not-run" { next }
-        { finished = ($6 == "pass" || $6 == "divergent" || $6 == "unsupported") && $7 > 0; print $1, (finished ? $9 : 0), (finished ? $7 : total[$1]) }' "$OUT/inventory.tsv" "$OUT/reports.tsv" | LC_ALL=C sort
+    head -n 1 "$OUT/score.raw.tsv"
+    tail -n +2 "$OUT/score.raw.tsv" | LC_ALL=C sort
 } > "$OUT/score.tsv"
-awk -F '\t' '!/^#/ { passed += $2; total += $3; files++; if ($2 == $3) whole++ } END { printf "score: %d of %d native records, %d of %d files whole; smoke corpus and packs only, not C6\n", passed, total, whole, files }' "$OUT/score.tsv"
+awk -F '\t' '!/^#/ { passed += $2; total += $3; files++; if ($2 == $3) whole++; cls[$4]++ }
+    END {
+        classes = ""
+        split("pass partial divergent unsupported limited timeout crashed missing", names, " ")
+        for (i = 1; i <= 8; i++) { if (cls[names[i]] > 0) classes = classes (classes == "" ? "" : ", ") names[i] "=" cls[names[i]] }
+        if (classes == "") classes = "none"
+        pct = total > 0 ? passed * 100.0 / total : 0
+        printf "score: %d of %d native records (%.1f%%), %d of %d files whole; classes: %s; smoke corpus and packs only, not C6\n", passed, total, pct, whole, files, classes
+    }' "$OUT/score.tsv"

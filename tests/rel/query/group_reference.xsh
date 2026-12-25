@@ -1349,8 +1349,6 @@ proc main() {
     RefusalCase(sql: "SELECT '{\"a\":1}' ->> '$.a'", feature: "json function"),
     RefusalCase(sql: "SELECT jsonb_group_array(qty) FROM sales", feature: "json function"),
     RefusalCase(sql: "SELECT jsonb_group_object(product, qty) FROM sales", feature: "json function"),
-    RefusalCase(sql: "SELECT 1 UNION SELECT 2", feature: "compound select"),
-    RefusalCase(sql: "SELECT 1 UNION ALL SELECT 2", feature: "compound select"),
     RefusalCase(sql: "WITH c AS (SELECT 1) SELECT * FROM c", feature: "common table expression"),
     RefusalCase(sql: "SELECT * FROM json_tree('{}')", feature: "table-valued function"),
     RefusalCase(sql: "SELECT * FROM generate_series(1,2)", feature: "table-valued function"),

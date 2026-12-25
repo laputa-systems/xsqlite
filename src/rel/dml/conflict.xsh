@@ -2561,7 +2561,11 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
       Err(error) => {
         match error {
           foreign_key.FkEnforcementError.Rejected {cause, deferred_commit} => {
-            let keep_rowid = if deferred_commit { last_rowid } else { connection.last_rowid }
+            let multiwrite = insert_is_multiwrite(insert, source_rows.len())
+            let keep_rowid = match cause {
+              failure.DbError.Constraint {..} => if deferred_commit or multiwrite { last_rowid } else { connection.last_rowid },
+              else => connection.last_rowid,
+            }
             return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, keep_rowid), cause: cause))
           },
         }

@@ -14,7 +14,7 @@ census-run	E	census-traces	landed	dev/inventory/	sh dev/inventory/fetch.sh
 census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts,census-run	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
 file-handle	coordinator	toolchain	landed	tools.toml,dev/probes/	make probes
-shared-map	coordinator	file-handle,shm	active	tools.toml,dev/probes/	make probes && sh dev/shm/run.sh
+shared-map	coordinator	file-handle,shm	landed	tools.toml,dev/probes/	make probes && sh dev/shm/run.sh
 linux	F	harness	landed	dev/linux/	sh dev/linux/run.sh
 packs-query	F	harness	landed	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
 packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
@@ -39,9 +39,9 @@ select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/que
 select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
-select-compound	B	select-core,op-compound	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
+select-compound	B	select-core,op-compound	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
-select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
+select-window	B	select-group,op-window	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
 ddl-create	E	catalog,table-write,index-write	landed	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
 ddl-change	E	ddl-create	landed	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh

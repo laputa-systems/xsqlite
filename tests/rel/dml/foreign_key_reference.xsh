@@ -341,7 +341,7 @@ proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[Nati
         let result = StepResult(ok: false, code: 1, message: "cannot start a transaction within a transaction", fields: [], columns: [], rows: [])
         Ok(NativeStep(result: result, connection: connection))
       } else {
-        let frame = conn.SavepointFrame(name: "", snapshot: connection.snapshot, schema: connection.schema)
+        let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
         var next = connection
         next.state = transaction.ReadTransaction
         next.savepoints = [frame]
@@ -391,7 +391,7 @@ proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[Nati
       }
     },
     ast.Savepoint(name) => {
-      let frame = conn.SavepointFrame(name: name, snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema)
       var frames = connection.savepoints
       frames += [frame]
       var next = connection
