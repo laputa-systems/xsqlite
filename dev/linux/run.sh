@@ -167,6 +167,7 @@ for arch in $ARCHES; do
     mkdir -p "$scratch/src" "$scratch/cache/tools" "$scratch/cache/src" "$scratch/cache/oracle"
     git -C "$ROOT" archive "$COMMIT" | tar -x -C "$scratch/src"
     git init -q "$scratch/src"
+    mkdir -p "$scratch/src/.work/tools" "$scratch/src/.work/src" "$scratch/src/.work/oracle" "$scratch/src/.work/tmp"
 
     stamp_file=$scratch/cache/oracle/adapter.stamp
     cached=$(cat "$stamp_file" 2>/dev/null) || cached=
