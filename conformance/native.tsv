@@ -1,6 +1,9 @@
 # id	passed	total
 pack:fts_match	0	192
 pack:fts_write	0	144
+pack:function_date	0	63
+pack:function_json	0	141
+pack:function_scalar	0	225
 pack:query_aggregate	0	103
 pack:query_compound	0	112
 pack:query_cte	0	100
