@@ -1,0 +1,143 @@
+##! Scalar function dispatch for the query executor over the scalar and date modules, refusing aggregate, window and JSON functions by name.
+
+use src.contracts.failure
+use src.contracts.relation
+use src.contracts.value
+use src.rel.functions.date
+use src.rel.functions.scalar
+
+const JSON_NAMES = [
+  "json", "json_array", "json_array_length", "json_error_position", "json_extract",
+  "json_group_array", "json_group_object", "json_insert", "json_object", "json_patch",
+  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_tree",
+  "json_type", "json_valid", "jsonb", "jsonb_array", "jsonb_extract", "jsonb_group_array",
+  "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove",
+  "jsonb_replace", "jsonb_set", "->", "->>",
+]
+
+const WINDOW_NAMES = [
+  "row_number", "rank", "dense_rank", "ntile", "lag", "lead", "first_value",
+  "last_value", "nth_value", "percent_rank", "cume_dist",
+]
+
+const AGGREGATE_NAMES = [
+  "count", "sum", "total", "avg", "group_concat", "string_agg",
+]
+
+pure ascii_fold(text: Str) -> Str {
+  var codes: List[Int] = []
+  var index = 0
+  let length = text.byte_len()
+  while index < length {
+    var byte = text.byte_at(index) ?? 0
+    if byte >= 65 and byte <= 90 { byte += 32 }
+    codes += [byte]
+    index += 1
+  }
+  let packed = bytes.from_ints(codes) ?? b""
+  packed.utf8() ?? text
+}
+
+pure name_in(names: List[Str], name: Str) -> Bool {
+  for item in names {
+    if item == name { return true }
+  }
+  false
+}
+
+pure wrong_arguments(name: Str) -> failure.DbError {
+  failure.DbError.Sql(message: f"wrong number of arguments to function {name}()")
+}
+
+pure unsupported_aggregate(name: Str) -> failure.DbError {
+  failure.DbError.Unsupported(feature: "aggregate function", message: f"aggregate function {name} is not supported")
+}
+
+pure unsupported_window(name: Str) -> failure.DbError {
+  failure.DbError.Unsupported(feature: "window function", message: f"window function {name} is not supported")
+}
+
+pure unsupported_json(name: Str) -> failure.DbError {
+  failure.DbError.Unsupported(feature: "json function", message: f"JSON function {name} is not supported")
+}
+
+pure check_scalar_arity(name: Str, lower: Str, argc: Int) -> Result[Unit, failure.DbError] {
+  var ok = false
+  if lower == "abs" or lower == "hex" or lower == "length" or lower == "lower" or lower == "upper" or lower == "octet_length" or lower == "quote" or lower == "randomblob" or lower == "typeof" or lower == "zeroblob" {
+    ok = argc == 1
+  } else if lower == "char" {
+    ok = true
+  } else if lower == "coalesce" {
+    ok = argc >= 2
+  } else if lower == "ifnull" {
+    ok = argc == 2
+  } else if lower == "iif" or lower == "if" {
+    ok = argc >= 2
+  } else if lower == "instr" or lower == "nullif" {
+    ok = argc == 2
+  } else if lower == "min" or lower == "max" {
+    ok = argc >= 2
+  } else if lower == "ltrim" or lower == "rtrim" or lower == "trim" or lower == "round" {
+    ok = argc == 1 or argc == 2
+  } else if lower == "replace" {
+    ok = argc == 3
+  } else if lower == "substr" or lower == "substring" {
+    ok = argc == 2 or argc == 3
+  } else if lower == "sqlite_version" or lower == "changes" or lower == "total_changes" or lower == "last_insert_rowid" {
+    ok = argc == 0
+  } else if lower == "like" {
+    ok = argc == 2 or argc == 3
+  } else if lower == "glob" {
+    ok = argc == 2
+  }
+  if ok { Ok(()) } else { Err(wrong_arguments(name)) }
+}
+
+pure is_scalar_name(name: Str) -> Bool {
+  let names = [
+    "abs", "char", "coalesce", "ifnull", "hex", "instr", "length", "lower", "upper",
+    "ltrim", "rtrim", "trim", "max", "min", "nullif", "octet_length", "quote",
+    "randomblob", "replace", "round", "substr", "substring", "typeof", "zeroblob", "iif", "if",
+    "sqlite_version", "changes", "total_changes", "last_insert_rowid", "like", "glob",
+  ]
+  name_in(names, name)
+}
+
+pure is_date_name(name: Str) -> Bool {
+  let names = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
+  name_in(names, name)
+}
+
+## Checks a function call before evaluation: unknown names and wrong arities fail with Sqlite's errors; aggregate, window and JSON calls fail Unsupported naming the feature.
+export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool, has_order: Bool, has_filter: Bool, has_over: Bool) -> Result[Unit, failure.DbError] {
+  let lower = ascii_fold(name)
+  if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
+  if has_over { return Err(unsupported_window(name)) }
+  if name_in(WINDOW_NAMES, lower) { return Err(unsupported_window(name)) }
+  if has_star or has_distinct or has_order or has_filter { return Err(unsupported_aggregate(name)) }
+  if name_in(AGGREGATE_NAMES, lower) { return Err(unsupported_aggregate(name)) }
+  if lower == "min" or lower == "max" {
+    if argc == 0 { return Err(wrong_arguments(name)) }
+    if argc == 1 { return Err(unsupported_aggregate(name)) }
+  }
+  if is_scalar_name(lower) {
+    return check_scalar_arity(name, lower, argc)
+  }
+  if is_date_name(lower) {
+    return Ok(())
+  }
+  Err(failure.DbError.Sql(message: "no such function: " + name))
+}
+
+## Calls a scalar or date function by lowercase name; later units' JSON, aggregate and window functions fail Unsupported and unknown names return null.
+export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+  let lower = ascii_fold(name)
+  if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
+  if name_in(WINDOW_NAMES, lower) { return Err(unsupported_window(name)) }
+  let scalar_result = scalar.call(lower, args, facts)?
+  if scalar_result != null { return Ok(scalar_result) }
+  let date_result = date.call(lower, args, facts)?
+  if date_result != null { return Ok(date_result) }
+  let absent: value.Value? = null
+  Ok(absent)
+}
