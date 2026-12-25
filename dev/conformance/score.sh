@@ -71,11 +71,18 @@ done
 cat $INVENTORIES > "$OUT/inventory.tsv"
 # shellcheck disable=SC2086
 cat $REPORTS > "$OUT/reports.tsv"
+.work/tools/xsh dev/conformance/manifest.xsh > "$OUT/manifest.tsv"
+awk -f dev/conformance/account.awk "$OUT/manifest.tsv" "$OUT/reports.tsv" > "$OUT/score.raw.tsv"
 {
-    printf '# id\tpassed\ttotal\n'
-    awk 'BEGIN { FS = OFS = "\t" } /^#/ { next }
-        FNR == NR { total[$1] = $5 + $6; next }
-        $6 == "not-run" { next }
-        { finished = ($6 == "pass" || $6 == "divergent" || $6 == "unsupported") && $7 > 0; print $1, (finished ? $9 : 0), (finished ? $7 : total[$1]) }' "$OUT/inventory.tsv" "$OUT/reports.tsv" | LC_ALL=C sort
+    head -n 1 "$OUT/score.raw.tsv"
+    tail -n +2 "$OUT/score.raw.tsv" | LC_ALL=C sort
 } > "$OUT/score.tsv"
-awk -F '\t' '!/^#/ { passed += $2; total += $3; files++; if ($2 == $3) whole++ } END { printf "score: %d of %d native records, %d of %d files whole; smoke corpus and packs only, not C6\n", passed, total, whole, files }' "$OUT/score.tsv"
+awk -F '\t' '!/^#/ { passed += $2; total += $3; files++; if ($2 == $3) whole++; cls[$4]++ }
+    END {
+        classes = ""
+        split("pass partial divergent unsupported limited timeout crashed missing", names, " ")
+        for (i = 1; i <= 8; i++) { if (cls[names[i]] > 0) classes = classes (classes == "" ? "" : ", ") names[i] "=" cls[names[i]] }
+        if (classes == "") classes = "none"
+        pct = total > 0 ? passed * 100.0 / total : 0
+        printf "score: %d of %d native records (%.1f%%), %d of %d files whole; classes: %s; smoke corpus and packs only, not C6\n", passed, total, pct, whole, files, classes
+    }' "$OUT/score.tsv"

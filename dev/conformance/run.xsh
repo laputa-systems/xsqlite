@@ -44,6 +44,7 @@ type ReportRow = {
   passed: Int,
   unsupported: Int,
   divergent: Int,
+  limited: Int,
   detail: Str
 }
 
@@ -54,6 +55,7 @@ type Eval = {
   passed: Int,
   unsupported: Int,
   divergent: Int,
+  limited: Int,
   detail: Str
 }
 
@@ -61,7 +63,7 @@ type ExpectedError = {id: Str, line: Int, message: Str}
 type DriverConfig = {kind: Str, target: Path, argv: List[Str]}
 type ProtoRead = {line: Str?, total: Int}
 type SimpleEnd = {errored: Bool, message: Str, total: Int}
-type ExecResult = {errored: Bool, message: Str, column_counts: List[Int], rows: List[List[Str]], total: Int}
+type ExecResult = {errored: Bool, message: Str, extended: Int, column_counts: List[Int], rows: List[List[Str]], total: Int}
 type RenderedRow = {key: Str, cells: List[Str]}
 type Canary = {a: Int, b: Int, expected: Int}
 
@@ -396,7 +398,7 @@ proc map_process(error: ProcessError) -> RunError {
 
 pure make_eval(outcome: Str, executed: Int, skipped: Int, passed: Int, unsupported: Int, divergent: Int, detail: Str) -> Eval {
   Eval(outcome: outcome, executed: executed, skipped: skipped, passed: passed,
-       unsupported: unsupported, divergent: divergent, detail: detail)
+       unsupported: unsupported, divergent: divergent, limited: 0, detail: detail)
 }
 
 pure canary_for(row: InvRow) -> Canary {
@@ -492,6 +494,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
   var total = start_total
   var errored = false
   var message = ""
+  var extended_code = 0
   var column_counts: List[Int] = []
   var rows: List[List[Str]] = []
   var in_block = false
@@ -511,7 +514,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
       if in_block {
         return Err(RunError.Crashed(message: "driver ended result block without done"))
       }
-      return Ok(ExecResult(errored: errored, message: message,
+      return Ok(ExecResult(errored: errored, message: message, extended: extended_code,
                            column_counts: column_counts, rows: rows, total: total))
     }
     let fields = line.split(separator: "\t")
@@ -567,6 +570,7 @@ proc read_exec_response(handle: ProcessHandle, start_total: Int, limit: Int) -> 
       }
       errored = true
       message = decoded ?? ""
+      if let Ok(number) = extended { extended_code = number }
       in_block = false
     } else {
       return Err(RunError.Crashed(message: f"unknown driver line: {clip(line, 120)}"))
@@ -663,6 +667,7 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
   var passed = 0
   var unsupported = 0
   var divergent = 0
+  var limited = 0
   var details: List[Str] = []
   var total = 0
   var threshold = 8
@@ -729,7 +734,7 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       abort_process(handle)
       return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
     }
-    var response = ExecResult(errored: false, message: "", column_counts: [], rows: [], total: total)
+    var response = ExecResult(errored: false, message: "", extended: 0, column_counts: [], rows: [], total: total)
     if let Ok(value) = response_result { response = value }
     total = response.total
 
@@ -744,6 +749,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
       } else if response.errored {
         if contains_unsupported(response.message) {
           unsupported += 1
+        } else if response.extended == 7 {
+          limited += 1
         } else {
           divergent += 1
         }
@@ -773,6 +780,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     if response.errored {
       if contains_unsupported(response.message) {
         unsupported += 1
+      } else if response.extended == 7 {
+        limited += 1
       } else {
         divergent += 1
       }
@@ -891,9 +900,9 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     return make_eval("crashed", executed, skipped, passed, unsupported, divergent, f"driver exited with status {exit_code}")
   }
   let joined = details.join(" | ")
-  let outcome = if divergent > 0 { "divergent" } else if unsupported > 0 { "unsupported" } else if executed == 0 { "unsupported" } else { "pass" }
-  let detail = if executed == 0 and divergent == 0 and unsupported == 0 { "no applicable records" } else { clip(joined, 8000) }
-  make_eval(outcome, executed, skipped, passed, unsupported, divergent, detail)
+  let outcome = if divergent > 0 { "divergent" } else if limited > 0 { "limited" } else if unsupported > 0 { "unsupported" } else if executed == 0 { "unsupported" } else { "pass" }
+  let detail = if executed == 0 and divergent == 0 and unsupported == 0 and limited == 0 { "no applicable records" } else { clip(joined, 8000) }
+  Eval(outcome: outcome, executed: executed, skipped: skipped, passed: passed, unsupported: unsupported, divergent: divergent, limited: limited, detail: detail)
 }
 
 proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[ExpectedError], engine: Str,
@@ -1208,7 +1217,7 @@ var report_lines: List[Str] = [
   f"# engine_revision\t{tsv_safe(engine_revision)}",
   f"# corpus_revision\t{tsv_safe(corpus_revision)}",
   f"# driver\t{tsv_safe(driver_description)}",
-  "# id\tpath\tdisposition\tunit\tcapability\toutcome\texecuted\tskipped\tpassed\tunsupported\tdivergent\tdetail"
+  "# id\tpath\tdisposition\tunit\tcapability\toutcome\texecuted\tskipped\tpassed\tunsupported\tdivergent\tlimited\tdetail"
 ]
 var outcome_counts: Map[Int] = {}
 var selected_count = 0
@@ -1226,7 +1235,7 @@ for row in rows {
   outcome_counts[evaluated.outcome] = (outcome_counts.get(evaluated.outcome) ?? 0) + 1
   let line = [row.id, row.path, row.disposition, row.unit, row.capability, evaluated.outcome,
               f"{evaluated.executed}", f"{evaluated.skipped}", f"{evaluated.passed}",
-              f"{evaluated.unsupported}", f"{evaluated.divergent}", tsv_safe(evaluated.detail)].join("\t")
+              f"{evaluated.unsupported}", f"{evaluated.divergent}", f"{evaluated.limited}", tsv_safe(evaluated.detail)].join("\t")
   report_lines += [line]
 }
 let prepared = out_path.parent().mkdir()

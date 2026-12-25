@@ -101,6 +101,11 @@ set -eu
 printf 'end\ncols\t\nrow\ti999\ndone\t0\t0\nend\n'
 sleep 2
 EOF
+cat > "$SCRATCH/drivers/resource_limit.sh" <<'EOF'
+#!/bin/sh
+set -eu
+"$ORACLE" | awk 'BEGIN { FS = OFS = "\t" } $1 == "done" && $2 == "1" { print "err", 1, 7, "7265736f75726365206c696d6974"; fflush(); next } { print; fflush() }'
+EOF
 chmod +x "$SCRATCH/drivers/"*.sh
 
 controls=0
@@ -166,6 +171,32 @@ expect_not_pass timeout slt:one timeout
 
 run_selected canned "$SCRATCH/drivers/canned.sh" test/one.test 2000
 expect_not_pass canned slt:one crashed
+
+run_selected resource_limit "$SCRATCH/drivers/resource_limit.sh" test/one.test 5000
+expect_not_pass resource_limit slt:one limited
+awk -F '\t' '$1 == "slt:one" { if ($12 < 1) exit 1; found = 1 } END { if (!found) exit 1 }' "$RUN_OUT" \
+    || fail "resource limit control did not count limited records"
+
+MANIFEST="$SCRATCH/account_manifest.tsv"
+{
+    printf 'slt:a\t3\nslt:b\t2\nslt:c\t4\nslt:missing\t5\n'
+} > "$MANIFEST"
+{
+    printf '# engine\tnative\n'
+    printf 'slt:a\tp\td\tu\tc\tpass\t3\t0\t3\t0\t0\t0\t\n'
+    printf 'slt:b\tp\td\tu\tc\tpass\t1\t0\t1\t0\t0\t0\tpartial\n'
+    printf 'slt:c\tp\td\tu\tc\ttimeout\t2\t0\t2\t0\t0\t0\t\n'
+} > "$SCRATCH/account_reports.tsv"
+awk -f "$ROOT/dev/conformance/account.awk" "$MANIFEST" "$SCRATCH/account_reports.tsv" > "$SCRATCH/account_out.tsv"
+expect_account() {
+    awk -F '\t' -v id="$1" -v passed="$2" -v total="$3" -v class="$4" '$1 == id { if ($2 != passed || $3 != total || $4 != class) exit 1; found = 1 } END { if (!found) exit 1 }' "$SCRATCH/account_out.tsv"
+}
+expect_account slt:a 3 3 pass || fail "accounting: finished file"
+expect_account slt:b 1 2 partial || fail "accounting: partial file keeps the manifest denominator"
+expect_account slt:c 0 4 timeout || fail "accounting: timeout scores zero against the manifest denominator"
+expect_account slt:missing 0 5 missing || fail "accounting: missing report row counts as nonpassing"
+[ "$(awk -F '\t' '!/^#/ { t += $3 } END { print t }' "$SCRATCH/account_out.tsv")" = "14" ] || fail "accounting: denominator drifted from manifest"
+controls=$((controls + 1))
 
 if XSQLITE_ORACLE_DRIVER="$ADAPTER" "$XSH" "$ROOT/dev/conformance/run.xsh" \
     --driver oracle --inventory "$SCRATCH/cases_missing.tsv" --corpus "$SCRATCH/corpus" \
