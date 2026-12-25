@@ -58,7 +58,7 @@ fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
 wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
 fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
-vfs	D	file-handle,fault-model	active	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
+vfs	D	file-handle,fault-model	landed	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
 locks	D	vfs	pending	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
 pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
 rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
