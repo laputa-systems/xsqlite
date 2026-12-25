@@ -441,9 +441,6 @@ proc walk_tree(snapshot: cpage.Snapshot, root: Int, keys: List[ordering.KeyPart]
       pagecodec.InteriorIndex => {
         let n = decoded.cells.len()
         let right = decoded.right_child ?? 0
-        if n == 0 {
-          return Err(failure.DbError.Corrupt(page: frame.page, message: "interior index page has no cells"))
-        }
         if right <= 0 {
           return Err(failure.DbError.Corrupt(page: frame.page, message: "interior index page has no right child"))
         }
@@ -467,7 +464,9 @@ proc walk_tree(snapshot: cpage.Snapshot, root: Int, keys: List[ordering.KeyPart]
             else => return Err(failure.DbError.Corrupt(page: frame.page, message: "non-interior-index cell on an index interior page"))
           }
         }
-        validate_page_records(records, keys, frame)?
+        if n > 0 {
+          validate_page_records(records, keys, frame)?
+        }
         rows += n
         interior_entries += n
         children += [right]
@@ -1222,12 +1221,20 @@ proc base_overlay() -> Result[Map[Bytes]] {
 }
 
 pure make_snapshot(overlay: Map[Bytes], page_count: Int) -> cpage.Snapshot {
+  var patched = overlay
+  let first = overlay.get("1")
+  match first {
+    Ok(image) => {
+      patched["1"] = patched_byte(patched_byte(patched_byte(patched_byte(image, 28, (page_count / 16777216) % 256), 29, (page_count / 65536) % 256), 30, (page_count / 256) % 256), 31, page_count % 256)
+    },
+    Err(_) => {},
+  }
   cpage.Snapshot(
     path: null,
     base: cpage.Generation(change_counter: 1, page_count: page_count, wal_salt: null, wal_frame: 0),
     format: cpage.PageFormat(page_size: 512, usable_size: 512),
     page_count: page_count,
-    overlay: overlay,
+    overlay: patched,
     frames: {},
     wal_path: null,
   )
@@ -1307,9 +1314,15 @@ proc check_corrupt(dir: Path) -> Result[Int] {
   empty_interior_overlay["2"] = interior_image(2, [], 3)?
   empty_interior_overlay["3"] = leaf_image(3, [small_cell_leaf(5, 1)?])?
   let empty_interior = make_snapshot(empty_interior_overlay, 3)
-  assert index_write.insert(empty_interior, 2, keys, record2, limits) is Err(failure.DbError.Corrupt {page: 2, ..}), "insert refuses an interior page with no cells"
-  assert index_write.delete(empty_interior, 2, keys, [value.SqlInt(5)], limits) is Err(failure.DbError.Corrupt {page: 2, ..}), "delete refuses an interior page with no cells"
-  assert walk_tree(empty_interior, 2, keys, true) is Err(failure.DbError.Corrupt {page: 2, ..}), "the structure walk detects an interior page with no cells"
+  let empty_walk = walk_tree(empty_interior, 2, keys, true)?
+  assert empty_walk.rows == 1, "a zero-cell interior index page with a right child is a valid b-tree"
+  let empty_inserted = index_write.insert(empty_interior, 2, keys, record2, limits)?
+  assert walk_tree(empty_inserted, 2, keys, true)?.rows == 2, "insert reaches the right child of a zero-cell interior index page"
+  let empty_deleted = index_write.delete(empty_inserted, 2, keys, [value.SqlInt(5)], limits)?
+  assert walk_tree(empty_deleted, 2, keys, true)?.rows == 1, "delete reaches the right child of a zero-cell interior index page"
+  let last_deleted = index_write.delete(empty_deleted, 2, keys, [value.SqlInt(2)], limits)?
+  let collapsed = walk_tree(last_deleted, 2, keys, true)?
+  assert collapsed.rows == 0, "deleting the last entry of a zero-cell interior index root leaves an empty leaf root"
   checks += 1
 
   var null_right_overlay = base_overlay()?
