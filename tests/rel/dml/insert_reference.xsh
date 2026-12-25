@@ -979,10 +979,8 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "INSERT INTO rk(a,b) VALUES(1,2)", feature: "conflict clause", part: "REPLACE"),
     RefusalCase(sql: "INSERT INTO rpk(a,b) VALUES(1,'x')", feature: "conflict clause", part: "FAIL"),
     RefusalCase(sql: "INSERT INTO rnn(a) VALUES(1)", feature: "conflict clause", part: "REPLACE"),
-    RefusalCase(sql: "INSERT INTO r(b) SELECT r.b FROM r JOIN r AS r2 ON r.id = r2.id", feature: "join", part: "join"),
     RefusalCase(sql: "INSERT INTO r(b) SELECT b FROM r WHERE id IN (SELECT id FROM r)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "INSERT INTO r(b) SELECT count(*) FROM r", feature: "aggregate function", part: "aggregate"),
-    RefusalCase(sql: "INSERT INTO r(b) SELECT b FROM r GROUP BY b", feature: "group by", part: "GROUP BY"),
+    RefusalCase(sql: "INSERT INTO r(b) SELECT b FROM r UNION ALL SELECT b FROM r", feature: "compound select", part: "compound"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING count(*)", feature: "aggregate function", part: "count"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING row_number() OVER ()", feature: "window function", part: "row_number"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING json(1)", feature: "json function", part: "json"),
@@ -994,6 +992,31 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     c = refused.connection
     s = snapshot_pages(c.snapshot)?
   }
+  var odb_path = dir / "refusals_oracle.db"
+  let _ = odb_path.remove()
+  let odb = sqlite.open(odb_path)?
+  var n = setup_ddl(odb, dir, "select_sources", 4096, [ddl[0]])?
+  let seeds = [
+    "INSERT INTO r(a, b) VALUES(1, 'one')",
+    "INSERT INTO r(a, b) VALUES(2, 'two')",
+    "INSERT INTO r(a, b) VALUES(3, 'two')",
+  ]
+  for statement in seeds {
+    let outcome = compare_statement(stats, "seed", odb, n, s, statement, [])?
+    stats = outcome.stats
+    n = outcome.connection
+  }
+  let sources = [
+    "INSERT INTO r(b) SELECT r.b FROM r JOIN r AS r2 ON r.id = r2.id WHERE r.id < 3",
+    "INSERT INTO r(b) SELECT 'count' || count(*) FROM r",
+    "INSERT INTO r(b) SELECT b || '!' FROM r GROUP BY b HAVING count(*) > 1",
+  ]
+  for statement in sources {
+    let outcome = compare_statement(stats, "select source", odb, n, s, statement, [])?
+    stats = outcome.stats
+    n = outcome.connection
+  }
+  odb.close()
   Ok(stats)
 }
 

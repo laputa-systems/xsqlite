@@ -1342,16 +1342,9 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT count(*) FROM items", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT sum(qty) FROM items", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT min(qty) FROM items", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT max(price) FROM items", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT qty FROM items WHERE count(*) > 0", feature: "aggregate function"),
     RefusalCase(sql: "SELECT row_number() OVER () FROM items", feature: "window function"),
     RefusalCase(sql: "SELECT sum(qty) OVER () FROM items", feature: "window function"),
     RefusalCase(sql: "SELECT qty FROM items WHERE row_number() OVER () = 1", feature: "window function"),
-    RefusalCase(sql: "SELECT qty FROM items GROUP BY qty", feature: "group by"),
-    RefusalCase(sql: "SELECT qty FROM items HAVING qty > 1", feature: "having"),
     RefusalCase(sql: "SELECT qty FROM items WINDOW w AS (ORDER BY qty)", feature: "named window"),
     RefusalCase(sql: "SELECT 1 UNION SELECT 2", feature: "compound select"),
     RefusalCase(sql: "SELECT 1 UNION ALL SELECT 2", feature: "compound select"),
@@ -1365,9 +1358,6 @@ proc main() {
     RefusalCase(sql: "SELECT json_valid('{}')", feature: "json function"),
     RefusalCase(sql: "SELECT '{\"a\":1}' -> '$.a'", feature: "json function"),
     RefusalCase(sql: "SELECT '{\"a\":1}' ->> '$.a'", feature: "json function"),
-    RefusalCase(sql: "SELECT json_group_array(1) FROM items", feature: "json function"),
-    RefusalCase(sql: "SELECT sum(DISTINCT qty) FROM items", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT abs(DISTINCT 1)", feature: "aggregate function"),
     RefusalCase(sql: "SELECT rank() OVER () FROM items", feature: "window function"),
     RefusalCase(sql: "SELECT json_object('a', 1)", feature: "json function"),
   ]
