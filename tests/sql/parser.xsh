@@ -81,8 +81,9 @@ test parser_unsupported_statements {
   assert unsupported_feature("EXPLAIN SELECT 1") == "EXPLAIN", "explain unsupported"
   assert unsupported_feature("EXPLAIN QUERY PLAN SELECT 1") == "EXPLAIN", "explain query plan"
   assert unsupported_feature("ATTACH 'x.db' AS aux") == "ATTACH", "attach unsupported"
+  assert unsupported_feature("ATTACH 'x' AS NULL") == "ATTACH", "attach schema named null"
   assert unsupported_feature("DETACH DATABASE aux") == "DETACH", "detach unsupported"
-  assert unsupported_feature("VACUUM") == "VACUUM", "vacuum unsupported"
+  assert unsupported_feature("DETACH DATABASE NULL") == "DETACH", "detach schema named null"
   assert unsupported_feature("ANALYZE main") == "ANALYZE", "analyze unsupported"
   assert unsupported_feature("REINDEX main.t") == "REINDEX", "reindex unsupported"
   assert sql_error("EXPLAIN") == "incomplete input", "explain needs a statement"
@@ -94,6 +95,7 @@ test parser_syntax_errors {
   assert sql_error("SELECT 1 FROM") == "incomplete input", "missing table"
   assert sql_error("SELECT 'a") == "unrecognized token: \"'a\"", "unterminated string"
   assert sql_error("SELECT 1 2") == "near \"2\": syntax error", "extra token"
+  assert sql_error("SELECT CAST(a AS (10, 2))") == "near \"(\": syntax error", "cast type needs a name"
   let split = one("SELECT 1; SELECT 2 extra extra")
   assert sql_error(split.tail) == "near \"extra\": syntax error", "error in tail when parsed"
 }
@@ -222,15 +224,105 @@ test parser_join_forms {
     },
     else => assert false, "query"
   }
-  let aliased = parser.parse_next("SELECT 1 FROM (a JOIN b ON a.x = b.x) AS j", lim())
-  match aliased {
-    Ok(p) => match p {
-      null => assert false, "not null",
-      else => ()
+  match one("SELECT 1 FROM (a JOIN b ON a.x = b.x) AS j").statement {
+    ast.Query(query) => match query.body {
+      ast.Core(core) => {
+        let source = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+        match source {
+          ast.FromJoin(join) => assert join.alias != null and (join.alias ?? "") == "j", "aliased join",
+          else => assert false, "aliased join source"
+        }
+      },
+      else => assert false, "aliased join core"
     },
-    Err(failure.DbError.Unsupported {feature, ..}) => assert feature == "aliased parenthesized join", "aliased join unsupported",
-    Err(_) => assert false, "aliased join result"
+    else => assert false, "aliased join query"
   }
+  match one("SELECT 1 FROM (a JOIN b ON a.x = b.x) j").statement {
+    ast.Query(query) => match query.body {
+      ast.Core(core) => {
+        let source = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+        match source {
+          ast.FromJoin(join) => assert join.alias != null and (join.alias ?? "") == "j", "bare aliased join",
+          else => assert false, "bare aliased join source"
+        }
+      },
+      else => assert false, "bare aliased join core"
+    },
+    else => assert false, "bare aliased join query"
+  }
+  match one("SELECT 1 FROM ((a JOIN b ON 1) AS k) AS j").statement {
+    ast.Query(query) => match query.body {
+      ast.Core(core) => {
+        let source = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+        match source {
+          ast.FromJoin(join) => assert join.alias != null and (join.alias ?? "") == "j", "outer alias wins",
+          else => assert false, "nested join source"
+        }
+      },
+      else => assert false, "nested join core"
+    },
+    else => assert false, "nested join query"
+  }
+  match one("SELECT 1 FROM (a) AS x").statement {
+    ast.Query(query) => match query.body {
+      ast.Core(core) => {
+        let source = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+        match source {
+          ast.FromTable(table) => assert table.alias != null and (table.alias ?? "") == "x", "parenthesized table alias",
+          else => assert false, "parenthesized table source"
+        }
+      },
+      else => assert false, "parenthesized table core"
+    },
+    else => assert false, "parenthesized table query"
+  }
+}
+
+test parser_vacuum {
+  match one("VACUUM").statement {
+    ast.RunVacuum(vacuum) => assert vacuum.schema == null and vacuum.into == null, "bare vacuum",
+    else => assert false, "vacuum statement"
+  }
+  match one("VACUUM main").statement {
+    ast.RunVacuum(vacuum) => {
+      assert vacuum.schema != null and (vacuum.schema ?? "") == "main", "vacuum schema"
+      assert vacuum.into == null, "vacuum without output"
+    },
+    else => assert false, "vacuum schema statement"
+  }
+  match one("VACUUM INTO ':memory:'").statement {
+    ast.RunVacuum(vacuum) => {
+      assert vacuum.schema == null, "vacuum into schema"
+      let into = vacuum.into ?? ast.Literal(value.SqlNull)
+      match into {
+        ast.Literal(value.SqlText(name)) => assert (name.utf8() ?? "") == ":memory:", "vacuum output text",
+        else => assert false, "vacuum output expression"
+      }
+    },
+    else => assert false, "vacuum into statement"
+  }
+  match one("VACUUM main INTO 'backup.db'").statement {
+    ast.RunVacuum(vacuum) => {
+      assert vacuum.schema != null and (vacuum.schema ?? "") == "main", "vacuum schema with output"
+      assert vacuum.into != null, "vacuum output"
+    },
+    else => assert false, "vacuum schema into statement"
+  }
+  match one("VACUUM \"main\"").statement {
+    ast.RunVacuum(vacuum) => assert vacuum.schema != null and (vacuum.schema ?? "") == "main", "quoted vacuum schema",
+    else => assert false, "quoted vacuum statement"
+  }
+  assert sql_error("VACUUM main.main") == "near \".\": syntax error", "vacuum rejects qualified schema"
+  assert sql_error("VACUUM main extra") == "near \"extra\": syntax error", "vacuum rejects extra token"
+  assert sql_error("VACUUM INTO") == "incomplete input", "vacuum into needs output"
+  assert sql_error("VACUUM main INTO") == "incomplete input", "vacuum schema into needs output"
+  assert sql_error("VACUUM 1") == "near \"1\": syntax error", "vacuum rejects number"
+  assert sql_error("VACUUM index") == "near \"index\": syntax error", "vacuum rejects reserved schema"
+  assert sql_error("VACUUM NULL") == "near \"NULL\": syntax error", "vacuum rejects null schema"
+  assert sql_error("VACUUM INTO 'a' INTO 'b'") == "near \"INTO\": syntax error", "vacuum rejects second into"
+  assert sql_error("VACUUM INTO 'a' WHERE 1") == "near \"WHERE\": syntax error", "vacuum rejects where"
+  assert sql_error("SELECT 1 FROM (a JOIN b ON 1) AS x INDEXED BY i") == "near \"INDEXED\": syntax error", "join alias rejects index hint"
+  assert sql_error("SELECT 1 FROM (a JOIN b ON 1) AS join") == "near \"join\": syntax error", "join alias rejects keyword"
 }
 
 test parser_values_and_row_values {

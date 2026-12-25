@@ -87,8 +87,8 @@ export type FunctionSource = {name: TableName, args: List[Expr], alias: Str?}
 ## Join operators.
 export enum JoinKind { InnerJoin, CrossJoin, LeftJoin, RightJoin, FullJoin }
 
-## A join.
-export type JoinSource = {kind: JoinKind, natural: Bool, left: Source, right: Source, on: Expr?, using_columns: List[Str]}
+## A join. alias is the alias of a parenthesized join.
+export type JoinSource = {kind: JoinKind, natural: Bool, left: Source, right: Source, on: Expr?, using_columns: List[Str], alias: Str?}
 
 ## A row source in FROM.
 export enum Source { FromTable(TableSource), FromSelect(SelectSource), FromFunction(FunctionSource), FromJoin(JoinSource) }
@@ -213,11 +213,14 @@ export enum BeginMode { BeginDeferred, BeginImmediate, BeginExclusive }
 ## PRAGMA. argument is null when the pragma is only read.
 export type Pragma = {schema: Str?, name: Str, argument: Expr?}
 
+## VACUUM. schema is the optional database name and into the output file of VACUUM INTO.
+export type Vacuum = {schema: Str?, into: Expr?}
+
 ## One SQL statement.
 export enum Statement {
   Query(Select), InsertRows(Insert), UpdateRows(Update), DeleteRows(Delete), MakeTable(CreateTable), MakeIndex(CreateIndex),
   MakeView(CreateView), MakeTrigger(CreateTrigger), MakeVirtual(CreateVirtual), Drop(DropObject), Alter(AlterTable),
-  Begin(BeginMode), Commit, RollbackAll, RollbackTo(Str), Savepoint(Str), Release(Str), RunPragma(Pragma)
+  Begin(BeginMode), Commit, RollbackAll, RollbackTo(Str), Savepoint(Str), Release(Str), RunPragma(Pragma), RunVacuum(Vacuum)
 }
 
 ## A parsed statement with its source text and parameters. parameter_names is indexed by binding index minus one; null marks an anonymous parameter.

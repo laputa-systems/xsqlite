@@ -350,7 +350,8 @@ proc execute_statement(parsed: ast.Parsed, bindings: List[value.Value], facts: r
     ast.RollbackTo(_) => Err(unsupported("ROLLBACK TO")),
     ast.Savepoint(_) => Err(unsupported("SAVEPOINT")),
     ast.Release(_) => Err(unsupported("RELEASE")),
-    ast.RunPragma(_) => Err(unsupported("PRAGMA"))
+    ast.RunPragma(_) => Err(unsupported("PRAGMA")),
+    ast.RunVacuum(_) => Err(unsupported("VACUUM"))
   }
 }
 
