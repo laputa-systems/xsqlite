@@ -1599,11 +1599,6 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT count(*) FROM ja JOIN jb ON 1", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT sum(ja.n) FROM ja LEFT JOIN jb ON 1", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT min(ja.id) FROM ja JOIN jb USING(id)", feature: "aggregate function"),
-    RefusalCase(sql: "SELECT ja.id FROM ja JOIN jb ON 1 GROUP BY ja.id", feature: "group by"),
-    RefusalCase(sql: "SELECT ja.id FROM ja JOIN jb ON 1 HAVING ja.id > 0", feature: "having"),
     RefusalCase(sql: "SELECT ja.id FROM ja JOIN jb ON 1 WINDOW w AS (ORDER BY ja.id)", feature: "named window"),
     RefusalCase(sql: "SELECT ja.id FROM ja JOIN jb ON 1 UNION SELECT ja.id FROM ja", feature: "compound select"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS id) SELECT * FROM c JOIN ja ON 1", feature: "common table expression"),

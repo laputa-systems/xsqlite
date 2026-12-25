@@ -1,4 +1,4 @@
-##! Scalar function dispatch for the query executor over the scalar and date modules, refusing aggregate, window and JSON functions by name.
+##! Function classification and scalar dispatch for the query executor over the scalar and date modules. classify_call tells a call's SQLite kind and arity from its name and argument count; call evaluates scalar and date functions and refuses JSON and window functions by name.
 
 use src.contracts.failure
 use src.contracts.relation
@@ -23,6 +23,54 @@ const WINDOW_NAMES = [
 const AGGREGATE_NAMES = [
   "count", "sum", "total", "avg", "group_concat", "string_agg",
 ]
+
+const JSON_SCALAR_NAMES = [
+  "json", "json_array", "json_array_length", "json_error_position", "json_extract",
+  "json_insert", "json_object", "json_patch",
+  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_tree",
+  "json_type", "json_valid", "jsonb", "jsonb_array", "jsonb_extract",
+  "jsonb_group_array", "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove",
+  "jsonb_replace", "jsonb_set", "->", "->>",
+]
+
+## The SQLite category of a function call and whether its argument count is valid.
+export enum CallClass { CallScalar, CallAggregate, CallWindow, CallJson, CallUnknown, CallWrongArgs }
+
+## Classifies a call by case-insensitive name and argument count. min and max are aggregates with one argument and scalar comparisons with two or more; JSONB group aggregates and remaining JSON functions are JSON; an unknown name is distinguished from a known name with the wrong argument count.
+export pure classify_call(name: Str, argc: Int) -> CallClass {
+  let lower = ascii_fold(name)
+  if name_in(JSON_SCALAR_NAMES, lower) { return CallJson }
+  if name_in(WINDOW_NAMES, lower) { return CallWindow }
+  if lower == "count" {
+    if argc == 0 or argc == 1 { return CallAggregate }
+    return CallWrongArgs
+  }
+  if lower == "sum" or lower == "total" or lower == "avg" or lower == "json_group_array" {
+    if argc == 1 { return CallAggregate }
+    return CallWrongArgs
+  }
+  if lower == "min" or lower == "max" {
+    if argc == 0 { return CallWrongArgs }
+    if argc == 1 { return CallAggregate }
+    return CallScalar
+  }
+  if lower == "group_concat" {
+    if argc == 1 or argc == 2 { return CallAggregate }
+    return CallWrongArgs
+  }
+  if lower == "string_agg" or lower == "json_group_object" {
+    if argc == 2 { return CallAggregate }
+    return CallWrongArgs
+  }
+  if is_scalar_name(lower) {
+    match check_scalar_arity(name, lower, argc) {
+      Ok(_) => return CallScalar,
+      Err(_) => return CallWrongArgs,
+    }
+  }
+  if is_date_name(lower) { return CallScalar }
+  CallUnknown
+}
 
 pure ascii_fold(text: Str) -> Str {
   var codes: List[Int] = []
