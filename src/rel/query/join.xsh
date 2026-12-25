@@ -34,7 +34,7 @@ export type UsingTest = {scope: relation.Scope, expr: ast.Expr?}
 
 type SeenStar = {source: Str, name: Str}
 type VisibleEntry = {column: relation.ScopeColumn, slot: JoinSlot, star_name: Str, scope_name: Str, needs_unique: Bool}
-type HiddenEntry = {column: relation.ScopeColumn, slot: JoinSlot, display_name: Str, key_name: Str}
+type HiddenEntry = {column: relation.ScopeColumn, slot: JoinSlot, display_name: Str}
 
 pure ascii_fold(text: Str) -> Str {
   var codes: List[Int] = []
@@ -265,7 +265,7 @@ export proc layout_join(left_scope: relation.Scope, right_scope: relation.Scope,
       let display_name = if left_index < left_display_names.len() { left_display_names[left_index] } else { column.name }
       let hidden_column = relation.ScopeColumn(source: column.source, name: column.name, affinity: column.affinity, collation: column.collation, hidden: true, rowid: column.rowid)
       left_map[f"{left_index}"] = visible_entries.len() + hidden_entries.len()
-      hidden_entries += [HiddenEntry(column: hidden_column, slot: JoinLeft(left_index), display_name: display_name, key_name: column.name)]
+      hidden_entries += [HiddenEntry(column: hidden_column, slot: JoinLeft(left_index), display_name: display_name)]
     }
     left_index += 1
   }
@@ -278,7 +278,7 @@ export proc layout_join(left_scope: relation.Scope, right_scope: relation.Scope,
       let display_name = if right_index < right_display_names.len() { right_display_names[right_index] } else { column.name }
       let hidden_column = relation.ScopeColumn(source: column.source, name: column.name, affinity: column.affinity, collation: column.collation, hidden: true, rowid: column.rowid)
       right_map[f"{right_index}"] = visible_entries.len() + hidden_entries.len()
-      hidden_entries += [HiddenEntry(column: hidden_column, slot: JoinRight(right_index), display_name: display_name, key_name: column.name)]
+      hidden_entries += [HiddenEntry(column: hidden_column, slot: JoinRight(right_index), display_name: display_name)]
     }
     right_index += 1
   }
@@ -300,7 +300,7 @@ export proc layout_join(left_scope: relation.Scope, right_scope: relation.Scope,
     for entry in hidden_entries {
       let chosen = unique_name(entry.display_name, used)
       used += [chosen]
-      new_hidden += [HiddenEntry(column: entry.column, slot: entry.slot, display_name: chosen, key_name: entry.key_name)]
+      new_hidden += [HiddenEntry(column: entry.column, slot: entry.slot, display_name: chosen)]
     }
     hidden_entries = new_hidden
   }

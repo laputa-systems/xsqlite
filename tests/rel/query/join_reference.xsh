@@ -22,7 +22,6 @@ type RandJoin = {sql: Str, ordered: Bool, state: Int, uses_empty: Bool, uses_nul
 type FixedCase = {sql: Str, parameters: List[value.Value], ordered: Bool}
 type ErrorCase = {sql: Str, parameters: List[value.Value]}
 type RefusalCase = {sql: Str, feature: Str}
-type JoinTable = {name: Str, columns: List[Str], alias: Str}
 type NativeOutcome = {ok: Bool, columns: List[Str], rows: List[List[value.Value]], error: failure.DbError?}
 type ErrorView = {kind: Str, message: Str}
 
@@ -515,8 +514,7 @@ type JoinSource = {table: Str, columns: List[Str], alias: Str, kind: Str, arg: S
 type DrawSource = {source: JoinSource, state: Int, is_empty: Bool, is_nullable: Bool}
 type JsonDraw = {source: JoinSource, state: Int, is_empty: Bool, is_nullable: Bool}
 type JoinStep = {sql: Str, state: Int}
-type SelectDraw = {sql: Str, state: Int, width: Int, aliases: List[Str]}
-type QueryDraft = {sql: Str, state: Int, uses_empty: Bool, uses_null: Bool}
+type SelectDraw = {sql: Str, state: Int, width: Int}
 
 pure table_columns(name: Str) -> List[Str] {
   if name == "ja" { return ["id", "k", "x", "n"] }
@@ -629,7 +627,7 @@ pure gen_join_atom(state_in: Int, refs: List[Str]) -> GenOut {
     let literal = pick(state, LITERALS)
     return GenOut(sql: literal.sql, state: literal.state)
   }
-  let constant = pick(state, ["sqlite_version()", "abs(-3)", "char(65,66)", "date('2024-01-02')", "typeof(1)", "quote('a')"])
+  let constant = pick(state, CONST_EXPRS)
   GenOut(sql: constant.sql, state: constant.state)
 }
 
@@ -1163,19 +1161,18 @@ proc gen_select_draw(state_in: Int, sources: List[JoinSource], ordered: Bool) ->
     let star = draw_below(state, 10)
     state = star.state
     if star.value < 4 {
-      return SelectDraw(sql: "*", state: state, width: 0, aliases: [])
+      return SelectDraw(sql: "*", state: state, width: 0)
     }
     if star.value < 6 {
       let source_draw = draw_below(state, sources.len())
       state = source_draw.state
-      return SelectDraw(sql: sources[source_draw.value].alias + ".*", state: state, width: 0, aliases: [])
+      return SelectDraw(sql: sources[source_draw.value].alias + ".*", state: state, width: 0)
     }
   }
   let count_draw = draw_below(state, 4)
   state = count_draw.state
   let count = count_draw.value + 1
   var items: List[Str] = []
-  var aliases: List[Str] = []
   var index = 0
   while index < count {
     let choose = draw_below(state, 10)
@@ -1192,12 +1189,11 @@ proc gen_select_draw(state_in: Int, sources: List[JoinSource], ordered: Bool) ->
       state = expr.state
       let alias = f"c{index}"
       item = expr.sql + " AS " + alias
-      aliases += [alias]
     }
     items += [item]
     index += 1
   }
-  SelectDraw(sql: items.join(", "), state: state, width: count, aliases: aliases)
+  SelectDraw(sql: items.join(", "), state: state, width: count)
 }
 
 pure gen_order_terms(state_in: Int, width: Int) -> GenOut {
