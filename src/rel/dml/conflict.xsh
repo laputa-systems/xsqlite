@@ -1,5 +1,6 @@
 ##! Conflict resolution for INSERT and UPDATE over a snapshot: statement and constraint ON CONFLICT algorithms (ROLLBACK, ABORT, FAIL, IGNORE, REPLACE), REPLACE row selection and deletion, NOT NULL replacement by default values, upsert targets, DO NOTHING and DO UPDATE with WHERE and excluded. A failed statement fails with the connection it leaves behind so FAIL partial changes and ROLLBACK transaction rollback stay readable; validation failures and unsupported features fail before any change.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -1609,7 +1610,8 @@ proc resolve_not_null(table: schema.Table, pk_columns: List[Int], values_in: Lis
   Ok(AdjustOk(AdjustedValues(values: values, raw: raw)))
 }
 
-proc resolve_checks(table: schema.Table, scope: relation.Scope, extended: List[value.Value], statement_conflict: ast.Conflict, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits) -> Result[ActionOutcome, failure.DbError] {
+proc resolve_checks(table: schema.Table, scope: relation.Scope, extended: List[value.Value], statement_conflict: ast.Conflict, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, ignore_checks: Bool) -> Result[ActionOutcome, failure.DbError] {
+  if ignore_checks { return Ok(ActionOk) }
   let action = normalize_conflict(statement_conflict)
   var rules: List[ast.CheckRule] = []
   for column in table.columns {
@@ -1800,7 +1802,7 @@ proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scop
   Ok(out)
 }
 
-proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], old_row: schema.Row, new_row: NewRow, statement_conflict: ast.Conflict, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
+proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], old_row: schema.Row, new_row: NewRow, statement_conflict: ast.Conflict, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool) -> Result[RowResolution, failure.DbError] {
   var values = clone_values(new_row.values)
   let uses_rowid = !table.body.without_rowid
   let new_rowid = new_row.rowid ?? 0
@@ -1826,7 +1828,7 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
   } else {
     clone_values(values)
   }
-  match resolve_checks(table, check_scope, extended_for_checks, statement_conflict, facts, parameters, limits)? {
+  match resolve_checks(table, check_scope, extended_for_checks, statement_conflict, facts, parameters, limits, ignore_checks)? {
     ActionOk => {},
     ActionSkip => { return Ok(RowSkipped) },
     ActionFail(stop) => { return Ok(RowFailed(stop)) },
@@ -1893,7 +1895,7 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
   Ok(RowUpdated(UpdatedRow(snapshot: current, extended: final_extended, old_row: old_row, new_row: final_row, modified_columns: new_row.modified_columns, rowid_modified: new_row.rowid_modified, replaced: pending)))
 }
 
-proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
+proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool) -> Result[RowResolution, failure.DbError] {
   var excluded_base = clone_values(row_values)
   if ref_is_rowid {
     excluded_base = clone_values(raw_values)
@@ -1934,7 +1936,7 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
     Ok(computed) => computed,
     Err(error) => { return Ok(RowAborted(ErrorStop(error: error))) },
   }
-  let applied = resolve_update_row(snapshot, table, origins, pk_columns, existing, computed, ast.ConflictAbort, check_scope, facts, parameters, limits, max_payload)?
+  let applied = resolve_update_row(snapshot, table, origins, pk_columns, existing, computed, ast.ConflictAbort, check_scope, facts, parameters, limits, max_payload, ignore_checks)?
   match applied {
     RowUpdated(updated) => Ok(RowUpdated(updated)),
     RowSkipped => Ok(RowSkipped),
@@ -1945,7 +1947,7 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
   }
 }
 
-proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
+proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool) -> Result[RowResolution, failure.DbError] {
   var values = clone_values(row_values_in)
   var raw = clone_values(raw_values_in)
   match resolve_not_null(table, pk_columns, values, raw, statement_conflict, facts, parameters, limits)? {
@@ -1972,7 +1974,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
   } else {
     clone_values(values)
   }
-  match resolve_checks(table, check_scope, extended_for_checks, statement_conflict, facts, parameters, limits)? {
+  match resolve_checks(table, check_scope, extended_for_checks, statement_conflict, facts, parameters, limits, ignore_checks)? {
     ActionOk => {},
     ActionSkip => { return Ok(RowSkipped) },
     ActionFail(stop) => { return Ok(RowFailed(stop)) },
@@ -1987,7 +1989,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
           if uses_rowid {
             let conflict = find_rowid_conflict(snapshot_in, table, rowid_value, facts, parameters, limits, max_payload)?
             if conflict != null {
-              return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+              return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks)
             }
           }
         },
@@ -1995,7 +1997,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
           let index = table.indexes[position]
           let conflict = find_index_conflict(snapshot_in, table, index, values, facts, parameters, limits, max_payload)?
           if conflict != null {
-            return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+            return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks)
           }
         },
       }
@@ -2013,7 +2015,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
     if conflict != null {
       let hit = conflict ?? schema.Row(rowid: 0, values: [])
       if wildcard_upsert != null {
-        return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+        return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks)
       }
       let action = effective_conflict(statement_conflict, rowid_conflict_clause(table))
       let error = rowid_conflict_error(table)
@@ -2041,7 +2043,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
       if conflict != null {
         let hit = conflict ?? schema.Row(rowid: 0, values: [])
         if wildcard_upsert != null {
-          return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+          return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks)
         }
         let action = effective_conflict(statement_conflict, index_conflict_clause(table, i, origins))
         let error = unique_conflict_error(table, index, origins)
@@ -2128,6 +2130,7 @@ proc sequence_pending(seq_present: Bool, seq_value: Int, seq_old: Int) -> Bool {
 
 ## Applies one parsed INSERT statement with conflict clauses and upserts to a connection, returning the next connection and its RETURNING cursor. Constraint failures return DmlFailure carrying the connection that SQLite leaves behind: FAIL keeps rows changed before the violation, ROLLBACK rolls back the transaction, ABORT and validation errors leave the snapshot unchanged.
 export proc run_insert(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if insert.with_clause != null {
     return Err(make_failure(connection, failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
   }
@@ -2322,7 +2325,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
         if rowid_value > tentative_seq { tentative_seq = rowid_value }
       }
     }
-    let resolution = match resolve_insert_candidate(current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap) {
+    let resolution = match resolve_insert_candidate(current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap, ignore_checks) {
       Ok(found) => found,
       Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
     }
@@ -2440,6 +2443,7 @@ proc filter_accepts(filter: ast.Expr?, scope: relation.Scope, row: List[value.Va
 
 ## Applies one parsed UPDATE statement with conflict clauses over the initial set of matched row identifiers: conflicting REPLACE deletions and rowid moves let a later identifier address the row now at that position, matching SQLite. Constraint failures return DmlFailure with the connection SQLite leaves behind.
 export proc run_update(connection: conn.Connection, update: ast.Update, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if update.with_clause != null {
     return Err(make_failure(connection, failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
   }
@@ -2599,7 +2603,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
       Ok(computed) => computed,
       Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
     }
-    let resolution = match resolve_update_row(current, table, origins, pk_columns, old_row, new_row, update.conflict, check_scope, facts_pre, parameters, limits, cap) {
+    let resolution = match resolve_update_row(current, table, origins, pk_columns, old_row, new_row, update.conflict, check_scope, facts_pre, parameters, limits, cap, ignore_checks) {
       Ok(found) => found,
       Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
     }

@@ -1,5 +1,6 @@
 ##! INSERT over a snapshot: VALUES, DEFAULT VALUES and SELECT rows with column defaults, affinity, STRICT checks, NOT NULL, CHECK, UNIQUE and primary key enforcement, rowid choice, AUTOINCREMENT, index maintenance, WITHOUT ROWID, RETURNING, last_rowid, changes and foreign key actions and checks when the connection flag is on. Conflict clauses, upserts, triggers, expression indexes and partial indexes fail with Unsupported before any change; a failed statement leaves the caller's snapshot untouched.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -1001,6 +1002,7 @@ stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Val
 
 ## Applies one parsed INSERT statement to a connection and returns the next connection with its RETURNING cursor. Failed statements return an error without changing the caller's connection or snapshot.
 export proc run_insert(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if insert.with_clause != null {
     return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
   }
@@ -1150,7 +1152,9 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
     if uses_rowid {
       extended_row += [value.SqlInt(rowid_value)]
     }
-    check_table_checks(table, scope, extended_row, facts_pre, parameters, limits)?
+    if !ignore_checks {
+      check_table_checks(table, scope, extended_row, facts_pre, parameters, limits)?
+    }
     if uses_rowid {
       check_rowid_conflict(current, table, rowid_value, cap)?
     }
