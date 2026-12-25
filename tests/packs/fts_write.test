@@ -1,0 +1,669 @@
+hash-threshold 8
+
+# FTS5 writes: inserts, rowids, updates, deletes, rebuild, transactions.
+
+statement ok
+CREATE VIRTUAL TABLE docs USING fts5(title, body, tag UNINDEXED)
+
+# inserts and explicit rowids
+
+statement ok
+INSERT INTO docs(title, body, tag) VALUES ('alpha', 'first doc', 'a')
+
+query ITT nosort
+SELECT rowid, title, tag FROM docs ORDER BY rowid
+----
+1
+alpha
+a
+
+statement ok
+INSERT INTO docs VALUES ('beta', 'second doc', 'b'), ('gamma', 'third doc', 'c')
+
+query ITT nosort
+SELECT rowid, title, tag FROM docs ORDER BY rowid
+----
+9 values hashing to 367d1bd53c36a936c85b39abc76b72c8
+
+statement ok
+INSERT INTO docs(rowid, title, body, tag) VALUES (10, 'delta', 'fourth doc', 'd')
+
+query IT nosort
+SELECT rowid, title FROM docs ORDER BY rowid
+----
+1
+alpha
+2
+beta
+3
+gamma
+10
+delta
+
+statement ok
+INSERT INTO docs(title, body, tag) VALUES ('epsilon', 'fifth doc', 'e')
+
+query IT nosort
+SELECT rowid, title FROM docs ORDER BY rowid
+----
+10 values hashing to 5d1f6be2bc9a7f6f5e94614f7eba21fa
+
+statement ok
+INSERT INTO docs(rowid, title, body, tag) VALUES (NULL, 'zeta', 'sixth doc', 'f')
+
+query IT nosort
+SELECT rowid, title FROM docs ORDER BY rowid
+----
+12 values hashing to 6af0297f8194a8570c7e212bc3915e7f
+
+query I nosort
+SELECT count(*) FROM docs
+----
+6
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+1
+12
+
+statement ok
+INSERT OR REPLACE INTO docs(rowid, title, body, tag) VALUES (2, 'beta replaced', 'replacement text', 'bb')
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid = 2
+----
+2
+beta replaced
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'beta' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'second' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'replacement' ORDER BY rowid
+----
+2
+
+statement ok
+INSERT OR IGNORE INTO docs(rowid, title, body, tag) VALUES (2, 'ignored', 'ignored', 'ig')
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid = 2
+----
+2
+beta replaced
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+INSERT INTO docs(title, tag) VALUES ('omitted body', 'ob')
+
+query IT nosort
+SELECT rowid, typeof(body) FROM docs WHERE title = 'omitted body'
+----
+13
+null
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'omitted' ORDER BY rowid
+----
+13
+
+query ITT nosort
+SELECT rowid, title, body FROM docs WHERE rowid = 13
+----
+13
+omitted body
+NULL
+
+statement ok
+INSERT INTO docs VALUES ('empty body', '', NULL)
+
+query I nosort
+SELECT count(*) FROM docs
+----
+8
+
+query IT nosort
+SELECT rowid, typeof(body) FROM docs WHERE title = 'empty body'
+----
+14
+text
+
+statement error
+INSERT INTO docs(rowid, title, body, tag) VALUES (1, 'dup', 'dup', 'x')
+
+statement error
+INSERT INTO docs VALUES ('only two', 'cols')
+
+statement error
+INSERT INTO docs(nosuch) VALUES ('x')
+
+# insert-select
+
+statement ok
+CREATE TABLE src(id INTEGER PRIMARY KEY, txt TEXT, note TEXT)
+
+statement ok
+INSERT INTO src VALUES (20, 'red apple', 's1'), (21, 'green pear', 's2'), (22, 'red pear', 's3')
+
+statement ok
+INSERT INTO docs(rowid, title, body, tag) SELECT id, txt, note, 'src' FROM src
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid >= 20 ORDER BY rowid
+----
+20
+red apple
+21
+green pear
+22
+red pear
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE docs MATCH 'pear' ORDER BY rowid
+----
+21
+green pear
+22
+red pear
+
+query ITT nosort
+SELECT rowid, title, tag FROM docs WHERE docs MATCH 'red' AND tag = 'src' ORDER BY rowid
+----
+20
+red apple
+src
+22
+red pear
+src
+
+# stored value types
+
+statement ok
+CREATE VIRTUAL TABLE typed USING fts5(v, tag UNINDEXED)
+
+statement ok
+INSERT INTO typed VALUES (42, 'int'), (1.5, 'real'), (NULL, 'null'), ('', 'empty'), (x'616263', 'blob')
+
+query ITT nosort
+SELECT rowid, typeof(v), CAST(v AS TEXT) FROM typed ORDER BY rowid
+----
+15 values hashing to ef23924d37e5d5bfc2e842b7cc22f127
+
+query I nosort
+SELECT rowid FROM typed WHERE typed MATCH '42'
+----
+1
+
+query I nosort
+SELECT rowid FROM typed WHERE typed MATCH '1' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM typed WHERE typed MATCH 'abc'
+----
+5
+
+query I nosort
+SELECT rowid FROM typed WHERE typed MATCH 'empty'
+----
+
+# updates
+
+statement ok
+UPDATE docs SET body = 'updated doc' WHERE rowid = 1
+
+query IT nosort
+SELECT rowid, body FROM docs WHERE rowid = 1
+----
+1
+updated doc
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'first'
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'updated' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+UPDATE docs SET tag = 'aa' WHERE rowid = 1
+
+query IT nosort
+SELECT rowid, tag FROM docs WHERE rowid = 1
+----
+1
+aa
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'alpha'
+----
+1
+
+statement ok
+UPDATE docs SET body = NULL WHERE rowid = 3
+
+query IT nosort
+SELECT rowid, typeof(body) FROM docs WHERE rowid = 3
+----
+3
+null
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'third'
+----
+
+statement ok
+UPDATE docs SET title = title || ' extra' WHERE rowid = 2
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid = 2
+----
+2
+beta replaced extra
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'extra'
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'beta'
+----
+2
+
+statement ok
+UPDATE docs SET rowid = 30 WHERE rowid = 10
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid IN (10, 30) ORDER BY rowid
+----
+30
+delta
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'delta' ORDER BY rowid
+----
+30
+
+statement error
+UPDATE docs SET rowid = 1 WHERE rowid = 30
+
+statement ok
+UPDATE docs SET tag = 'multi' WHERE tag = 'src'
+
+query IT nosort
+SELECT rowid, tag FROM docs WHERE rowid >= 20 ORDER BY rowid
+----
+20
+multi
+21
+multi
+22
+multi
+30
+d
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'pear' AND tag = 'multi' ORDER BY rowid
+----
+21
+22
+
+query I nosort
+SELECT changes()
+----
+3
+
+statement ok
+UPDATE docs SET body = 'matched update' WHERE docs MATCH 'pear'
+
+query IT nosort
+SELECT rowid, body FROM docs WHERE rowid >= 20 ORDER BY rowid
+----
+20
+s1
+21
+matched update
+22
+matched update
+30
+fourth doc
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 's2'
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'matched' ORDER BY rowid
+----
+21
+22
+
+query I nosort
+SELECT changes()
+----
+2
+
+statement ok
+UPDATE docs SET title = 'nope' WHERE rowid = 999
+
+query I nosort
+SELECT changes()
+----
+0
+
+# deletes
+
+statement ok
+DELETE FROM docs WHERE rowid = 12
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'zeta'
+----
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+DELETE FROM docs WHERE title = 'epsilon'
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid = 11
+----
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+DELETE FROM docs WHERE tag = 'bb'
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE rowid = 2
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'extra'
+----
+
+statement ok
+DELETE FROM docs WHERE docs MATCH 'matched'
+
+query I nosort
+SELECT count(*) FROM docs WHERE docs MATCH 'pear'
+----
+0
+
+query I nosort
+SELECT changes()
+----
+2
+
+statement ok
+DELETE FROM docs WHERE rowid = 999
+
+query I nosort
+SELECT changes()
+----
+0
+
+query ITT nosort
+SELECT rowid, title, tag FROM docs ORDER BY rowid
+----
+18 values hashing to 43430fefeab5e881ea9d4f0ad87ab910
+
+statement ok
+DELETE FROM docs
+
+query I nosort
+SELECT count(*) FROM docs
+----
+0
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'alpha'
+----
+
+query I nosort
+SELECT changes()
+----
+6
+
+statement ok
+INSERT INTO docs VALUES ('fresh', 'first again', 'n')
+
+query IT nosort
+SELECT rowid, title FROM docs
+----
+1
+fresh
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'fresh'
+----
+1
+
+# rebuild
+
+statement ok
+CREATE VIRTUAL TABLE rb USING fts5(a, b UNINDEXED)
+
+statement ok
+INSERT INTO rb(rowid, a, b) VALUES (0, 'zero token', 'z0'), (-5, 'negative token', 'zneg'), (3, 'third token', 'z3')
+
+statement ok
+INSERT INTO rb(a, b) VALUES ('auto token', 'zauto')
+
+query ITT nosort
+SELECT rowid, a, b FROM rb ORDER BY rowid
+----
+12 values hashing to ae6b673e808deb634215c1731e72ed30
+
+statement ok
+INSERT INTO rb(rb) VALUES ('rebuild')
+
+query ITT nosort
+SELECT rowid, a, b FROM rb ORDER BY rowid
+----
+12 values hashing to ae6b673e808deb634215c1731e72ed30
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'zero' ORDER BY rowid
+----
+0
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'negative' ORDER BY rowid
+----
+-5
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'auto' ORDER BY rowid
+----
+4
+
+query I nosort
+SELECT count(*) FROM rb
+----
+4
+
+statement ok
+UPDATE rb SET a = 'changed', b = 'cb' WHERE rowid IN (0, -5)
+
+statement ok
+INSERT INTO rb(rb) VALUES ('rebuild')
+
+query ITT nosort
+SELECT rowid, a, b FROM rb ORDER BY rowid
+----
+12 values hashing to e724eb41ec6ca05ee391054ed52d1964
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'changed' ORDER BY rowid
+----
+-5
+0
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'zero'
+----
+
+statement ok
+DELETE FROM rb WHERE rowid = 4
+
+statement ok
+INSERT INTO rb(rb) VALUES ('rebuild')
+
+query ITT nosort
+SELECT rowid, a, b FROM rb ORDER BY rowid
+----
+9 values hashing to 46fa94e4906cf3285090e23532fe3af3
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'token' ORDER BY rowid
+----
+3
+
+statement ok
+INSERT INTO rb(rb) VALUES ('rebuild')
+
+query I nosort
+SELECT count(*) FROM rb
+----
+3
+
+statement ok
+DELETE FROM rb
+
+statement ok
+INSERT INTO rb(rb) VALUES ('rebuild')
+
+query I nosort
+SELECT count(*) FROM rb
+----
+0
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'third'
+----
+
+statement ok
+INSERT INTO rb VALUES ('after rebuild', 'x')
+
+query IT nosort
+SELECT rowid, a FROM rb ORDER BY rowid
+----
+1
+after rebuild
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'rebuild'
+----
+1
+
+statement error
+INSERT INTO rb(rb) VALUES ('bogus')
+
+# transactions
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO rb VALUES ('tx row', 'tx')
+
+query IT nosort
+SELECT rowid, a FROM rb ORDER BY rowid
+----
+1
+after rebuild
+2
+tx row
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'tx' ORDER BY rowid
+----
+2
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT rowid, a FROM rb ORDER BY rowid
+----
+1
+after rebuild
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'tx'
+----
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+DELETE FROM rb WHERE rowid = 1
+
+query I nosort
+SELECT count(*) FROM rb
+----
+0
+
+statement ok
+ROLLBACK TO sp1
+
+statement ok
+RELEASE sp1
+
+query IT nosort
+SELECT rowid, a FROM rb ORDER BY rowid
+----
+1
+after rebuild
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'rebuild'
+----
+1
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE rb SET a = 'committed' WHERE rowid = 1
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT rowid, a FROM rb ORDER BY rowid
+----
+1
+committed
+
+query I nosort
+SELECT rowid FROM rb WHERE rb MATCH 'committed'
+----
+1
