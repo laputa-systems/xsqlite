@@ -1,4 +1,11 @@
 # id	passed	total
+pack:query_aggregate	0	103
+pack:query_compound	0	112
+pack:query_cte	0	100
+pack:query_join	0	120
+pack:query_select	0	100
+pack:query_subquery	0	100
+pack:query_window	0	145
 slt:evidence/in1	0	216
 slt:evidence/in2	0	54
 slt:evidence/slt_lang_aggfunc	0	80
