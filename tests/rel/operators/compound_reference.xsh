@@ -93,6 +93,48 @@ pure encode_columns(ncols: Int) -> Str {
   parts.join(", ")
 }
 
+enum SetOp { Union, Intersect, Except }
+
+pure collation_sql(collation: value.Collation) -> Str {
+  match collation {
+    value.Binary => "BINARY"
+    value.NoCase => "NOCASE"
+    value.RTrim => "RTRIM"
+  }
+}
+
+pure op_sql(operator: SetOp) -> Str {
+  match operator {
+    Union => "UNION"
+    Intersect => "INTERSECT"
+    Except => "EXCEPT"
+  }
+}
+
+pure left_select(width: Int, collations: List[value.Collation]) -> Str {
+  var parts: List[Str] = []
+  var column = 0
+  while column < width {
+    parts += [f"c{column} COLLATE {collation_sql(collations[column])}"]
+    column += 1
+  }
+  parts.join(", ")
+}
+
+pure plain_select(width: Int) -> Str {
+  var parts: List[Str] = []
+  var column = 0
+  while column < width {
+    parts += [f"c{column}"]
+    column += 1
+  }
+  parts.join(", ")
+}
+
+pure compound_query(operator: SetOp, width: Int, collations: List[value.Collation]) -> Str {
+  f"SELECT {encode_columns(width)} FROM (SELECT {left_select(width, collations)} FROM l {op_sql(operator)} SELECT {plain_select(width)} FROM r)"
+}
+
 pure union_all_query(width: Int) -> Str {
   var columns: List[Str] = []
   var column = 0
@@ -290,6 +332,34 @@ proc collect_union_all(left: List[List[value.Value]], right: List[List[value.Val
   collect_stream(compound.union_all(rows_of(left), rows_of(right), collations))
 }
 
+proc collect_set(operator: SetOp, left: List[List[value.Value]], right: List[List[value.Value]], collations: List[value.Collation], bounds: transaction.Limits) -> Result[List[List[value.Value]]] {
+  var out: List[List[value.Value]] = []
+  let source = match operator {
+    Union => compound.union(rows_of(left), rows_of(right), collations, bounds)
+    Intersect => compound.intersect(rows_of(left), rows_of(right), collations, bounds)
+    Except => compound.except(rows_of(left), rows_of(right), collations, bounds)
+  }
+  for row in source {
+    out += [row]
+  }
+  Ok(out)
+}
+
+proc run_compound_case(label: Str, operator: SetOp, db, width: Int, left_rows: List[List[value.Value]], right_rows: List[List[value.Value]], collations: List[value.Collation], tally_in: Tally) -> Result[Tally] {
+  let _ = db.execute("DELETE FROM l", [])?
+  let _ = db.execute("DELETE FROM r", [])?
+  if left_rows.len() > 0 {
+    let _ = db.execute(build_insert("l", left_rows), [])?
+  }
+  if right_rows.len() > 0 {
+    let _ = db.execute(build_insert("r", right_rows), [])?
+  }
+  let q = db.query(compound_query(operator, width, collations), [])?
+  let oracle = decode_rows(q.rows, width)
+  let native = collect_set(operator, left_rows, right_rows, collations, limits(1000))?
+  Ok(compare_rows(label, native, oracle, tally_in))
+}
+
 proc expect_resource_limit(label: Str, outcome: Result[List[List[value.Value]]], expected: Str, tally_in: Tally) -> Tally {
   var tally = tally_in
   tally.comparisons += 1
@@ -392,7 +462,9 @@ proc main() {
 
   var tally = Tally(comparisons: 0, mismatches: 0, reported: 0)
   var fixed_cases = 0
+  var fixed_compound_cases = 0
   var random_cases = 0
+  var random_set_cases = 0
 
   let fixed_left: List[List[List[value.Value]]] = [
     [[value.SqlInt(1)], [value.SqlReal(1.0)], [value.SqlNull]],
@@ -505,13 +577,239 @@ proc main() {
     case_index += 1
   }
 
+  let left_fixed: List[List[value.Value]] = [
+    [value.SqlInt(1)],
+    [value.SqlReal(1.0)],
+    [value.SqlNull],
+    [text("a")],
+    [text("a ")],
+    [value.SqlBlob(bytes.from_text("a"))],
+  ]
+  let right_fixed: List[List[value.Value]] = [
+    [value.SqlReal(1.0)],
+    [value.SqlInt(1)],
+    [value.SqlNull],
+    [text("A ")],
+    [text("a")],
+    [text("a")],
+  ]
+  let binary_one: List[value.Collation] = [value.Binary]
+  let nocase_one: List[value.Collation] = [value.NoCase]
+  let rtrim_one: List[value.Collation] = [value.RTrim]
+  let ops: List[SetOp] = [Union, Intersect, Except]
+  var op_index = 0
+  while op_index < ops.len() {
+    let operator = ops[op_index]
+    tally = run_compound_case(f"fixed_set_{op_index}_1v1intreal", operator, db, 1, [[value.SqlInt(1)]], [[value.SqlReal(1.0)]], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_1v1realint", operator, db, 1, [[value.SqlReal(1.0)]], [[value.SqlInt(1)]], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_null", operator, db, 1, [[value.SqlNull]], [[value.SqlNull]], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_case_nocase", operator, db, 1, [[text("a")]], [[text("A")]], nocase_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_case_nocase_left", operator, db, 1, [[text("A")]], [[text("a")]], nocase_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_case_binary", operator, db, 1, [[text("a")]], [[text("A")]], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_rtrim", operator, db, 1, [[text("a")]], [[text("a ")]], rtrim_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_rtrim_left_long", operator, db, 1, [[text("a ")]], [[text("a")]], rtrim_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_mixed", operator, db, 1, left_fixed, right_fixed, binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_mixed_nocase", operator, db, 1, left_fixed, right_fixed, nocase_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_mixed_rtrim", operator, db, 1, left_fixed, right_fixed, rtrim_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_empty_left", operator, db, 1, [], left_fixed, binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_empty_right", operator, db, 1, left_fixed, [], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_both_empty", operator, db, 1, [], [], binary_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_two_cols", operator, db, 2, [[value.SqlInt(1), text("a")], [value.SqlInt(1), text("A")]], [[value.SqlInt(1), text("A")], [value.SqlReal(1.0), text("a")]], [value.Binary, value.NoCase], tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_two_cols_reversed", operator, db, 2, [[value.SqlInt(1), text("A")], [value.SqlInt(1), text("a")]], [[value.SqlReal(1.0), text("a")], [value.SqlInt(1), text("A")]], [value.NoCase, value.Binary], tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_ordering", operator, db, 1, [[text("b")], [value.SqlInt(1)], [value.SqlNull], [value.SqlReal(2.5)]], [[text("A")], [value.SqlBlob(bytes.from_ints([0]) ?? b"")], [value.SqlInt(1)]], binary_one, tally)?
+    fixed_compound_cases += 1
+    var many_left: List[List[value.Value]] = []
+    var many_index = 0
+    while many_index < 30 {
+      if many_index % 2 == 0 {
+        many_left += [[value.SqlInt(1)]]
+      } else {
+        many_left += [[value.SqlReal(1.0)]]
+      }
+      many_index += 1
+    }
+    var many_right: List[List[value.Value]] = []
+    many_index = 0
+    while many_index < 30 {
+      if many_index % 3 == 0 {
+        many_right += [[value.SqlReal(1.0)]]
+      } else {
+        many_right += [[value.SqlInt(1)]]
+      }
+      many_index += 1
+    }
+    tally = run_compound_case(f"fixed_set_{op_index}_many_ties", operator, db, 1, many_left, many_right, binary_one, tally)?
+    fixed_compound_cases += 1
+    var case_left: List[List[value.Value]] = []
+    var case_right: List[List[value.Value]] = []
+    var case_strings: List[Str] = ["a", "A", "a", "A", "a ", "A ", "b", "B"]
+    var case_index = 0
+    while case_index < 16 {
+      case_left += [[text(case_strings[case_index % case_strings.len()])]]
+      case_right += [[text(case_strings[(case_index + 1) % case_strings.len()])]]
+      case_index += 1
+    }
+    tally = run_compound_case(f"fixed_set_{op_index}_many_case_nocase", operator, db, 1, case_left, case_right, nocase_one, tally)?
+    fixed_compound_cases += 1
+    tally = run_compound_case(f"fixed_set_{op_index}_many_case_rtrim", operator, db, 1, case_left, case_right, rtrim_one, tally)?
+    fixed_compound_cases += 1
+    op_index += 1
+  }
+
+  let set_ops: List[SetOp] = [Union, Intersect, Except]
+  var set_case_index = 0
+  while set_case_index < 90 {
+    let set_width_draw = draw_below(seed, 3)
+    seed = set_width_draw.state
+    let set_width = set_width_draw.value + 1
+    let set_left_draw = draw_below(seed, 10)
+    seed = set_left_draw.state
+    let set_left_count = set_left_draw.value
+    let set_right_draw = draw_below(seed, 10)
+    seed = set_right_draw.state
+    let set_right_count = set_right_draw.value
+    var set_collations: List[value.Collation] = []
+    var set_column = 0
+    while set_column < set_width {
+      let collation_draw = draw_below(seed, 3)
+      seed = collation_draw.state
+      if collation_draw.value == 0 {
+        set_collations += [value.Binary]
+      } else if collation_draw.value == 1 {
+        set_collations += [value.NoCase]
+      } else {
+        set_collations += [value.RTrim]
+      }
+      set_column += 1
+    }
+    let small_pool: List[value.Value] = [
+      value.SqlNull,
+      value.SqlInt(1), value.SqlReal(1.0),
+      text("a"), text("A"), text("a "),
+      value.SqlInt(2), value.SqlBlob(bytes.from_text("a")),
+    ]
+    var set_left: List[List[value.Value]] = []
+    var set_row_index = 0
+    while set_row_index < set_left_count {
+      var row: List[value.Value] = []
+      var column = 0
+      while column < set_width {
+        let pool_size = if set_case_index % 2 == 0 { small_pool.len() } else { pool.len() }
+        let pick = draw_below(seed, pool_size)
+        seed = pick.state
+        if set_case_index % 2 == 0 {
+          row += [small_pool[pick.value]]
+        } else {
+          row += [pool[pick.value]]
+        }
+        column += 1
+      }
+      set_left += [row]
+      set_row_index += 1
+    }
+    var set_right: List[List[value.Value]] = []
+    set_row_index = 0
+    while set_row_index < set_right_count {
+      if set_left.len() > 0 and set_row_index < 3 and set_case_index % 2 == 0 {
+        let source_index_draw = draw_below(seed, set_left.len())
+        seed = source_index_draw.state
+        let source_row = set_left[source_index_draw.value]
+        if set_row_index == 0 {
+          set_right += [[item for item in source_row]]
+        } else {
+          var mutated: List[value.Value] = []
+          var mutate_column = 0
+          while mutate_column < set_width {
+            if mutate_column == set_row_index - 1 {
+              mutated += [value.SqlNull]
+            } else {
+              mutated += [source_row[mutate_column]]
+            }
+            mutate_column += 1
+          }
+          set_right += [mutated]
+        }
+      } else {
+        var row: List[value.Value] = []
+        var column = 0
+        while column < set_width {
+          let pool_size = if set_case_index % 2 == 0 { small_pool.len() } else { pool.len() }
+          let pick = draw_below(seed, pool_size)
+          seed = pick.state
+          if set_case_index % 2 == 0 {
+            row += [small_pool[pick.value]]
+          } else {
+            row += [pool[pick.value]]
+          }
+          column += 1
+        }
+        set_right += [row]
+      }
+      set_row_index += 1
+    }
+    var op_draw_index = 0
+    while op_draw_index < set_ops.len() {
+      let operator = set_ops[op_draw_index]
+      let op_name = match operator {
+        Union => "union"
+        Intersect => "intersect"
+        Except => "except"
+      }
+      tally = run_compound_case(f"random_{op_name}_{set_case_index}", operator, db, set_width, set_left, set_right, set_collations, tally)?
+      random_set_cases += 1
+      op_draw_index += 1
+    }
+    set_case_index += 1
+  }
+
   let one_collation: List[value.Collation] = [value.Binary]
   tally = expect_rows("streaming_first_row_left", take_first_row(compound.union_all(failing_left(), rows_of([[value.SqlInt(9)]]), one_collation)), [[value.SqlInt(1)]], tally)
   tally = expect_rows("streaming_first_row_before_right", take_first_row(compound.union_all(rows_of([[value.SqlInt(1)]]), failing_right(), one_collation)), [[value.SqlInt(1)]], tally)
   tally = expect_mismatch("streaming_left_error_propagates", collect_stream(compound.union_all(failing_left(), rows_of([]), one_collation)), tally)
   tally = expect_mismatch("streaming_right_error_propagates", collect_stream(compound.union_all(rows_of([]), failing_right(), one_collation)), tally)
+  let stream_bounds = limits(10)
+  tally = expect_mismatch("streaming_union_left_error", collect_stream(compound.union(failing_left(), rows_of([]), one_collation, stream_bounds)), tally)
+  tally = expect_mismatch("streaming_union_right_error", collect_stream(compound.union(rows_of([]), failing_right(), one_collation, stream_bounds)), tally)
+  tally = expect_mismatch("streaming_intersect_left_error", collect_stream(compound.intersect(failing_left(), rows_of([]), one_collation, stream_bounds)), tally)
+  tally = expect_mismatch("streaming_intersect_right_error", collect_stream(compound.intersect(rows_of([]), failing_right(), one_collation, stream_bounds)), tally)
+  tally = expect_mismatch("streaming_except_left_error", collect_stream(compound.except(failing_left(), rows_of([]), one_collation, stream_bounds)), tally)
+  tally = expect_mismatch("streaming_except_right_error", collect_stream(compound.except(rows_of([]), failing_right(), one_collation, stream_bounds)), tally)
 
   let bad_left: List[List[value.Value]] = [[value.SqlInt(1), value.SqlInt(2)], [value.SqlInt(3)]]
+  let cap_left: List[List[value.Value]] = [[value.SqlInt(1)], [value.SqlInt(2)]]
+  let cap_right: List[List[value.Value]] = [[value.SqlInt(2)], [value.SqlInt(3)]]
+  let cap_ops: List[SetOp] = [Union, Intersect, Except]
+  var cap_index = 0
+  while cap_index < cap_ops.len() {
+    let operator = cap_ops[cap_index]
+    tally = expect_resource_limit(f"capacity_set_{cap_index}_over", collect_set(operator, cap_left, cap_right, one_collation, limits(3)), "sort_rows", tally)
+    let exact = collect_set(operator, cap_left, cap_right, one_collation, limits(4))?
+    let _ = exact
+    tally = expect_mismatch(f"mismatch_set_{cap_index}_left_width", collect_set(operator, bad_left, [], one_collation, limits(100)), tally)
+    tally = expect_mismatch(f"mismatch_set_{cap_index}_right_width", collect_set(operator, [], bad_left, one_collation, limits(100)), tally)
+    tally = expect_mismatch(f"mismatch_set_{cap_index}_zero_collations", collect_set(operator, [[value.SqlInt(1)]], [], [], limits(100)), tally)
+    cap_index += 1
+  }
+  tally = expect_rows("capacity_set_empty_zero", collect_set(Union, [], [], one_collation, limits(0)), [], tally)
+  tally = expect_resource_limit("capacity_set_zero_nonempty", collect_set(Union, [[value.SqlInt(1)]], [], one_collation, limits(0)), "sort_rows", tally)
+  tally = expect_rows("capacity_union_all_streams_zero", collect_union_all([[value.SqlInt(1)], [value.SqlInt(2)]], [[value.SqlInt(3)]], one_collation), [[value.SqlInt(1)], [value.SqlInt(2)], [value.SqlInt(3)]], tally)
+
   let good_right: List[List[value.Value]] = [[value.SqlInt(4)]]
   tally = expect_mismatch("mismatch_union_all_left_wide", collect_union_all(bad_left, [], [value.Binary]), tally)
   tally = expect_mismatch("mismatch_union_all_left_width", collect_union_all(bad_left, good_right, [value.Binary]), tally)
@@ -527,7 +825,7 @@ proc main() {
     exit 1
   }
 
-  print f"fixed_cases={fixed_cases} random_cases={random_cases}"
+  print f"fixed_cases={fixed_cases} fixed_compound_cases={fixed_compound_cases} random_cases={random_cases} random_set_cases={random_set_cases}"
   print f"comparisons={tally.comparisons} mismatches={tally.mismatches}"
   db.close()?
   if tally.comparisons == 0 {
