@@ -1,2 +1,3 @@
 path	source	revision	source_path	license	use
 LICENSE	laputa-systems/xts	96e04ea1541e158e87a709395b448d3afd39169b	LICENSE	Apache-2.0	license text
+src/fts/tokenizer.xsh	sqlite/sqlite	57520227c95396ce39ba6ecaac8d475b78dd3964	ext/fts5/fts5_unicode2.c	public domain	unicode61 tables and folding
