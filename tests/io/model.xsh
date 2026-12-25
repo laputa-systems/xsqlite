@@ -6,20 +6,20 @@ type Opened = {store: model.Store, handle: model.Handle}
 type Written = {store: model.Store, count: Int}
 type ReadBack = {store: model.Store, data: Bytes}
 type PathData = {store: model.Store, data: Bytes}
-type ChaosResult = {data: Bytes, detail: Str}
+enum TestKind { KindDevice, KindFull, KindWouldBlock, KindClosed, KindReadOnly, KindMissing, KindExists, KindInvalid, KindUnsupported, KindCrashed }
 
-pure kind_of(error: model.IoError) -> Str {
+pure kind_of(error: model.IoError) -> TestKind {
   match error {
-    model.IoError.Device {..} => "device"
-    model.IoError.Full {..} => "full"
-    model.IoError.WouldBlock {..} => "wouldblock"
-    model.IoError.Closed {..} => "closed"
-    model.IoError.ReadOnly {..} => "readonly"
-    model.IoError.NotFound {..} => "missing"
-    model.IoError.Exists {..} => "exists"
-    model.IoError.Invalid {..} => "invalid"
-    model.IoError.Unsupported {..} => "unsupported"
-    model.IoError.Crashed {..} => "crashed"
+    model.IoError.Device {..} => KindDevice
+    model.IoError.Full {..} => KindFull
+    model.IoError.WouldBlock {..} => KindWouldBlock
+    model.IoError.Closed {..} => KindClosed
+    model.IoError.ReadOnly {..} => KindReadOnly
+    model.IoError.NotFound {..} => KindMissing
+    model.IoError.Exists {..} => KindExists
+    model.IoError.Invalid {..} => KindInvalid
+    model.IoError.Unsupported {..} => KindUnsupported
+    model.IoError.Crashed {..} => KindCrashed
   }
 }
 
@@ -42,7 +42,7 @@ pure filled(byte: Int, count: Int) -> Result[Bytes, model.IoError] {
   let values = [byte for index in range(count)]
   match bytes.from_ints(values) {
     Ok(data) => Ok(data)
-    Err(error) => Err(model.IoError.Invalid(operation: "filled", code: 0, message: error.message))
+    Err(error) => Err(model.IoError.Invalid(operation: model.OpAllocate, code: 0, message: error.message))
   }
 }
 
@@ -62,15 +62,23 @@ pure any_line(lines: List[Str], needle: Str) -> Bool {
   false
 }
 
-pure recovery_detail(lines: List[Str]) -> Str {
-  var detail = ""
-  for line in lines {
-    let fields = line.split(separator: "\t")
-    if fields.len() >= 7 and fields[1] == "recover" {
-      detail = fields[6]
+proc recovery_counts(store: model.Store) -> Result[model.RecoveryCounts, model.IoError] {
+  var found = false
+  var counts = model.RecoveryCounts(new_sectors: 0, lost_sectors: 0, torn_sectors: 0, resize_kept: 0, resize_lost: 0, dir_kept: 0, dir_lost: 0, names: 0, files: 0)
+  for entry in model.trace(store) {
+    if entry.operation == model.OpRecover {
+      let maybe = entry.recovery
+      if maybe != null {
+        let rec = maybe
+        counts = rec
+        found = true
+      }
     }
   }
-  detail
+  if !found {
+    return Err(model.IoError.Invalid(operation: model.OpRecover, code: 0, message: "trace has no recover entry"))
+  }
+  Ok(counts)
 }
 
 pure classify_sector(data: Bytes, start: Int, old_byte: Int, new_byte: Int) -> Str {
@@ -174,7 +182,7 @@ test read_write_truncate_and_handle_lifecycle { |_|
   match missing.result {
     Ok(_) => assert false, "open without create refuses a missing file"
     Err(error) => {
-      assert kind_of(error) == "missing", "missing open reports NotFound"
+      assert kind_of(error) == KindMissing, "missing open reports NotFound"
       assert code_of(error) == 0, "semantic errors carry code 0"
     }
   }
@@ -182,7 +190,7 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = bad.store
   match bad.result {
     Ok(_) => assert false, "exclusive without create is refused"
-    Err(error) => assert kind_of(error) == "invalid", "exclusive without create is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "exclusive without create is Invalid"
   }
   let made = open_create(io, store, p"db")?
   store = made.store
@@ -198,7 +206,7 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = exclusive.store
   match exclusive.result {
     Ok(_) => assert false, "exclusive create refuses an existing file"
-    Err(error) => assert kind_of(error) == "exists", "exclusive create reports Exists"
+    Err(error) => assert kind_of(error) == KindExists, "exclusive create reports Exists"
   }
   let second = open_ok(io, store, p"db", model.OpenOptions())?
   store = second.store
@@ -248,13 +256,13 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = bad_read.store
   match bad_read.result {
     Ok(_) => assert false, "negative read offset is refused"
-    Err(error) => assert kind_of(error) == "invalid", "negative offset is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "negative offset is Invalid"
   }
   let bad_length = io.read(store, handle, 0, -2)
   store = bad_length.store
   match bad_length.result {
     Ok(_) => assert false, "negative read length is refused"
-    Err(error) => assert kind_of(error) == "invalid", "negative length is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "negative length is Invalid"
   }
 
   store = truncate_ok(io, store, handle, 3)?
@@ -269,7 +277,7 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = bad_truncate.store
   match bad_truncate.result {
     Ok(_) => assert false, "negative truncate is refused"
-    Err(error) => assert kind_of(error) == "invalid", "negative truncate is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "negative truncate is Invalid"
   }
 
   let read_only = open_ok(io, store, p"db", model.OpenOptions(writable: false))?
@@ -281,13 +289,13 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = ro_write.store
   match ro_write.result {
     Ok(_) => assert false, "read-only handle refuses writes"
-    Err(error) => assert kind_of(error) == "readonly", "read-only write reports ReadOnly"
+    Err(error) => assert kind_of(error) == KindReadOnly, "read-only write reports ReadOnly"
   }
   let ro_truncate = io.truncate(store, read_only.handle, 1)
   store = ro_truncate.store
   match ro_truncate.result {
     Ok(_) => assert false, "read-only handle refuses truncate"
-    Err(error) => assert kind_of(error) == "readonly", "read-only truncate reports ReadOnly"
+    Err(error) => assert kind_of(error) == KindReadOnly, "read-only truncate reports ReadOnly"
   }
   store = sync_ok(io, store, read_only.handle)?
   let size_after_ro = io.size(store, read_only.handle)
@@ -298,20 +306,20 @@ test read_write_truncate_and_handle_lifecycle { |_|
   store = unknown.store
   match unknown.result {
     Ok(_) => assert false, "unknown handle is refused"
-    Err(error) => assert kind_of(error) == "closed", "unknown handle reports Closed"
+    Err(error) => assert kind_of(error) == KindClosed, "unknown handle reports Closed"
   }
   store = close_ok(io, store, handle)?
   let closed_read = io.read(store, handle, 0, 1)
   store = closed_read.store
   match closed_read.result {
     Ok(_) => assert false, "closed handle refuses reads"
-    Err(error) => assert kind_of(error) == "closed", "closed handle reports Closed"
+    Err(error) => assert kind_of(error) == KindClosed, "closed handle reports Closed"
   }
   let double_close = io.close(store, handle)
   store = double_close.store
   match double_close.result {
     Ok(_) => assert false, "double close is refused"
-    Err(error) => assert kind_of(error) == "closed", "double close reports Closed"
+    Err(error) => assert kind_of(error) == KindClosed, "double close reports Closed"
   }
   let second_read = read_ok(io, store, second.handle, 0, 100)?
   store = second_read.store
@@ -384,7 +392,7 @@ test short_writes_capacity_and_full_disk { |_|
   match full.result {
     Ok(_) => assert false, "write with no capacity is refused"
     Err(error) => {
-      assert kind_of(error) == "full", "no capacity reports Full"
+      assert kind_of(error) == KindFull, "no capacity reports Full"
       assert code_of(error) == 28, "Full carries ENOSPC code 28"
     }
   }
@@ -400,7 +408,7 @@ test short_writes_capacity_and_full_disk { |_|
   store = over_truncate.store
   match over_truncate.result {
     Ok(_) => assert false, "truncate past capacity is refused"
-    Err(error) => assert kind_of(error) == "full", "truncate past capacity reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "truncate past capacity reports Full"
   }
   let size_unchanged = io.size(store, handle)
   store = size_unchanged.store
@@ -416,7 +424,7 @@ test short_writes_capacity_and_full_disk { |_|
   store = other_full.store
   match other_full.result {
     Ok(_) => assert false, "capacity is shared across inodes"
-    Err(error) => assert kind_of(error) == "full", "shared capacity reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "shared capacity reports Full"
   }
   store = truncate_ok(io, store, handle, 7)?
   let other_ok = write_ok(io, store, other.handle, 0, bytes.from_text("!"))?
@@ -441,7 +449,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   match failed_open.result {
     Ok(_) => assert false, "EIO fails open"
     Err(error) => {
-      assert kind_of(error) == "device", "EIO reports Device"
+      assert kind_of(error) == KindDevice, "EIO reports Device"
       assert code_of(error) == 5, "EIO carries code 5"
     }
   }
@@ -452,7 +460,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   match failed_open_full.result {
     Ok(_) => assert false, "ENOSPC fails open"
     Err(error) => {
-      assert kind_of(error) == "full", "ENOSPC reports Full"
+      assert kind_of(error) == KindFull, "ENOSPC reports Full"
       assert code_of(error) == 28, "ENOSPC carries code 28"
     }
   }
@@ -464,7 +472,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   write_store = eio_write.store
   match eio_write.result {
     Ok(_) => assert false, "EIO fails write"
-    Err(error) => assert kind_of(error) == "device" and code_of(error) == 5, "write EIO is Device code 5"
+    Err(error) => assert kind_of(error) == KindDevice and code_of(error) == 5, "write EIO is Device code 5"
   }
   let good_write = write_ok(io, write_store, write_open.handle, 0, bytes.from_text("abc"))?
   write_store = good_write.store
@@ -472,7 +480,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   write_store = full_write.store
   match full_write.result {
     Ok(_) => assert false, "Full fails write"
-    Err(error) => assert kind_of(error) == "full" and code_of(error) == 28, "write ENOSPC is Full code 28"
+    Err(error) => assert kind_of(error) == KindFull and code_of(error) == 28, "write ENOSPC is Full code 28"
   }
   let content = read_ok(io, write_store, write_open.handle, 0, 10)?
   write_store = content.store
@@ -485,7 +493,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   identity_store = identity_fail.store
   match identity_fail.result {
     Ok(_) => assert false, "EIO fails identity"
-    Err(error) => assert kind_of(error) == "device" and code_of(error) == 5, "identity EIO is Device code 5"
+    Err(error) => assert kind_of(error) == KindDevice and code_of(error) == 5, "identity EIO is Device code 5"
   }
   let identity_retry = io.identity(identity_store, identity_open.handle)
   identity_store = identity_retry.store
@@ -506,7 +514,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   mixed_store = full_read.store
   match full_read.result {
     Ok(_) => assert false, "Full fails read"
-    Err(error) => assert kind_of(error) == "full", "read ENOSPC reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "read ENOSPC reports Full"
   }
   let read_ok_call = read_ok(io, mixed_store, mixed_open.handle, 0, 10)?
   mixed_store = read_ok_call.store
@@ -515,20 +523,20 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   mixed_store = eio_sync.store
   match eio_sync.result {
     Ok(_) => assert false, "EIO fails sync"
-    Err(error) => assert kind_of(error) == "device" and code_of(error) == 5, "sync EIO is Device code 5"
+    Err(error) => assert kind_of(error) == KindDevice and code_of(error) == 5, "sync EIO is Device code 5"
   }
   mixed_store = sync_ok(io, mixed_store, mixed_open.handle)?
   let full_truncate = io.truncate(mixed_store, mixed_open.handle, 2)
   mixed_store = full_truncate.store
   match full_truncate.result {
     Ok(_) => assert false, "Full fails truncate"
-    Err(error) => assert kind_of(error) == "full", "truncate ENOSPC reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "truncate ENOSPC reports Full"
   }
   let eio_size = io.size(mixed_store, mixed_open.handle)
   mixed_store = eio_size.store
   match eio_size.result {
     Ok(_) => assert false, "EIO fails size"
-    Err(error) => assert kind_of(error) == "device", "size EIO reports Device"
+    Err(error) => assert kind_of(error) == KindDevice, "size EIO reports Device"
   }
   let size_call = io.size(mixed_store, mixed_open.handle)
   mixed_store = size_call.store
@@ -537,7 +545,7 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   mixed_store = full_close.store
   match full_close.result {
     Ok(_) => assert false, "Full fails close"
-    Err(error) => assert kind_of(error) == "full", "close ENOSPC reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "close ENOSPC reports Full"
   }
   let still_open = read_ok(io, mixed_store, mixed_open.handle, 0, 10)?
   mixed_store = still_open.store
@@ -567,14 +575,14 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   path_store = eio_lock.store
   match eio_lock.result {
     Ok(_) => assert false, "EIO fails lock"
-    Err(error) => assert kind_of(error) == "device" and code_of(error) == 5, "lock EIO is Device code 5"
+    Err(error) => assert kind_of(error) == KindDevice and code_of(error) == 5, "lock EIO is Device code 5"
   }
   path_store = lock_ok(io, path_store, path_open.handle, 0, 10, model.RangeShared)?
   let full_blocked = io.blocked(path_store, path_open.handle, 0, 10, model.RangeExclusive)
   path_store = full_blocked.store
   match full_blocked.result {
     Ok(_) => assert false, "Full fails blocked probe"
-    Err(error) => assert kind_of(error) == "full" and code_of(error) == 28, "blocked ENOSPC is Full code 28"
+    Err(error) => assert kind_of(error) == KindFull and code_of(error) == 28, "blocked ENOSPC is Full code 28"
   }
   let blocked_ok = io.blocked(path_store, path_open.handle, 0, 10, model.RangeExclusive)
   path_store = blocked_ok.store
@@ -583,28 +591,28 @@ test injected_eio_and_full_are_precise_and_recoverable { |_|
   path_store = eio_unlock.store
   match eio_unlock.result {
     Ok(_) => assert false, "EIO fails unlock"
-    Err(error) => assert kind_of(error) == "device", "unlock EIO reports Device"
+    Err(error) => assert kind_of(error) == KindDevice, "unlock EIO reports Device"
   }
   path_store = lock_ok(io, path_store, path_open.handle, 0, 10, model.RangeUnlocked)?
   let full_rename = io.rename(path_store, p"a", p"b", model.RenameNoReplace)
   path_store = full_rename.store
   match full_rename.result {
     Ok(_) => assert false, "Full fails rename"
-    Err(error) => assert kind_of(error) == "full", "rename ENOSPC reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "rename ENOSPC reports Full"
   }
   path_store = rename_ok(io, path_store, p"a", p"b", model.RenameNoReplace)?
   let eio_unlink = io.unlink(path_store, p"b")
   path_store = eio_unlink.store
   match eio_unlink.result {
     Ok(_) => assert false, "EIO fails unlink"
-    Err(error) => assert kind_of(error) == "device", "unlink EIO reports Device"
+    Err(error) => assert kind_of(error) == KindDevice, "unlink EIO reports Device"
   }
   path_store = unlink_ok(io, path_store, p"b")?
   let full_sync_dir = io.sync_dir(path_store, p".")
   path_store = full_sync_dir.store
   match full_sync_dir.result {
     Ok(_) => assert false, "Full fails sync_dir"
-    Err(error) => assert kind_of(error) == "full", "sync_dir ENOSPC reports Full"
+    Err(error) => assert kind_of(error) == KindFull, "sync_dir ENOSPC reports Full"
   }
   path_store = sync_dir_ok(io, path_store, p".")?
   let path_lines = model.trace_lines(model.trace(path_store))
@@ -637,7 +645,7 @@ test crash_before_and_after_path_boundaries { |_|
       } else {
         match rename_call.result {
           Ok(_) => assert false, "rename must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "rename failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "rename failure is Crashed"
         }
       }
       let dir_sync_call = io.sync_dir(store, p".")
@@ -648,7 +656,7 @@ test crash_before_and_after_path_boundaries { |_|
       } else {
         match dir_sync_call.result {
           Ok(_) => assert false, "sync_dir must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "sync_dir failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "sync_dir failure is Crashed"
         }
       }
       let unlink_call = io.unlink(store, p"g")
@@ -659,7 +667,7 @@ test crash_before_and_after_path_boundaries { |_|
       } else {
         match unlink_call.result {
           Ok(_) => assert false, "unlink must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "unlink failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "unlink failure is Crashed"
         }
       }
       let last_sync_call = io.sync_dir(store, p".")
@@ -670,7 +678,7 @@ test crash_before_and_after_path_boundaries { |_|
       } else {
         match last_sync_call.result {
           Ok(_) => assert false, "final sync_dir must fail"
-          Err(error) => assert kind_of(error) == "crashed", "final sync_dir failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "final sync_dir failure is Crashed"
         }
       }
 
@@ -713,7 +721,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match open_call.result {
           Ok(_) => assert false, "open must fail on crash before"
-          Err(error) => assert kind_of(error) == "crashed", "crash before returns Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "crash before returns Crashed"
         }
       }
 
@@ -725,7 +733,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match sync_dir_call.result {
           Ok(_) => assert false, "sync_dir must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "sync_dir failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "sync_dir failure is Crashed"
         }
       }
 
@@ -738,7 +746,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match write_call.result {
           Ok(_) => assert false, "write must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "write failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "write failure is Crashed"
         }
       }
 
@@ -750,7 +758,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match sync_call.result {
           Ok(_) => assert false, "sync must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "sync failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "sync failure is Crashed"
         }
       }
 
@@ -762,7 +770,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match truncate_call.result {
           Ok(_) => assert false, "truncate must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "truncate failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "truncate failure is Crashed"
         }
       }
 
@@ -774,7 +782,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match second_sync.result {
           Ok(_) => assert false, "second sync must fail after crash"
-          Err(error) => assert kind_of(error) == "crashed", "second sync failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "second sync failure is Crashed"
         }
       }
 
@@ -786,7 +794,7 @@ test crash_before_and_after_every_step { |_|
       } else {
         match close_call.result {
           Ok(_) => assert false, "close must fail before crash"
-          Err(error) => assert kind_of(error) == "crashed", "close failure is Crashed"
+          Err(error) => assert kind_of(error) == KindCrashed, "close failure is Crashed"
         }
       }
 
@@ -811,13 +819,13 @@ test crash_before_and_after_every_step { |_|
         let absent = io.open(recovered, p"f", model.OpenOptions())
         match absent.result {
           Ok(_) => assert false, f"path must be absent at k={k} before={before}"
-          Err(error) => assert kind_of(error) == "missing", "lost creation reports missing"
+          Err(error) => assert kind_of(error) == KindMissing, "lost creation reports missing"
         }
       }
       let stale = io.read(recovered, handle, 0, 1)
       match stale.result {
         Ok(_) => assert false, "crash closes every handle"
-        Err(error) => assert kind_of(error) == "closed", "stale handle after crash is Closed"
+        Err(error) => assert kind_of(error) == KindClosed, "stale handle after crash is Closed"
       }
     }
   }
@@ -843,7 +851,7 @@ test crash_clean_volatile_vs_durable { |_|
   let stale = io.read(first_crash, handle, 0, 1)
   match stale.result {
     Ok(_) => assert false, "crash closes open handles"
-    Err(error) => assert kind_of(error) == "closed", "old handle is Closed after crash"
+    Err(error) => assert kind_of(error) == KindClosed, "old handle is Closed after crash"
   }
   let durable_read = read_path(io, first_crash, p"db")?
   assert durable_read.data.utf8()? == "old", "unsynced write is lost on clean crash"
@@ -869,10 +877,9 @@ test crash_clean_volatile_vs_durable { |_|
   let again = model.crash(sync_crash)?
   let twice = read_path(io, again, p"db")?
   assert twice.data.utf8()? == "o", "crash recovery is idempotent"
-  let again_lines = model.trace_lines(model.trace(again))
-  let again_detail = recovery_detail(again_lines)
-  assert again_detail.find("new=0,lost=0,torn=0") != null, "second recovery has no pending work"
-  assert again_detail.find("names=1,files=1") != null, "second recovery keeps durable state"
+  let again_counts = recovery_counts(again)?
+  assert again_counts.new_sectors == 0 and again_counts.lost_sectors == 0 and again_counts.torn_sectors == 0, "second recovery has no pending work"
+  assert again_counts.names == 1 and again_counts.files == 1, "second recovery keeps durable state"
 
   var create_store = model.new_store(model.Plan(seed: 4, chaos: false))
   let created = open_create(io, create_store, p"fresh")?
@@ -884,7 +891,7 @@ test crash_clean_volatile_vs_durable { |_|
   let lost_name = io.open(create_crash, p"fresh", model.OpenOptions())
   match lost_name.result {
     Ok(_) => assert false, "unsynced directory entry is lost"
-    Err(error) => assert kind_of(error) == "missing", "lost creation reports missing"
+    Err(error) => assert kind_of(error) == KindMissing, "lost creation reports missing"
   }
 
   var unlink_store = model.new_store(model.Plan(seed: 5, chaos: false))
@@ -898,7 +905,7 @@ test crash_clean_volatile_vs_durable { |_|
   let gone_live = io.open(unlink_store, p"u", model.OpenOptions())
   match gone_live.result {
     Ok(_) => assert false, "unlink removes the live name"
-    Err(error) => assert kind_of(error) == "missing", "live unlink is visible immediately"
+    Err(error) => assert kind_of(error) == KindMissing, "live unlink is visible immediately"
   }
   let unlink_crash = model.crash(unlink_store)?
   let resurrected = read_path(io, unlink_crash, p"u")?
@@ -911,7 +918,7 @@ test crash_clean_volatile_vs_durable { |_|
   let gone_after = io.open(gone_crash, p"u", model.OpenOptions())
   match gone_after.result {
     Ok(_) => assert false, "synced unlink is durable"
-    Err(error) => assert kind_of(error) == "missing", "durable unlink reports missing"
+    Err(error) => assert kind_of(error) == KindMissing, "durable unlink reports missing"
   }
 
   var rename_store = model.new_store(model.Plan(seed: 6, chaos: false))
@@ -930,7 +937,7 @@ test crash_clean_volatile_vs_durable { |_|
   rename_store = no_replace.store
   match no_replace.result {
     Ok(_) => assert false, "rename without replace refuses an existing destination"
-    Err(error) => assert kind_of(error) == "exists", "rename refusal reports Exists"
+    Err(error) => assert kind_of(error) == KindExists, "rename refusal reports Exists"
   }
   rename_store = rename_ok(io, rename_store, p"a", p"c", model.RenameNoReplace)?
   let live_c = read_path(io, rename_store, p"c")?
@@ -941,7 +948,7 @@ test crash_clean_volatile_vs_durable { |_|
   let old_c = io.open(old_a.store, p"c", model.OpenOptions())
   match old_c.result {
     Ok(_) => assert false, "unsynced rename is lost on clean crash"
-    Err(error) => assert kind_of(error) == "missing", "lost rename leaves destination absent"
+    Err(error) => assert kind_of(error) == KindMissing, "lost rename leaves destination absent"
   }
   var rename_sync_store = rename_ok(io, old_a.store, p"a", p"c", model.RenameNoReplace)?
   rename_sync_store = sync_dir_ok(io, rename_sync_store, p".")?
@@ -951,7 +958,7 @@ test crash_clean_volatile_vs_durable { |_|
   let gone_a = io.open(synced_c.store, p"a", model.OpenOptions())
   match gone_a.result {
     Ok(_) => assert false, "synced rename removes the old name"
-    Err(error) => assert kind_of(error) == "missing", "synced rename old name is missing"
+    Err(error) => assert kind_of(error) == KindMissing, "synced rename old name is missing"
   }
 
   var replace_store = model.new_store(model.Plan(seed: 7, chaos: false))
@@ -980,7 +987,7 @@ test crash_clean_volatile_vs_durable { |_|
   let gone_src = io.open(synced_b.store, p"a", model.OpenOptions())
   match gone_src.result {
     Ok(_) => assert false, "synced replace rename removes source"
-    Err(error) => assert kind_of(error) == "missing", "synced replace source is missing"
+    Err(error) => assert kind_of(error) == KindMissing, "synced replace source is missing"
   }
 
   var cross_store = model.new_store(model.Plan(seed: 8, chaos: false))
@@ -1002,12 +1009,12 @@ test crash_clean_volatile_vs_durable { |_|
   let half_x = io.open(half_crash, p"sub/x", model.OpenOptions())
   match half_x.result {
     Ok(_) => assert false, "synced source half removes sub/x"
-    Err(error) => assert kind_of(error) == "missing", "source half removed in crash"
+    Err(error) => assert kind_of(error) == KindMissing, "source half removed in crash"
   }
   let half_z = io.open(half_crash, p"other/z", model.OpenOptions())
   match half_z.result {
     Ok(_) => assert false, "unsynced destination half is lost"
-    Err(error) => assert kind_of(error) == "missing", "destination half lost in crash"
+    Err(error) => assert kind_of(error) == KindMissing, "destination half lost in crash"
   }
   let y_alive = read_path(io, half_crash, p"other/y")?
   assert y_alive.data.utf8()? == "Y", "unrelated durable file survives cross-directory crash"
@@ -1057,8 +1064,8 @@ test chaos_loss_torn_reorder_and_durable_preservation { |_|
     seen_lengths[f"{read.data.len()}"] = true
     if read.data.len() > 0 and read.data.len() < 4 {
       torn_single_seen = true
-      let detail = recovery_detail(model.trace_lines(model.trace(crashed)))
-      assert detail.find("torn=0") == null, "torn outcome is counted in recovery trace"
+      let counts = recovery_counts(crashed)?
+      assert counts.torn_sectors > 0, "torn outcome is counted in recovery trace"
     }
   }
   assert torn_single_seen, "some seed tears the single write"
@@ -1082,14 +1089,14 @@ test chaos_loss_torn_reorder_and_durable_preservation { |_|
     let read = read_path(io, crashed, p"f")?
     assert read.data.len() == 4, "two overwrites keep the file size"
     let text = read.data.utf8()?
-    let detail = recovery_detail(model.trace_lines(model.trace(crashed)))
+    let counts = recovery_counts(crashed)?
     for byte in read.data {
       assert byte == 65 or byte == 66 or byte == 67, "bytes come only from writes or old data"
     }
-    if text == "BBBB" and detail.find("new=2") != null {
+    if text == "BBBB" and counts.new_sectors == 2 {
       reordered_seen = true
     }
-    if text == "CCCC" and detail.find("new=2") != null {
+    if text == "CCCC" and counts.new_sectors == 2 {
       in_order_seen = true
     }
     if text == "AAAA" {
@@ -1209,7 +1216,7 @@ test chaos_directory_metadata_is_kept_or_lost { |_|
         assert read.data.utf8()? == "D", "surviving directory entry keeps synced file bytes"
       }
       Err(error) => {
-        assert kind_of(error) == "missing", "lost directory entry reports missing"
+        assert kind_of(error) == KindMissing, "lost directory entry reports missing"
         create_absent = true
       }
     }
@@ -1235,7 +1242,7 @@ test chaos_directory_metadata_is_kept_or_lost { |_|
         assert read.data.utf8()? == "U", "resurrected entry keeps durable bytes"
       }
       Err(error) => {
-        assert kind_of(error) == "missing", "kept unlink reports missing"
+        assert kind_of(error) == KindMissing, "kept unlink reports missing"
         unlink_kept = true
       }
     }
@@ -1298,7 +1305,7 @@ test locks_are_open_file_description_scoped { |_|
   match conflict_upgrade.result {
     Ok(_) => assert false, "exclusive conflicts with another shared handle"
     Err(error) => {
-      assert kind_of(error) == "wouldblock", "lock conflict reports WouldBlock"
+      assert kind_of(error) == KindWouldBlock, "lock conflict reports WouldBlock"
       assert code_of(error) == 0, "model lock conflict has semantic code"
     }
   }
@@ -1306,7 +1313,7 @@ test locks_are_open_file_description_scoped { |_|
   store = h1_upgrade.store
   match h1_upgrade.result {
     Ok(_) => assert false, "upgrade conflicts with another shared handle"
-    Err(error) => assert kind_of(error) == "wouldblock", "upgrade conflict reports WouldBlock"
+    Err(error) => assert kind_of(error) == KindWouldBlock, "upgrade conflict reports WouldBlock"
   }
   store = lock_ok(io, store, h2, 0, 10, model.RangeUnlocked)?
   store = lock_ok(io, store, h1, 0, 10, model.RangeExclusive)?
@@ -1314,7 +1321,7 @@ test locks_are_open_file_description_scoped { |_|
   store = h2_shared.store
   match h2_shared.result {
     Ok(_) => assert false, "exclusive blocks another shared"
-    Err(error) => assert kind_of(error) == "wouldblock", "shared conflict reports WouldBlock"
+    Err(error) => assert kind_of(error) == KindWouldBlock, "shared conflict reports WouldBlock"
   }
   let h2_blocked_shared = io.blocked(store, h2, 0, 10, model.RangeShared)
   store = h2_blocked_shared.store
@@ -1326,7 +1333,7 @@ test locks_are_open_file_description_scoped { |_|
   store = h2_exclusive.store
   match h2_exclusive.result {
     Ok(_) => assert false, "two shared handles block exclusive"
-    Err(error) => assert kind_of(error) == "wouldblock", "shared pair blocks exclusive"
+    Err(error) => assert kind_of(error) == KindWouldBlock, "shared pair blocks exclusive"
   }
 
   store = lock_ok(io, store, h1, 0, 10, model.RangeUnlocked)?
@@ -1352,7 +1359,7 @@ test locks_are_open_file_description_scoped { |_|
   store = after_other_close.store
   match after_other_close.result {
     Ok(_) => assert false, "closing unrelated descriptor keeps the held range"
-    Err(error) => assert kind_of(error) == "wouldblock", "unrelated close does not release OFD lock"
+    Err(error) => assert kind_of(error) == KindWouldBlock, "unrelated close does not release OFD lock"
   }
   store = close_ok(io, store, h1)?
   store = lock_ok(io, store, h2, 0, 10, model.RangeExclusive)?
@@ -1374,12 +1381,12 @@ test locks_are_open_file_description_scoped { |_|
   zero_store = bad_offset.store
   match bad_offset.result {
     Ok(_) => assert false, "negative lock offset is refused"
-    Err(error) => assert kind_of(error) == "invalid", "negative lock offset is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "negative lock offset is Invalid"
   }
   let bad_length = io.lock(zero_store, z_opened.handle, 0, -1, model.RangeShared)
   match bad_length.result {
     Ok(_) => assert false, "negative lock length is refused"
-    Err(error) => assert kind_of(error) == "invalid", "negative lock length is Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "negative lock length is Invalid"
   }
 
   zero_store = lock_ok(io, zero_store, z_opened.handle, 4, 0, model.RangeUnlocked)?
@@ -1400,7 +1407,7 @@ test locks_are_open_file_description_scoped { |_|
   let stale = io.lock(recovered_store, z_opened.handle, 0, 1, model.RangeShared)
   match stale.result {
     Ok(_) => assert false, "crash closes locked handles"
-    Err(error) => assert kind_of(error) == "closed", "crashed handle is Closed"
+    Err(error) => assert kind_of(error) == KindClosed, "crashed handle is Closed"
   }
 }
 
@@ -1452,7 +1459,7 @@ test rename_replace_unlink_keeps_open_handles { |_|
   let old_missing = io.open(moved_read.store, p"a", model.OpenOptions())
   match old_missing.result {
     Ok(_) => assert false, "rename removes the old path"
-    Err(error) => assert kind_of(error) == "missing", "renamed source path reports missing"
+    Err(error) => assert kind_of(error) == KindMissing, "renamed source path reports missing"
   }
   let still_old = read_ok(io, moved_read.store, old_handle, 0, 10)?
   assert still_old.data.utf8()? == "OLD", "renaming another inode keeps old handle"
@@ -1464,7 +1471,7 @@ test rename_replace_unlink_keeps_open_handles { |_|
   let gone = io.open(unlink_store, p"c", model.OpenOptions())
   match gone.result {
     Ok(_) => assert false, "unlink removes the path"
-    Err(error) => assert kind_of(error) == "missing", "unlinked path reports missing"
+    Err(error) => assert kind_of(error) == KindMissing, "unlinked path reports missing"
   }
   let live_after_unlink = read_ok(io, unlink_store, held.handle, 0, 10)?
   unlink_store = live_after_unlink.store
@@ -1478,12 +1485,12 @@ test rename_replace_unlink_keeps_open_handles { |_|
   let after_crash = io.open(crash, p"c", model.OpenOptions())
   match after_crash.result {
     Ok(_) => assert false, "durable unlink removes the path after crash"
-    Err(error) => assert kind_of(error) == "missing", "unlinked path stays missing after crash"
+    Err(error) => assert kind_of(error) == KindMissing, "unlinked path stays missing after crash"
   }
   let stale = io.read(crash, held.handle, 0, 10)
   match stale.result {
     Ok(_) => assert false, "crash closes the unlinked handle"
-    Err(error) => assert kind_of(error) == "closed", "unlinked handle is Closed after crash"
+    Err(error) => assert kind_of(error) == KindClosed, "unlinked handle is Closed after crash"
   }
 }
 
@@ -1496,13 +1503,13 @@ test directory_paths_and_errors { |_|
   store = under.store
   match under.result {
     Ok(_) => assert false, "path below a file is refused"
-    Err(error) => assert kind_of(error) == "invalid", "file ancestor reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "file ancestor reports Invalid"
   }
   let unlink_under = io.unlink(store, p"a/b")
   store = unlink_under.store
   match unlink_under.result {
     Ok(_) => assert false, "unlink below a file is refused"
-    Err(error) => assert kind_of(error) == "invalid", "unlink below file reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "unlink below file reports Invalid"
   }
   let nested = open_create(io, store, p"dir/child")?
   store = nested.store
@@ -1513,42 +1520,42 @@ test directory_paths_and_errors { |_|
   store = dir_open.store
   match dir_open.result {
     Ok(_) => assert false, "opening a directory is refused"
-    Err(error) => assert kind_of(error) == "invalid", "directory open reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "directory open reports Invalid"
   }
   let dir_create = io.open(store, p"dir", model.OpenOptions(create: true))
   match dir_create.result {
     Ok(_) => assert false, "creating over a directory is refused"
-    Err(error) => assert kind_of(error) == "invalid", "create over directory reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "create over directory reports Invalid"
   }
   let dir_unlink = io.unlink(store, p"dir")
   store = dir_unlink.store
   match dir_unlink.result {
     Ok(_) => assert false, "unlink of directory is refused"
-    Err(error) => assert kind_of(error) == "invalid", "directory unlink reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "directory unlink reports Invalid"
   }
   let dir_rename = io.rename(store, p"dir", p"dir2", model.RenameNoReplace)
   store = dir_rename.store
   match dir_rename.result {
     Ok(_) => assert false, "rename of directory is refused"
-    Err(error) => assert kind_of(error) == "invalid", "directory rename reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "directory rename reports Invalid"
   }
   let file_sync_dir = io.sync_dir(store, p"a")
   store = file_sync_dir.store
   match file_sync_dir.result {
     Ok(_) => assert false, "sync_dir on a file is refused"
-    Err(error) => assert kind_of(error) == "invalid", "sync_dir on file reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "sync_dir on file reports Invalid"
   }
   let missing_unlink = io.unlink(store, p"missing")
   store = missing_unlink.store
   match missing_unlink.result {
     Ok(_) => assert false, "unlink missing is refused"
-    Err(error) => assert kind_of(error) == "missing", "missing unlink reports NotFound"
+    Err(error) => assert kind_of(error) == KindMissing, "missing unlink reports NotFound"
   }
   let missing_rename = io.rename(store, p"missing", p"other", model.RenameNoReplace)
   store = missing_rename.store
   match missing_rename.result {
     Ok(_) => assert false, "rename missing is refused"
-    Err(error) => assert kind_of(error) == "missing", "missing rename reports NotFound"
+    Err(error) => assert kind_of(error) == KindMissing, "missing rename reports NotFound"
   }
   let same = rename_ok(io, store, p"dir/child", p"dir/child", model.RenameNoReplace)?
   store = same
@@ -1558,13 +1565,13 @@ test directory_paths_and_errors { |_|
   store = to_dir.store
   match to_dir.result {
     Ok(_) => assert false, "rename onto directory is refused"
-    Err(error) => assert kind_of(error) == "invalid", "rename onto directory reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "rename onto directory reports Invalid"
   }
   let root_rename = io.rename(store, p".", p"x", model.RenameNoReplace)
   store = root_rename.store
   match root_rename.result {
     Ok(_) => assert false, "rename of root is refused"
-    Err(error) => assert kind_of(error) == "invalid", "root rename reports Invalid"
+    Err(error) => assert kind_of(error) == KindInvalid, "root rename reports Invalid"
   }
   let norm_open = open_ok(io, store, p"./dir/child", model.OpenOptions())?
   store = norm_open.store
@@ -1600,22 +1607,22 @@ test trace_records_every_operation { |_|
 
   let entries = model.trace(store)
   let names = [entry.operation for entry in entries]
-  assert names == ["open", "write", "write", "read", "sync", "truncate", "lock", "unlock", "blocked", "rename", "sync_dir", "unlink", "close"], "trace records every operation in order"
+  assert names == [model.OpOpen, model.OpWrite, model.OpWrite, model.OpRead, model.OpSync, model.OpTruncate, model.OpLock, model.OpUnlock, model.OpBlocked, model.OpRename, model.OpSyncDir, model.OpUnlink, model.OpClose], "trace records every operation in order"
   var step = 1
   for entry in entries {
     assert entry.step == step, f"trace step {step}"
     step += 1
   }
   let first_write = entries[1]
-  assert first_write.outcome == "short" and first_write.detail == "written=2,requested=4", "short write trace detail"
+  assert first_write.outcome == model.OutcomeShort and first_write.detail == "written=2,requested=4", "short write trace detail"
   let sync_entry = entries[4]
-  assert sync_entry.operation == "sync" and sync_entry.outcome == "ok", "sync is traced"
+  assert sync_entry.operation == model.OpSync and sync_entry.outcome == model.OutcomeOk, "sync is traced"
   let truncate_entry = entries[5]
   assert truncate_entry.offset == 0 and truncate_entry.length == 3, "truncate records the new size"
   let rename_entry = entries[9]
   assert rename_entry.target == "a->b", "rename records both paths"
   let sync_dir_entry = entries[10]
-  assert sync_dir_entry.target == "." and sync_dir_entry.outcome == "ok", "directory sync records its directory"
+  assert sync_dir_entry.target == "." and sync_dir_entry.outcome == model.OutcomeOk, "directory sync records its directory"
 }
 
 proc deterministic_run(seed: Int) -> Result[List[Str], model.IoError] {
@@ -1638,7 +1645,7 @@ proc deterministic_run(seed: Int) -> Result[List[Str], model.IoError] {
   let eio = io.write(store, opened.handle, 0, bytes.from_text("XY"))
   store = eio.store
   if eio.result is Ok(_) {
-    return Err(model.IoError.Invalid(operation: "deterministic", code: 0, message: "expected injected EIO"))
+    return Err(model.IoError.Invalid(operation: model.OpWrite, code: 0, message: "expected injected EIO"))
   }
   let live = write_ok(io, store, opened.handle, 0, bytes.from_text("XY"))?
   store = live.store
@@ -1676,13 +1683,13 @@ test same_seed_same_trace_and_replay { |_|
   match host_open.result {
     Ok(_) => assert false, "simulator refuses a host store"
     Err(error) => {
-      assert kind_of(error) == "unsupported", "host store reports Unsupported"
+      assert kind_of(error) == KindUnsupported, "host store reports Unsupported"
       assert code_of(error) == 0, "Unsupported uses semantic code"
     }
   }
   assert model.trace(host).len() == 0, "host store has no simulator trace"
   match model.crash(host) {
     Ok(_) => assert false, "simulator refuses to crash a host store"
-    Err(error) => assert kind_of(error) == "unsupported", "host crash reports Unsupported"
+    Err(error) => assert kind_of(error) == KindUnsupported, "host crash reports Unsupported"
   }
 }
