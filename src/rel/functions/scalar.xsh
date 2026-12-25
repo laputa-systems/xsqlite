@@ -15,6 +15,47 @@ type FpPair = {hi: Int, lo: Int}
 type Fp18 = {value: Int, exponent: Int}
 type Utf8Step = {code: Int, next: Int}
 
+enum ScalarName {
+  Abs, Char, Coalesce, Ifnull, Hex, Instr, Length, Lower, Upper, Ltrim, Rtrim, Trim,
+  Max, Min, Nullif, OctetLength, Quote, Randomblob, Replace, Round, Substr, Substring,
+  Typeof, Zeroblob, SqliteVersion, Changes, TotalChanges, LastInsertRowid, Like, Glob,
+  Unknown
+}
+
+pure parse_scalar_name(name: Str) -> ScalarName {
+  if name == "abs" { return Abs }
+  if name == "char" { return Char }
+  if name == "coalesce" { return Coalesce }
+  if name == "ifnull" { return Ifnull }
+  if name == "hex" { return Hex }
+  if name == "instr" { return Instr }
+  if name == "length" { return Length }
+  if name == "lower" { return Lower }
+  if name == "upper" { return Upper }
+  if name == "ltrim" { return Ltrim }
+  if name == "rtrim" { return Rtrim }
+  if name == "trim" { return Trim }
+  if name == "max" { return Max }
+  if name == "min" { return Min }
+  if name == "nullif" { return Nullif }
+  if name == "octet_length" { return OctetLength }
+  if name == "quote" { return Quote }
+  if name == "randomblob" { return Randomblob }
+  if name == "replace" { return Replace }
+  if name == "round" { return Round }
+  if name == "substr" { return Substr }
+  if name == "substring" { return Substring }
+  if name == "typeof" { return Typeof }
+  if name == "zeroblob" { return Zeroblob }
+  if name == "sqlite_version" { return SqliteVersion }
+  if name == "changes" { return Changes }
+  if name == "total_changes" { return TotalChanges }
+  if name == "last_insert_rowid" { return LastInsertRowid }
+  if name == "like" { return Like }
+  if name == "glob" { return Glob }
+  Unknown
+}
+
 const FP_BASE_HI = [
   2147483648, 2684354560, 3355443200, 4194304000, 2621440000, 3276800000,
   4096000000, 2560000000, 3200000000, 4000000000, 2500000000, 3125000000,
@@ -910,12 +951,14 @@ pure quote_text(data: Bytes) -> Bytes {
 }
 
 pure quote_real_bytes(real_value: Float) -> Bytes {
+  if number.real_is_nan(real_value) { return bytes.from_text("null") }
+  let bits = float_bits(real_value)
+  if bits.word_shr(52).word_and(2047) == 2047 {
+    if real_value < 0.0 { return bytes.from_text("-9.0e+999") }
+    return bytes.from_text("9.0e+999")
+  }
   match number.real_to_text(real_value) {
-    value.SqlText(data) => {
-      if data == b"Inf" { return bytes.from_text("9.0e+999") }
-      if data == b"-Inf" { return bytes.from_text("-9.0e+999") }
-      data
-    }
+    value.SqlText(data) => data
     else => bytes.from_text("null")
   }
 }
@@ -1092,7 +1135,7 @@ pure substr_function(values: List[value.Value], name: Str) -> Result[value.Value
   Ok(value.SqlText(data[pos..end]))
 }
 
-pure trim_function(values: List[value.Value], flags: Int, name: Str) -> Result[value.Value?, failure.DbError] {
+pure trim_function(values: List[value.Value], cut_left: Bool, cut_right: Bool, name: Str) -> Result[value.Value?, failure.DbError] {
   let argc = values.len()
   if argc != 1 and argc != 2 { return Err(wrong_arguments(name)) }
   if is_null_value(values[0]) { return Ok(value.SqlNull) }
@@ -1105,7 +1148,7 @@ pure trim_function(values: List[value.Value], flags: Int, name: Str) -> Result[v
   if chars.len() == 0 { return Ok(value.SqlText(input)) }
   var start = 0
   var end = input.len()
-  if (flags.word_and(1)) != 0 {
+  if cut_left {
     var going = true
     while going and start < end {
       going = false
@@ -1118,7 +1161,7 @@ pure trim_function(values: List[value.Value], flags: Int, name: Str) -> Result[v
       }
     }
   }
-  if (flags.word_and(2)) != 0 {
+  if cut_right {
     var going = true
     while going and start < end {
       going = false
@@ -1214,35 +1257,37 @@ export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts)
   for operand in args {
     values += [operand.value]
   }
-  if name == "abs" { return abs_function(values) }
-  if name == "char" { return char_function(values) }
-  if name == "coalesce" { return coalesce_function(values, name) }
-  if name == "ifnull" { return coalesce_function(values, name) }
-  if name == "hex" { return hex_function(values) }
-  if name == "instr" { return instr_function(values) }
-  if name == "length" { return length_function(values) }
-  if name == "lower" { return lower_function(values) }
-  if name == "upper" { return upper_function(values) }
-  if name == "ltrim" { return trim_function(values, 1, name) }
-  if name == "rtrim" { return trim_function(values, 2, name) }
-  if name == "trim" { return trim_function(values, 3, name) }
-  if name == "max" { return minmax_function(values, true, first_collation(args), name) }
-  if name == "min" { return minmax_function(values, false, first_collation(args), name) }
-  if name == "nullif" { return nullif_function(values, first_collation(args)) }
-  if name == "octet_length" { return octet_length_function(values) }
-  if name == "quote" { return quote_function(values) }
-  if name == "randomblob" { return randomblob_function(values) }
-  if name == "replace" { return replace_function(values) }
-  if name == "round" { return round_function(values) }
-  if name == "substr" { return substr_function(values, name) }
-  if name == "substring" { return substr_function(values, name) }
-  if name == "typeof" { return typeof_function(values) }
-  if name == "zeroblob" { return zeroblob_function(values) }
-  if name == "sqlite_version" { return version_function(values) }
-  if name == "changes" { return state_function(values, facts.changes, name) }
-  if name == "total_changes" { return state_function(values, facts.total_changes, name) }
-  if name == "last_insert_rowid" { return state_function(values, facts.last_rowid, name) }
-  if name == "like" { return like_glob_function(values, false) }
-  if name == "glob" { return like_glob_function(values, true) }
-  Ok(null)
+  match parse_scalar_name(name) {
+    Abs => return abs_function(values)
+    Char => return char_function(values)
+    Coalesce => return coalesce_function(values, name)
+    Ifnull => return coalesce_function(values, name)
+    Hex => return hex_function(values)
+    Instr => return instr_function(values)
+    Length => return length_function(values)
+    Lower => return lower_function(values)
+    Upper => return upper_function(values)
+    Ltrim => return trim_function(values, true, false, name)
+    Rtrim => return trim_function(values, false, true, name)
+    Trim => return trim_function(values, true, true, name)
+    Max => return minmax_function(values, true, first_collation(args), name)
+    Min => return minmax_function(values, false, first_collation(args), name)
+    Nullif => return nullif_function(values, first_collation(args))
+    OctetLength => return octet_length_function(values)
+    Quote => return quote_function(values)
+    Randomblob => return randomblob_function(values)
+    Replace => return replace_function(values)
+    Round => return round_function(values)
+    Substr => return substr_function(values, name)
+    Substring => return substr_function(values, name)
+    Typeof => return typeof_function(values)
+    Zeroblob => return zeroblob_function(values)
+    SqliteVersion => return version_function(values)
+    Changes => return state_function(values, facts.changes, name)
+    TotalChanges => return state_function(values, facts.total_changes, name)
+    LastInsertRowid => return state_function(values, facts.last_rowid, name)
+    Like => return like_glob_function(values, false)
+    Glob => return like_glob_function(values, true)
+    Unknown => Ok(null)
+  }
 }
