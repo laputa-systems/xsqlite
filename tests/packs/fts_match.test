@@ -1,0 +1,1052 @@
+hash-threshold 8
+
+# FTS5 unicode61 matching: terms, phrases, prefixes, Boolean operators, NEAR, column filters, bm25 ranking, UNINDEXED columns.
+
+statement ok
+CREATE VIRTUAL TABLE docs USING fts5(title, body, tag UNINDEXED)
+
+statement ok
+INSERT INTO docs VALUES ('Hello World', 'the quick brown fox', 'a'), ('Hello Again', 'quick brown fox jumps over lazy dog', 'b'), ('Café Notes', 'résumé naïve coöperate', 'c'), ('Deja Vu', 'the quick brown fox', 'd'), ('Empty Body', NULL, 'e'), ('Plain Title', 'hello from the body', 'f')
+
+# terms and case folding
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello' ORDER BY rowid
+----
+1
+2
+6
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE docs MATCH 'hello' ORDER BY rowid
+----
+1
+Hello World
+2
+Hello Again
+6
+Plain Title
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'HELLO' ORDER BY rowid
+----
+1
+2
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'QUICK' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'the' ORDER BY rowid
+----
+1
+4
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'cafe' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'café' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'CAFÉ' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'naive' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'resume' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'cooperate' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'absent' ORDER BY rowid
+----
+
+query I nosort
+SELECT count(*) FROM docs WHERE docs MATCH 'quick'
+----
+3
+
+# default scan order
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick'
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick' ORDER BY rowid DESC
+----
+4
+2
+1
+
+# phrases
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick brown"' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"brown quick"' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick brown fox"' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick brown' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"the quick"' ORDER BY rowid
+----
+1
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick the"' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"hello world"' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:"hello world"' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:"quick brown"' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick brown" AND "lazy dog"' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick brown" "lazy dog"' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick brown" NOT "lazy dog"' ORDER BY rowid
+----
+1
+4
+
+# prefixes
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'qui*' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'q*' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'he*' ORDER BY rowid
+----
+1
+2
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello a*' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '"quick bro"*' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:he*' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'caf*' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'f* AND b*' ORDER BY rowid
+----
+1
+2
+4
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'zz*' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:qui*' ORDER BY rowid
+----
+1
+2
+4
+
+# Boolean operators
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick AND fox' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick AND fox AND lazy' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello or café' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello OR café' ORDER BY rowid
+----
+1
+2
+3
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello and world' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello AND world' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello NOT world' ORDER BY rowid
+----
+2
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick NOT brown' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick NOT lazy' ORDER BY rowid
+----
+1
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick AND (brown OR lazy)' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick OR café AND notes' ORDER BY rowid
+----
+1
+2
+3
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '(quick OR café) AND notes' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '(hello OR quick) AND the' ORDER BY rowid
+----
+1
+4
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello NOT (world OR quick)' ORDER BY rowid
+----
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '(hello NOT world) OR quick' ORDER BY rowid
+----
+1
+2
+4
+6
+
+# column filters
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:hello' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:hello' ORDER BY rowid
+----
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:quick' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:quick' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '{title body}:quick' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '{title}:hello' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '{body tag}:quick' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH '{title tag}:hello' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'tag:a' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:world' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:hello AND body:quick' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:quick AND body:lazy' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:hello OR body:hello' ORDER BY rowid
+----
+1
+2
+6
+
+# NEAR on columns
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:NEAR(quick fox, 1)' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'title:NEAR(hello world, 1)' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:NEAR(hello body, 1)' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:NEAR(hello body, 2)' ORDER BY rowid
+----
+6
+
+# NEAR distance and word order
+
+statement ok
+CREATE VIRTUAL TABLE near_t USING fts5(x)
+
+statement ok
+INSERT INTO near_t VALUES ('a z'), ('a b z'), ('a b c z'), ('a b c d z'), ('a b c d e z'), ('z a'), ('z b a')
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z, 0)' ORDER BY rowid
+----
+1
+6
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z, 1)' ORDER BY rowid
+----
+1
+2
+6
+7
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z, 2)' ORDER BY rowid
+----
+1
+2
+3
+6
+7
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z, 3)' ORDER BY rowid
+----
+1
+2
+3
+4
+6
+7
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z)' ORDER BY rowid
+----
+1
+2
+3
+4
+5
+6
+7
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(z a, 1)' ORDER BY rowid
+----
+1
+2
+6
+7
+
+query I nosort
+SELECT rowid FROM near_t WHERE near_t MATCH 'NEAR(a z, 0) AND a' ORDER BY rowid
+----
+1
+6
+
+statement ok
+CREATE VIRTUAL TABLE near10 USING fts5(x)
+
+statement ok
+INSERT INTO near10 VALUES ('a 1 2 3 4 5 6 7 8 9 z'), ('a 1 2 3 4 5 6 7 8 9 10 z'), ('a 1 2 3 4 5 6 7 8 9 10 11 z')
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(a z)' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(a z, 9)' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(a z, 10)' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(a z, 11)' ORDER BY rowid
+----
+1
+2
+3
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(z a, 9)' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM near10 WHERE near10 MATCH 'NEAR(a 1, 0)' ORDER BY rowid
+----
+1
+2
+3
+
+# bm25 ranking and rowid tie-break
+
+statement ok
+CREATE VIRTUAL TABLE bm USING fts5(title, body)
+
+statement ok
+INSERT INTO bm VALUES ('apple pear', 'red fruit'), ('apple', 'apple apple fruit'), ('apple pear', 'red fruit'), ('banana apple', 'yellow fruit'), ('cherry', 'apple pie')
+
+query IR nosort
+SELECT rowid, CAST(round(bm25(bm) * 1000000000) AS INTEGER) FROM bm WHERE bm MATCH 'apple' ORDER BY bm25(bm), rowid
+----
+10 values hashing to a8a63bf8833b2293d7141f2dafd63dd6
+
+query IR nosort
+SELECT rowid, CAST(round(bm25(bm) * 1000000000) AS INTEGER) FROM bm WHERE bm MATCH 'apple' ORDER BY bm25(bm) DESC, rowid
+----
+10 values hashing to b43b3ad157a90764ddb1b8e77b6ae52b
+
+query IR nosort
+SELECT rowid, CAST(round(bm25(bm) * 1000000000) AS INTEGER) FROM bm WHERE bm MATCH 'fruit' ORDER BY bm25(bm), rowid
+----
+1
+-979.000
+2
+-979.000
+3
+-979.000
+4
+-979.000
+
+query IR nosort
+SELECT rowid, CAST(round(bm25(bm) * 1000000000) AS INTEGER) FROM bm WHERE bm MATCH 'apple fruit' ORDER BY bm25(bm), rowid
+----
+2
+-2533.000
+1
+-1958.000
+3
+-1958.000
+4
+-1958.000
+
+query I nosort
+SELECT rowid FROM bm WHERE bm MATCH 'apple' ORDER BY bm25(bm), rowid LIMIT 2
+----
+2
+5
+
+query I nosort
+SELECT rowid FROM bm WHERE bm MATCH 'apple' ORDER BY bm25(bm), rowid LIMIT 2 OFFSET 2
+----
+1
+3
+
+query I nosort
+SELECT rowid FROM bm WHERE bm MATCH 'nonexistent' ORDER BY bm25(bm)
+----
+
+# UNINDEXED columns and SQL predicates
+
+query IT nosort
+SELECT rowid, tag FROM docs WHERE docs MATCH 'hello' ORDER BY rowid
+----
+1
+a
+2
+b
+6
+f
+
+query ITT nosort
+SELECT rowid, title, tag FROM docs WHERE tag = 'c'
+----
+3
+Caf@@ Notes
+c
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'notes' AND tag = 'c'
+----
+3
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick' AND tag = 'a'
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick' AND tag = 'missing'
+----
+
+query TI nosort
+SELECT tag, count(*) FROM docs WHERE docs MATCH 'quick' GROUP BY tag ORDER BY tag
+----
+a
+1
+b
+1
+d
+1
+
+query III nosort
+SELECT count(*), min(rowid), max(rowid) FROM docs WHERE docs MATCH 'quick'
+----
+3
+1
+4
+
+query IT nosort
+SELECT rowid, title FROM docs WHERE docs MATCH 'empty'
+----
+5
+Empty Body
+
+query IT nosort
+SELECT rowid, body FROM docs WHERE rowid = 5
+----
+5
+NULL
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body' ORDER BY rowid
+----
+5
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'body:empty'
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE title MATCH 'hello' ORDER BY rowid
+----
+1
+2
+
+query I nosort
+SELECT rowid FROM docs WHERE body MATCH 'quick' ORDER BY rowid
+----
+1
+2
+4
+
+query I nosort
+SELECT rowid FROM docs WHERE tag MATCH 'a' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'hello' AND docs MATCH 'world' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'café' OR docs MATCH 'hello' ORDER BY rowid
+----
+1
+2
+3
+6
+
+query I nosort
+SELECT rowid FROM docs WHERE docs MATCH 'quick' AND rowid > 1 ORDER BY rowid
+----
+2
+4
+
+# unicode61 tokenization
+
+statement ok
+CREATE VIRTUAL TABLE tok USING fts5(body)
+
+statement ok
+INSERT INTO tok VALUES ('foo-bar baz_qux'), ('don''t stop'), ('email foo@bar.com'), ('a.b.c'), ('123abc x9'), ('MiXeD CaSe'), ('naïve café'), ('hello world')
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'foo' ORDER BY rowid
+----
+1
+3
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'bar' ORDER BY rowid
+----
+1
+3
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'baz' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'don' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 't' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH '"don t"' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'foo bar com' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH '"foo-bar"' ORDER BY rowid
+----
+1
+3
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'a b c' ORDER BY rowid
+----
+4
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH '123abc' ORDER BY rowid
+----
+5
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH '"mixed case"' ORDER BY rowid
+----
+6
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'mixed AND case' ORDER BY rowid
+----
+6
+
+query I nosort
+SELECT rowid FROM tok WHERE tok MATCH 'naive' ORDER BY rowid
+----
+7
+
+# query keywords and lowercase terms
+
+statement ok
+CREATE VIRTUAL TABLE kw USING fts5(x)
+
+statement ok
+INSERT INTO kw VALUES ('near and or not'), ('apple and pear'), ('apple pear'), ('near apple'), ('apple near pear')
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'apple and pear' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'apple AND pear' ORDER BY rowid
+----
+2
+3
+5
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'apple OR pear' ORDER BY rowid
+----
+2
+3
+4
+5
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'near AND apple' ORDER BY rowid
+----
+4
+5
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'apple NEAR pear' ORDER BY rowid
+----
+5
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'NEAR(apple pear, 0)' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'near' ORDER BY rowid
+----
+1
+4
+5
+
+query I nosort
+SELECT rowid FROM kw WHERE kw MATCH 'and' ORDER BY rowid
+----
+1
+2
+
+# remove_diacritics variants
+
+statement ok
+CREATE VIRTUAL TABLE diac0 USING fts5(x, tokenize = 'unicode61 remove_diacritics 0')
+
+statement ok
+CREATE VIRTUAL TABLE diac1 USING fts5(x, tokenize = 'unicode61 remove_diacritics 1')
+
+statement ok
+CREATE VIRTUAL TABLE diac2 USING fts5(x, tokenize = 'unicode61 remove_diacritics 2')
+
+statement ok
+CREATE VIRTUAL TABLE tok_explicit USING fts5(x, tokenize = 'unicode61')
+
+statement ok
+INSERT INTO diac0 VALUES ('Café naïve résumé'), ('ậ nặng')
+
+statement ok
+INSERT INTO diac1 VALUES ('Café naïve résumé'), ('ậ nặng')
+
+statement ok
+INSERT INTO diac2 VALUES ('Café naïve résumé'), ('ậ nặng')
+
+statement ok
+INSERT INTO tok_explicit VALUES ('Café naïve résumé'), ('ậ nặng')
+
+query I nosort
+SELECT rowid FROM diac0 WHERE diac0 MATCH 'Café' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac0 WHERE diac0 MATCH 'cafe' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM diac0 WHERE diac0 MATCH 'café' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac0 WHERE diac0 MATCH 'naive' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM diac1 WHERE diac1 MATCH 'cafe' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac1 WHERE diac1 MATCH 'naive' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac1 WHERE diac1 MATCH 'resume' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac1 WHERE diac1 MATCH 'a' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM diac1 WHERE diac1 MATCH 'ậ' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM diac2 WHERE diac2 MATCH 'a' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM diac2 WHERE diac2 MATCH 'nang' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM diac2 WHERE diac2 MATCH 'naive' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM diac2 WHERE diac2 MATCH 'café' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM tok_explicit WHERE tok_explicit MATCH 'cafe' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM tok_explicit WHERE tok_explicit MATCH 'café' ORDER BY rowid
+----
+1
+
+# Unicode case folding and diacritics
+
+statement ok
+CREATE VIRTUAL TABLE uni USING fts5(x, tokenize = 'unicode61 remove_diacritics 2')
+
+statement ok
+INSERT INTO uni VALUES ('Привет мир'), ('Σίσυφος'), ('Straße'), ('İstanbul'), ('Tiếng Việt')
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'привет' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'ПРИВЕТ' ORDER BY rowid
+----
+1
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'σίσυφος' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'ΣΊΣΥΦΟΣ' ORDER BY rowid
+----
+2
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'straße' ORDER BY rowid
+----
+3
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'strasse' ORDER BY rowid
+----
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'istanbul' ORDER BY rowid
+----
+4
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'tieng' ORDER BY rowid
+----
+5
+
+query I nosort
+SELECT rowid FROM uni WHERE uni MATCH 'viet' ORDER BY rowid
+----
+5
+
+# query syntax errors
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'NOT hello'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'hello AND NOT world'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'hello AND'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'AND'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH ''
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH '   '
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH '"unterminated'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'unknown:hello'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'hello:world'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH 'foo-bar'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH '*hello'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH '*'
+
+statement error
+SELECT rowid FROM docs WHERE docs MATCH NULL
+
+# table option errors
+
+statement error
+CREATE VIRTUAL TABLE badtok USING fts5(x, tokenize = 'unicode61 bogus')
+
+statement error
+CREATE VIRTUAL TABLE badtok2 USING fts5(x, tokenize = 'nosuch')
+
+statement error
+CREATE VIRTUAL TABLE badopt USING fts5(x, bogus = 1)
+
+statement error
+CREATE VIRTUAL TABLE empty_fts USING fts5()
+
+statement error
+CREATE VIRTUAL TABLE dupcol USING fts5(a, a)
