@@ -2,7 +2,7 @@ TOOLS := $(CURDIR)/.work/tools
 XSHT ?= $(TOOLS)/xsht
 XSH ?= $(TOOLS)/xsh
 LEDGER = awk -v briefs=conformance/briefs.md -f dev/ledger.awk
-.PHONY: setup probes oracle controls interop differential conformance check pure unit score ratchet qualify check-ledger status next brief claim land
+.PHONY: setup probes oracle controls interop differential conformance check pure unit score ratchet partitions qualify check-ledger status next brief claim land
 setup:
 	sh dev/setup.sh
 probes:
@@ -34,6 +34,8 @@ score:
 	sh dev/conformance/score.sh
 ratchet: score
 	awk -f dev/conformance/ratchet.awk conformance/native.tsv .work/conformance/score.tsv
+partitions:
+	sh dev/conformance/partitions.sh
 qualify:
 	@echo "qualify: not implemented; the qualification unit builds it" >&2; exit 1
 check-ledger:

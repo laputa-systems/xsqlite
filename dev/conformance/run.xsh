@@ -661,7 +661,7 @@ proc read_expected_errors(path: Path) -> Result[List[ExpectedError], Str] {
 }
 
 proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogictest.SlqRecord], errors: List[ExpectedError], engine: Str,
-                     db_path: Path, timeout_ms: Int, output_limit: Int) -> Eval {
+                     db_path: Path, timeout_ms: Int, output_limit: Int, record_start: Int, record_end: Int, prefix_statements: Bool) -> Eval {
   var executed = 0
   var skipped = 0
   var passed = 0
@@ -703,9 +703,12 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     return make_eval("crashed", executed, skipped, passed, unsupported, divergent, f"open main failed: {opened.message}")
   }
 
+  var applicable = 0
   for record in records {
     if sqllogictest.is_skipped(record.conditions, engine) {
-      skipped += 1
+      if applicable >= record_start and (record_end < 0 or applicable < record_end) {
+        skipped += 1
+      }
       continue
     }
     if record.kind == "hash-threshold" {
@@ -715,6 +718,28 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     if record.kind == "halt" {
       break
     }
+    if applicable < record_start {
+      if prefix_statements and record.kind == "statement" {
+        let prefix_hex = bytes.from_text(record.sql).hex()
+        let prefix_sent = proto_send(handle, f"exec\tmain\t{prefix_hex}")
+        if let Err(error) = prefix_sent {
+          abort_process(handle)
+          return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+        }
+        let prefix_read = read_exec_response(handle, total, output_limit)
+        if let Err(error) = prefix_read {
+          abort_process(handle)
+          return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+        }
+        if let Ok(value) = prefix_read { total = value.total }
+      }
+      applicable += 1
+      continue
+    }
+    if record_end >= 0 and applicable >= record_end {
+      break
+    }
+    applicable += 1
     let now_result = time.monotonic()
     var now = started
     if let Ok(value) = now_result { now = value }
@@ -906,7 +931,8 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
 }
 
 proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[ExpectedError], engine: Str,
-                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path, in_memory: Bool) -> Eval {
+                   timeout: Duration, timeout_ms: Int, output_limit: Int, db_dir: Path, in_memory: Bool,
+                   record_start: Int, record_end: Int, prefix_statements: Bool) -> Eval {
   let parsed = sqllogictest.parse_file(path)
   if let Err(error) = parsed {
     return make_eval("crashed", 0, 0, 0, 0, 0, clip(f"parse: {sqllogictest.describe_error(error)}", 300))
@@ -923,7 +949,7 @@ proc evaluate_file(row: InvRow, path: Path, driver: DriverConfig, errors: List[E
   let command = process.command_argv(driver.target, driver.argv)
   let spawned = process.spawn_duplex(command, timeout)
   match spawned {
-    Ok(handle) => run_with_handle(handle, row, records, errors, engine, db_path, timeout_ms, output_limit)
+    Ok(handle) => run_with_handle(handle, row, records, errors, engine, db_path, timeout_ms, output_limit, record_start, record_end, prefix_statements)
     Err(error) => {
       let mapped = map_process(error)
       make_eval(error_outcome(mapped), 0, 0, 0, 0, 0, clip(error_message(mapped), 300))
@@ -1059,18 +1085,32 @@ var in_memory = false
 var timeout_ms = DEFAULT_FILE_TIMEOUT_MS
 var output_limit = DEFAULT_OUTPUT_LIMIT
 var engine_name = DEFAULT_ENGINE_NAME
+var record_start = 0
+var record_end = -1
+var prefix_statements = false
 var index = 0
 while index < args.len() {
   let arg = args[index]
   if arg == "--driver" or arg == "--out" or arg == "--inventory" or arg == "--corpus"
-     or arg == "--select" or arg == "--file-timeout-ms" or arg == "--output-limit" or arg == "--engine-name" {
+     or arg == "--select" or arg == "--file-timeout-ms" or arg == "--output-limit" or arg == "--engine-name"
+     or arg == "--records" {
     if index + 1 >= args.len() {
       eprint f"run: {arg} needs a value"
       exit 2
     }
     let value = args[index + 1]
     index += 2
-    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--file-timeout-ms" {
+    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--records" {
+      let parts = value.split(separator: ":")
+      let start_value = if parts.len() == 2 { parts[0].parse_int() ?? -1 } else { -1 }
+      let end_value = if parts.len() == 2 { parts[1].parse_int() ?? -2 } else { -2 }
+      if start_value < 0 or end_value <= start_value {
+        eprint f"run: --records must be START:END with 0 <= START < END: {value}"
+        exit 2
+      }
+      record_start = start_value
+      record_end = end_value
+    } else if arg == "--file-timeout-ms" {
       let parsed = value.parse_int() ?? -1
       if parsed <= 0 {
         eprint f"run: --file-timeout-ms must be positive: {value}"
@@ -1085,6 +1125,9 @@ while index < args.len() {
       }
       output_limit = parsed
     }
+  } else if arg == "--prefix-statements" {
+    prefix_statements = true
+    index += 1
   } else if arg == "--memory" {
     in_memory = true
     index += 1
@@ -1092,7 +1135,7 @@ while index < args.len() {
     select_all = true
     index += 1
   } else if arg == "--help" {
-    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--memory] [--file-timeout-ms N] [--output-limit N]"
+    print "usage: run.xsh --driver oracle|native [--out FILE] [--inventory FILE] [--corpus DIR] [--select ID_OR_PATH ...] [--all] [--memory] [--file-timeout-ms N] [--output-limit N] [--records START:END] [--prefix-statements]"
     exit 0
   } else {
     eprint f"run: unknown argument: {arg}"
@@ -1205,7 +1248,7 @@ for row in selected {
     results[row.path] = make_eval("crashed", 0, 0, 0, 0, 0, f"missing corpus file: {row.path}")
     continue
   }
-  let evaluated = evaluate_file(row, file_path, driver, expected_errors, engine_name, timeout, timeout_ms, output_limit, db_dir, in_memory)
+  let evaluated = evaluate_file(row, file_path, driver, expected_errors, engine_name, timeout, timeout_ms, output_limit, db_dir, in_memory, record_start, record_end, prefix_statements)
   results[row.path] = evaluated
   print f"run: file {row.id} outcome={evaluated.outcome} executed={evaluated.executed} passed={evaluated.passed} divergent={evaluated.divergent}"
 }
