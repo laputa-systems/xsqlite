@@ -2170,7 +2170,7 @@ pure extract_single_result(node: JsonNode, mode: Int) -> Result[JsonCallResult, 
 }
 
 pure json_call_extract(name: Str, args: List[JsonArgument], mode: Int) -> Result[JsonCallResult?, failure.DbError] {
-  let is_arrow = name == "->" or name == "->>"
+  let is_arrow = mode != 0
   if is_arrow {
     if args.len() != 2 { return Err(wrong_arguments(name)) }
   } else if args.len() < 2 {
