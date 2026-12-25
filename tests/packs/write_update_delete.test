@@ -1,0 +1,768 @@
+hash-threshold 8
+
+# UPDATE, DELETE, self references, UPDATE FROM, primary key changes, RETURNING.
+
+statement ok
+CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, qty INTEGER, note TEXT)
+
+statement ok
+INSERT INTO t VALUES(1, 'a', 10, 'one'), (2, 'a', 20, 'two'), (3, 'b', 30, NULL), (4, 'b', 40, 'four'), (5, 'c', 50, 'five')
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 707d592222dbb5bf3c845392d3d95f9e
+
+statement ok
+UPDATE t SET qty = qty + 5 WHERE grp = 'a'
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 9c5b04bc99f5f399d879ce16b9f9b46d
+
+query I nosort
+SELECT changes()
+----
+2
+
+statement ok
+UPDATE t SET qty = qty * 2, note = NULL WHERE id = 3
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 9e5f3c856a27784383fc24bf25ea5577
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+UPDATE t SET qty = 0 WHERE id = 99
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 9e5f3c856a27784383fc24bf25ea5577
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+UPDATE t SET note = upper(grp) WHERE qty >= 20
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to fcec7a31b25a62436fdf595be9994e34
+
+query I nosort
+SELECT changes()
+----
+4
+
+statement ok
+UPDATE t SET grp = note, note = grp WHERE id = 4
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 499efafa9eed4735b5b9796b45a5bccf
+
+statement ok
+UPDATE t SET qty = CASE WHEN grp = 'a' THEN qty + 100 WHEN grp = 'b' THEN qty - 1 ELSE qty END
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 1ad9967811b4edb9b2c97e74aa8bdbe3
+
+statement ok
+UPDATE t AS u SET qty = u.qty + 1 WHERE u.id IN (1, 2)
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to c7bfaeea6a92bb0fe0b0fe20ad7e426d
+
+statement ok
+WITH inc AS (SELECT 2 AS delta) UPDATE t SET qty = qty + (SELECT delta FROM inc) WHERE id = 5
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to e6ba3d12eb1d4fb3fbc884ea41a6083a
+
+statement ok
+UPDATE t SET qty = (SELECT MAX(qty) FROM t) WHERE id = 3
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 4ffafd9f02b18d5a9d27b666bb00cc77
+
+statement ok
+UPDATE t SET qty = NULL WHERE id = 2
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to aa99711ae549b3d1f7928c6791e82309
+
+query TT nosort
+SELECT typeof(qty), typeof(note) FROM t WHERE id = 2
+----
+null
+text
+
+statement ok
+UPDATE t SET qty = qty + 1 WHERE qty IS NULL
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to aa99711ae549b3d1f7928c6791e82309
+
+statement ok
+UPDATE t SET qty = qty + 1 WHERE qty IS NOT NULL AND id = 2
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to aa99711ae549b3d1f7928c6791e82309
+
+statement ok
+UPDATE t SET (grp, qty) = ('z', 7) WHERE id = 5
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 4c97dbf9cef6c0cb3ef4da8862f6c7f5
+
+statement ok
+UPDATE t SET (grp, qty) = (SELECT 'y', 8) WHERE id = 5
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 10dd5fbb81a12356fe52a96660d87260
+
+statement ok
+CREATE TABLE src(id INTEGER PRIMARY KEY, delta INTEGER, label TEXT)
+
+statement ok
+INSERT INTO src VALUES (1, 5, 's1'), (2, NULL, 's2'), (6, 99, 'absent')
+
+statement ok
+UPDATE t SET qty = t.qty + src.delta, note = src.label FROM src WHERE src.id = t.id
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to c2833eaaf18a1e82f7af8c639bdfdbbc
+
+statement ok
+CREATE TABLE adj(id INTEGER PRIMARY KEY, factor INTEGER)
+
+statement ok
+INSERT INTO adj VALUES (4, 10), (5, 20)
+
+statement ok
+UPDATE t SET qty = t.qty * adj.factor FROM adj WHERE t.id = adj.id
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 6c4994c795b0215c0add0e1cb2427197
+
+statement ok
+UPDATE t SET qty = t.qty - s.total FROM (SELECT SUM(factor) AS total FROM adj) AS s WHERE t.id = 1
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+20 values hashing to 4ee1785c2a57cdb1f81dedb464a85096
+
+statement ok
+UPDATE t SET qty = 0 FROM src WHERE src.id = t.id AND t.id = 99
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+CREATE TABLE pk(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO pk VALUES(1, 'a'), (2, 'b'), (3, 'c')
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to fa11e3d4b188023d16335f63132f53fd
+
+statement ok
+UPDATE pk SET id = 10 WHERE id = 1
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to 7a4b5c679c8f6f0f122ff52437216228
+
+query II nosort
+SELECT rowid, id FROM pk ORDER BY id
+----
+2
+2
+3
+3
+10
+10
+
+statement error
+UPDATE pk SET id = 2 WHERE id = 3
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to 7a4b5c679c8f6f0f122ff52437216228
+
+statement error
+UPDATE pk SET id = id + 1
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to 7a4b5c679c8f6f0f122ff52437216228
+
+statement error
+UPDATE pk SET id = NULL WHERE id = 2
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to 7a4b5c679c8f6f0f122ff52437216228
+
+query ITT rowsort
+UPDATE pk SET id = id + 10 WHERE id IN (2, 10) RETURNING id, v, typeof(id)
+----
+12
+b
+integer
+20
+a
+integer
+
+query ITT nosort
+SELECT id, v, typeof(id) FROM pk ORDER BY id
+----
+9 values hashing to d920a85a0613e40fda47a710497402ee
+
+statement ok
+CREATE TABLE wr(k TEXT PRIMARY KEY, n INTEGER) WITHOUT ROWID
+
+statement ok
+INSERT INTO wr VALUES('a', 1), ('b', 2), ('c', 3)
+
+statement ok
+UPDATE wr SET k = 'zz' WHERE k = 'a'
+
+query TI nosort
+SELECT k, n FROM wr ORDER BY k
+----
+b
+2
+c
+3
+zz
+1
+
+statement error
+UPDATE wr SET k = 'b' WHERE k = 'c'
+
+query TI nosort
+SELECT k, n FROM wr ORDER BY k
+----
+b
+2
+c
+3
+zz
+1
+
+statement error
+UPDATE wr SET k = NULL WHERE k = 'b'
+
+query TI nosort
+SELECT k, n FROM wr ORDER BY k
+----
+b
+2
+c
+3
+zz
+1
+
+statement ok
+CREATE TABLE r(x TEXT)
+
+statement ok
+INSERT INTO r(rowid, x) VALUES (5, 'five'), (6, 'six')
+
+statement ok
+UPDATE r SET rowid = 50 WHERE rowid = 5
+
+query IT nosort
+SELECT rowid, x FROM r ORDER BY rowid
+----
+6
+six
+50
+five
+
+statement error
+UPDATE r SET rowid = 6 WHERE rowid = 50
+
+query IT nosort
+SELECT rowid, x FROM r ORDER BY rowid
+----
+6
+six
+50
+five
+
+query IIT rowsort
+UPDATE pk SET v = v || '!' RETURNING id, v, typeof(v)
+----
+9 values hashing to c6c6c4efdccd485b733102a86c3665a8
+
+query T nosort
+SELECT v FROM pk WHERE id = 12
+----
+b!
+
+statement ok
+UPDATE pk SET v = 'returned' WHERE id = 12 RETURNING id
+
+query ITT rowsort
+UPDATE pk SET v = CASE WHEN id > 11 THEN 'big' ELSE 'small' END RETURNING id, v, typeof(id)
+----
+9 values hashing to c6271dca914655bf8d63101c721d28ae
+
+query ITT rowsort
+UPDATE t SET qty = qty RETURNING id, grp, typeof(qty)
+----
+15 values hashing to f7fe790571c9de50b1c96d2f7cfa4c8e
+
+query ITI nosort
+DELETE FROM t WHERE id = 3 RETURNING id, grp, qty
+----
+3
+b
+126
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+16 values hashing to cb493f256093087e63889db312beafc3
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+DELETE FROM t WHERE id = 999
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+DELETE FROM t WHERE grp IN (SELECT grp FROM src WHERE label = 's1')
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+
+query I nosort
+SELECT changes()
+----
+4
+
+statement ok
+DELETE FROM t WHERE id = 2
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+
+statement ok
+WITH low AS (SELECT id FROM t WHERE qty < 100) DELETE FROM t WHERE id IN (SELECT id FROM low) RETURNING id
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+DELETE FROM t
+
+query I nosort
+SELECT changes()
+----
+0
+
+query ITIT nosort
+SELECT id, grp, qty, note FROM t ORDER BY id
+----
+
+statement ok
+UPDATE t SET qty = 0
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+DELETE FROM t WHERE id = 1
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+CREATE TABLE big(n INTEGER)
+
+statement ok
+INSERT INTO big VALUES(9223372036854775807), (-9223372036854775808), (0)
+
+statement ok
+UPDATE big SET n = n + 1 WHERE n = 9223372036854775807
+
+query RT nosort
+SELECT n, typeof(n) FROM big WHERE n > 0
+----
+9223372036854776000.000
+real
+
+statement ok
+UPDATE big SET n = n - 1 WHERE n = -9223372036854775808
+
+query RT nosort
+SELECT n, typeof(n) FROM big WHERE n < 0
+----
+-9223372036854776000.000
+real
+
+statement ok
+UPDATE big SET n = 0 WHERE n = 0
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+DELETE FROM big WHERE n = 0
+
+query I nosort
+SELECT changes()
+----
+1
+
+statement ok
+CREATE TABLE coll(v TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO coll VALUES('Alpha'), ('BETA'), ('gamma')
+
+statement ok
+UPDATE coll SET v = 'matched' WHERE v = 'alpha'
+
+query TT nosort
+SELECT v, typeof(v) FROM coll ORDER BY v
+----
+BETA
+text
+gamma
+text
+matched
+text
+
+statement ok
+DELETE FROM coll WHERE v = 'beta'
+
+query T nosort
+SELECT v FROM coll ORDER BY v
+----
+gamma
+matched
+
+statement ok
+CREATE TABLE empty_t(x INTEGER)
+
+statement ok
+UPDATE empty_t SET x = 1
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+DELETE FROM empty_t
+
+query I nosort
+SELECT changes()
+----
+0
+
+query I nosort
+SELECT total_changes() > 0
+----
+1
+
+# More UPDATE and DELETE forms: changes, empty RETURNING, composite keys.
+
+statement ok
+CREATE TABLE m(id INTEGER PRIMARY KEY, v TEXT, n INTEGER)
+
+statement ok
+INSERT INTO m VALUES(1, 'x', 10), (2, 'y', 20), (3, 'z', 30), (4, NULL, NULL)
+
+query ITI nosort
+SELECT id, v, n FROM m ORDER BY id
+----
+12 values hashing to 678974fe0926a19e9e254dba78d516d1
+
+statement ok
+UPDATE m SET n = COALESCE(n, 0) + 1 WHERE id <= 4
+
+query ITI nosort
+SELECT id, v, n FROM m ORDER BY id
+----
+12 values hashing to 774907db3c066912857585df06a04904
+
+query I nosort
+SELECT changes()
+----
+4
+
+query II nosort
+SELECT changes(), total_changes() > 0
+----
+4
+1
+
+query ITT rowsort
+UPDATE m SET v = upper(v) WHERE id = 2 RETURNING id, v, typeof(v)
+----
+2
+Y
+text
+
+query ITI nosort
+SELECT id, v, n FROM m ORDER BY id
+----
+12 values hashing to 30ca868879352c0df6adcd7be0c82f01
+
+query ITT rowsort
+DELETE FROM m WHERE id IN (1, 3) RETURNING id, v, typeof(n)
+----
+1
+x
+integer
+3
+z
+integer
+
+query ITI nosort
+SELECT id, v, n FROM m ORDER BY id
+----
+2
+Y
+21
+4
+NULL
+1
+
+query IT nosort
+DELETE FROM m WHERE id = 999 RETURNING id, v
+----
+
+query I nosort
+SELECT changes()
+----
+0
+
+query I nosort
+UPDATE m SET n = n WHERE id = 999 RETURNING id
+----
+
+query I nosort
+SELECT changes()
+----
+0
+
+statement ok
+CREATE TABLE cp(a TEXT, b INTEGER, v TEXT, PRIMARY KEY(a, b)) WITHOUT ROWID
+
+statement ok
+INSERT INTO cp VALUES('a', 1, 'one'), ('a', 2, 'two'), ('b', 1, 'three')
+
+query TIT nosort
+SELECT a, b, v FROM cp ORDER BY a, b
+----
+9 values hashing to 848e892645ff27036c0f1ba0fa96322e
+
+statement ok
+UPDATE cp SET a = 'a2' WHERE a = 'a' AND b = 1
+
+query TIT nosort
+SELECT a, b, v FROM cp ORDER BY a, b
+----
+9 values hashing to 8ca7bcaa028757e6b8eb9998369c6446
+
+statement error
+UPDATE cp SET a = 'a2', b = 1 WHERE a = 'a' AND b = 2
+
+query TIT nosort
+SELECT a, b, v FROM cp ORDER BY a, b
+----
+9 values hashing to 8ca7bcaa028757e6b8eb9998369c6446
+
+query TTT rowsort
+UPDATE cp SET (a, b) = ('zz', 9) WHERE a = 'a2' AND b = 1 RETURNING a, b, v
+----
+zz
+9
+one
+
+query TIT nosort
+SELECT a, b, v FROM cp ORDER BY a, b
+----
+9 values hashing to 5a912a13a70c9b7dc50e49d20f946e42
+
+query TT rowsort
+DELETE FROM cp WHERE (a, b) IN (SELECT a, b FROM cp WHERE v = 'one') RETURNING a, b
+----
+zz
+9
+
+query TIT nosort
+SELECT a, b, v FROM cp ORDER BY a, b
+----
+a
+2
+two
+b
+1
+three
+
+statement ok
+UPDATE m SET n = (SELECT COUNT(*) FROM m AS o WHERE o.id < m.id) WHERE id IN (2, 4)
+
+query II nosort
+SELECT id, n FROM m ORDER BY id
+----
+2
+0
+4
+1
+
+query ITI nosort
+SELECT id, v, n FROM m ORDER BY id
+----
+2
+Y
+0
+4
+NULL
+1
+
+query ITI rowsort
+DELETE FROM m RETURNING *
+----
+2
+Y
+0
+4
+NULL
+1
+
+query II nosort
+SELECT count(*), changes() FROM m
+----
+0
+2
+
+statement ok
+CREATE TABLE rr(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO rr(v) VALUES('a'), ('b'), ('c')
+
+query IT nosort
+SELECT id, v FROM rr ORDER BY id
+----
+1
+a
+2
+b
+3
+c
+
+statement ok
+DELETE FROM rr WHERE id = 3
+
+statement ok
+INSERT INTO rr(v) VALUES('d')
+
+query IT nosort
+SELECT id, v FROM rr ORDER BY id
+----
+1
+a
+2
+b
+3
+d
+
+query I nosort
+SELECT last_insert_rowid()
+----
+3
+
+statement ok
+DELETE FROM rr WHERE id = 1
+
+statement ok
+INSERT INTO rr(v) VALUES('e')
+
+query IT nosort
+SELECT id, v FROM rr ORDER BY id
+----
+2
+b
+3
+d
+4
+e
+
+query I nosort
+SELECT last_insert_rowid()
+----
+4

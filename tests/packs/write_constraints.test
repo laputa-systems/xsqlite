@@ -1,0 +1,966 @@
+hash-threshold 8
+
+# NOT NULL, CHECK, UNIQUE, STRICT and affinity on store.
+
+statement ok
+CREATE TABLE nn(id INTEGER PRIMARY KEY, v TEXT NOT NULL DEFAULT 'vdef', d TEXT NOT NULL DEFAULT 'fallback')
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+
+statement error
+INSERT INTO nn VALUES(1, NULL, 'x')
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+
+statement ok
+INSERT INTO nn(id) VALUES(1)
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+1
+vdef
+fallback
+
+statement ok
+INSERT INTO nn VALUES(2, '', 'empty-is-not-null')
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+1
+vdef
+fallback
+2
+(empty)
+empty-is-not-null
+
+statement error
+UPDATE nn SET v = NULL WHERE id = 2
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+1
+vdef
+fallback
+2
+(empty)
+empty-is-not-null
+
+statement ok
+INSERT INTO nn DEFAULT VALUES
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+9 values hashing to bb0db2f5cc519a9ac545467f6db95257
+
+statement error
+UPDATE nn SET d = NULL WHERE id = 1
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+9 values hashing to bb0db2f5cc519a9ac545467f6db95257
+
+statement error
+INSERT INTO nn VALUES(3, 'ok', NULL)
+
+query ITT nosort
+SELECT id, v, d FROM nn ORDER BY id
+----
+9 values hashing to bb0db2f5cc519a9ac545467f6db95257
+
+statement ok
+CREATE TABLE ck(id INTEGER PRIMARY KEY, age INTEGER CHECK(age >= 0), score INTEGER CONSTRAINT score_cap CHECK (score <= 100), code TEXT CHECK (code IN ('a', 'b')), lo INTEGER, hi INTEGER, CHECK (lo <= hi))
+
+statement ok
+INSERT INTO ck VALUES(1, 0, 100, 'a', 1, 1), (2, 30, 50, 'b', 1, 5)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+12 values hashing to 1ef30f5b0c12cbc03a44dd7f6eb1a72a
+
+statement error
+INSERT INTO ck VALUES(3, -1, 50, 'a', 1, 2)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+12 values hashing to 1ef30f5b0c12cbc03a44dd7f6eb1a72a
+
+statement error
+INSERT INTO ck VALUES(3, 10, 101, 'a', 1, 2)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+12 values hashing to 1ef30f5b0c12cbc03a44dd7f6eb1a72a
+
+statement error
+INSERT INTO ck VALUES(3, 10, 50, 'c', 1, 2)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+12 values hashing to 1ef30f5b0c12cbc03a44dd7f6eb1a72a
+
+statement error
+INSERT INTO ck VALUES(3, 10, 50, 'a', 5, 2)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+12 values hashing to 1ef30f5b0c12cbc03a44dd7f6eb1a72a
+
+statement ok
+INSERT INTO ck VALUES(3, NULL, NULL, NULL, NULL, NULL)
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+18 values hashing to edb54d6850984f935bd4d5ec3dec9203
+
+statement ok
+UPDATE ck SET lo = 10 WHERE id = 3
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+18 values hashing to 05bf02016c9b7c5705f2134d6b7ae95b
+
+statement error
+UPDATE ck SET age = -5 WHERE id = 2
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+18 values hashing to 05bf02016c9b7c5705f2134d6b7ae95b
+
+statement error
+UPDATE ck SET score = score + 60 WHERE id = 2
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+18 values hashing to 05bf02016c9b7c5705f2134d6b7ae95b
+
+statement ok
+UPDATE ck SET age = 31, score = 49 WHERE id = 2
+
+query ITITIT nosort
+SELECT id, age, score, code, lo, hi FROM ck ORDER BY id
+----
+18 values hashing to 619c3f4d339d686c523244db071085ec
+
+statement ok
+CREATE TABLE ckfx(id INTEGER PRIMARY KEY, name TEXT CHECK (length(name) BETWEEN 1 AND 5), flag TEXT CHECK (flag LIKE 'x%'))
+
+statement ok
+INSERT INTO ckfx VALUES(1, 'abc', 'xyz')
+
+query ITT nosort
+SELECT id, name, flag FROM ckfx ORDER BY id
+----
+1
+abc
+xyz
+
+statement error
+INSERT INTO ckfx VALUES(2, '', 'xyz')
+
+statement error
+INSERT INTO ckfx VALUES(2, 'abcdef', 'xyz')
+
+statement error
+INSERT INTO ckfx VALUES(2, 'ab', 'no')
+
+statement ok
+INSERT INTO ckfx VALUES(2, 'ab', 'x')
+
+query ITT nosort
+SELECT id, name, flag FROM ckfx ORDER BY id
+----
+1
+abc
+xyz
+2
+ab
+x
+
+statement ok
+CREATE TABLE un(id INTEGER PRIMARY KEY, email TEXT UNIQUE, a INTEGER, b INTEGER, UNIQUE(a, b))
+
+statement ok
+INSERT INTO un VALUES(1, 'a@x', 1, 1), (2, 'b@x', 1, 2)
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+1
+a@x
+integer
+integer
+2
+b@x
+integer
+integer
+
+statement error
+INSERT INTO un VALUES(3, 'a@x', 9, 9)
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+1
+a@x
+integer
+integer
+2
+b@x
+integer
+integer
+
+statement ok
+INSERT INTO un VALUES(3, NULL, 1, 3)
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+12 values hashing to 52ada80e193165144602e3cc754c7ce4
+
+statement ok
+INSERT INTO un VALUES(4, NULL, 1, 4)
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+16 values hashing to f3b7ca4b32291f50b876dff247957ceb
+
+statement error
+INSERT INTO un VALUES(5, 'e@x', 1, 1)
+
+statement error
+UPDATE un SET email = 'b@x' WHERE id = 1
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+16 values hashing to f3b7ca4b32291f50b876dff247957ceb
+
+statement ok
+UPDATE un SET email = NULL WHERE id = 1
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+16 values hashing to a60f816d9e19102a0420db9870017b31
+
+statement ok
+INSERT INTO un VALUES(5, 'c@x', 1, 5)
+
+query ITTT nosort
+SELECT id, email, typeof(a), typeof(b) FROM un ORDER BY id
+----
+20 values hashing to e1dbfe89dbee9030e753c1084d2850b2
+
+statement error
+UPDATE un SET b = 2 WHERE id = 5 AND a = 1
+
+statement ok
+CREATE TABLE uc(name TEXT UNIQUE COLLATE NOCASE, note TEXT)
+
+statement ok
+INSERT INTO uc VALUES('Alpha', 'first')
+
+statement error
+INSERT INTO uc VALUES('alpha', 'second')
+
+query TT nosort
+SELECT name, note FROM uc ORDER BY name
+----
+Alpha
+first
+
+statement ok
+INSERT INTO uc VALUES('alpha2', 'second')
+
+statement error
+UPDATE uc SET name = 'ALPHA' WHERE name = 'alpha2'
+
+query TT nosort
+SELECT name, note FROM uc ORDER BY name
+----
+Alpha
+first
+alpha2
+second
+
+statement ok
+CREATE TABLE pkn(k TEXT PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO pkn VALUES(NULL, 1), (NULL, 2)
+
+query II nosort
+SELECT k IS NULL, v FROM pkn ORDER BY v
+----
+1
+1
+1
+2
+
+statement ok
+INSERT INTO pkn VALUES('a', 3)
+
+statement error
+INSERT INTO pkn VALUES('a', 4)
+
+statement ok
+CREATE TABLE pkw(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID
+
+statement error
+INSERT INTO pkw VALUES(NULL, 1)
+
+statement ok
+INSERT INTO pkw VALUES('a', 1)
+
+statement error
+INSERT INTO pkw VALUES('a', 2)
+
+query TI nosort
+SELECT k, v FROM pkw ORDER BY k
+----
+a
+1
+
+statement ok
+CREATE TABLE st(id INTEGER PRIMARY KEY, i INT, r REAL, t TEXT, b BLOB, a ANY) STRICT
+
+statement ok
+INSERT INTO st VALUES(1, 7, 2.5, 'hi', x'0102', 'anything')
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st WHERE id = 1
+----
+1
+integer
+real
+text
+0102
+text
+
+statement ok
+INSERT INTO st VALUES(2, '42', '3.5', 99, x'', 5)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st WHERE id = 2
+----
+2
+integer
+real
+text
+(empty)
+integer
+
+statement error
+INSERT INTO st VALUES(3, 'abc', 1.0, 'ok', x'00', 1)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st ORDER BY id
+----
+12 values hashing to cde8e09f2e2a3ed64a96623146d2f60f
+
+statement error
+INSERT INTO st VALUES(3, 1.5, 1.0, 'ok', x'00', 1)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st ORDER BY id
+----
+12 values hashing to cde8e09f2e2a3ed64a96623146d2f60f
+
+statement error
+INSERT INTO st VALUES(3, 1, 'abc', 'ok', x'00', 1)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st ORDER BY id
+----
+12 values hashing to cde8e09f2e2a3ed64a96623146d2f60f
+
+statement error
+INSERT INTO st VALUES(3, 1, 1.0, x'00', x'00', 1)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st ORDER BY id
+----
+12 values hashing to cde8e09f2e2a3ed64a96623146d2f60f
+
+statement ok
+INSERT INTO st VALUES(3, NULL, NULL, NULL, NULL, NULL)
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), typeof(b), typeof(a) FROM st WHERE id = 3
+----
+3
+null
+null
+null
+null
+null
+
+statement ok
+INSERT INTO st VALUES(4, 1, 1.0, 'ok', x'00', 'x')
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), typeof(b), typeof(a) FROM st WHERE id = 4
+----
+4
+integer
+real
+text
+blob
+text
+
+statement error
+UPDATE st SET i = 'bad' WHERE id = 1
+
+query ITTTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), hex(b), typeof(a) FROM st WHERE id = 1
+----
+1
+integer
+real
+text
+0102
+text
+
+statement ok
+UPDATE st SET i = '10', a = 3.5 WHERE id = 1
+
+query ITITRT nosort
+SELECT id, typeof(i), i, typeof(a), a, typeof(r) FROM st WHERE id = 1
+----
+1
+integer
+10
+real
+3.500
+real
+
+statement ok
+CREATE TABLE stbad(x INT) STRICT
+
+statement error
+INSERT INTO stbad VALUES('nope')
+
+statement ok
+INSERT INTO stbad VALUES(1)
+
+statement error
+UPDATE stbad SET x = 'nope'
+
+statement ok
+DELETE FROM stbad
+
+query I nosort
+SELECT count(*) FROM stbad
+----
+0
+
+statement ok
+CREATE TABLE aff(i INTEGER, r REAL, t TEXT, n NUMERIC, b BLOB)
+
+statement ok
+INSERT INTO aff VALUES('42', '2.5', 'text', '7', x'01')
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+integer
+real
+text
+integer
+blob
+
+query IRTIT nosort
+SELECT i, r, t, n, typeof(b) FROM aff
+----
+42
+2.500
+text
+7
+blob
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES(3.0, 4, 12, 4.5, 'blob-text')
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+integer
+real
+text
+real
+text
+
+query IRTRT nosort
+SELECT i, r, t, n, typeof(b) FROM aff
+----
+3
+4.000
+12
+4.500
+text
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES(3.5, 'abc', 2.5, 'abc', 42)
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+real
+text
+text
+text
+integer
+
+query RTTTI nosort
+SELECT i, r, t, n, typeof(b) FROM aff
+----
+3.500
+abc
+2.5
+abc
+0
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES('abc', '1e2', NULL, '1e3', NULL)
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+text
+real
+null
+integer
+null
+
+query TRTIT nosort
+SELECT i, r, t, n, typeof(b) FROM aff
+----
+abc
+100.000
+NULL
+1000
+null
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES(' 12 ', '-5.25', '', '0x10', x'0001')
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+integer
+real
+text
+text
+blob
+
+query IRTTT nosort
+SELECT i, r, t, n, typeof(b) FROM aff
+----
+12
+-5.250
+(empty)
+0x10
+blob
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES('9223372036854775807', 1, 'x', '9223372036854775808', 1)
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+integer
+real
+text
+real
+integer
+
+statement ok
+DELETE FROM aff
+
+statement ok
+INSERT INTO aff VALUES(1e300, 1e300, 1e300, 1e300, 1e300)
+
+query TTTTT nosort
+SELECT typeof(i), typeof(r), typeof(t), typeof(n), typeof(b) FROM aff
+----
+real
+real
+text
+real
+real
+
+statement ok
+CREATE TABLE aff_text(t TEXT PRIMARY KEY, n INTEGER)
+
+statement ok
+INSERT INTO aff_text VALUES(1, '9')
+
+query TT nosort
+SELECT typeof(t), typeof(n) FROM aff_text
+----
+text
+integer
+
+query TR nosort
+SELECT t, n FROM aff_text
+----
+1
+9.000
+
+statement ok
+UPDATE aff_text SET t = 2.5, n = '4.5' WHERE t = '1'
+
+query TT nosort
+SELECT typeof(t), typeof(n) FROM aff_text
+----
+text
+real
+
+query TR nosort
+SELECT t, n FROM aff_text
+----
+2.5
+4.500
+
+statement ok
+CREATE TABLE aff_real(r REAL CHECK (r > 0))
+
+statement ok
+INSERT INTO aff_real VALUES(1)
+
+query RT nosort
+SELECT r, typeof(r) FROM aff_real
+----
+1.000
+real
+
+statement error
+INSERT INTO aff_real VALUES(-1)
+
+query RT nosort
+SELECT r, typeof(r) FROM aff_real
+----
+1.000
+real
+
+statement ok
+INSERT INTO aff_real VALUES('2.5')
+
+query RT nosort
+SELECT r, typeof(r) FROM aff_real ORDER BY r
+----
+1.000
+real
+2.500
+real
+
+statement ok
+INSERT INTO aff_real VALUES('not-a-number')
+
+query TT nosort
+SELECT r, typeof(r) FROM aff_real ORDER BY r
+----
+1.0
+real
+2.5
+real
+not-a-number
+text
+
+statement ok
+CREATE TABLE multi_fail(id INTEGER PRIMARY KEY, u TEXT UNIQUE, n INTEGER CHECK (n > 0))
+
+statement ok
+INSERT INTO multi_fail VALUES(1, 'a', 1), (2, 'b', 2)
+
+statement error
+INSERT INTO multi_fail VALUES(3, 'c', 3), (4, 'a', 4)
+
+query IIT nosort
+SELECT id, n, u FROM multi_fail ORDER BY id
+----
+1
+1
+a
+2
+2
+b
+
+statement error
+INSERT INTO multi_fail VALUES(3, 'c', 3), (4, 'd', 0)
+
+query IIT nosort
+SELECT id, n, u FROM multi_fail ORDER BY id
+----
+1
+1
+a
+2
+2
+b
+
+statement ok
+INSERT INTO multi_fail VALUES(3, 'c', 3)
+
+query IIT nosort
+SELECT id, n, u FROM multi_fail ORDER BY id
+----
+9 values hashing to e3398eb51cc0466467cb130ee15ba9c3
+
+# Additional constraint forms: STRICT, named CHECK, collations, NULL uniqueness.
+
+statement error
+CREATE TABLE st_notype(x) STRICT
+
+query I nosort
+SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'st_notype'
+----
+0
+
+statement ok
+CREATE TABLE st_any(x ANY) STRICT
+
+statement ok
+INSERT INTO st_any VALUES(1), (2.5), ('txt'), (x'0102'), (NULL)
+
+query T rowsort
+SELECT typeof(x) FROM st_any
+----
+blob
+integer
+null
+real
+text
+
+query II nosort
+SELECT count(*), count(x) FROM st_any
+----
+5
+4
+
+query T rowsort
+SELECT CASE WHEN typeof(x) = 'blob' THEN hex(x) WHEN x IS NULL THEN 'NULL' ELSE CAST(x AS TEXT) END FROM st_any
+----
+0102
+1
+2.5
+NULL
+txt
+
+statement ok
+CREATE TABLE named_c(a INTEGER CONSTRAINT c1 CHECK(a BETWEEN 1 AND 10), b TEXT, CONSTRAINT c2 CHECK(length(b) < 4))
+
+statement ok
+INSERT INTO named_c VALUES(5, 'abc')
+
+query ITT nosort
+SELECT a, b, typeof(a) FROM named_c ORDER BY a
+----
+5
+abc
+integer
+
+statement error
+INSERT INTO named_c VALUES(0, 'abc')
+
+statement error
+INSERT INTO named_c VALUES(11, 'abc')
+
+statement error
+INSERT INTO named_c VALUES(5, 'abcd')
+
+statement error
+UPDATE named_c SET a = 12 WHERE a = 5
+
+query ITT nosort
+SELECT a, b, typeof(a) FROM named_c ORDER BY a
+----
+5
+abc
+integer
+
+statement ok
+CREATE TABLE uc2(a TEXT COLLATE NOCASE, b TEXT, UNIQUE(a, b))
+
+statement ok
+INSERT INTO uc2 VALUES('Ab', 'x'), ('AB', 'y'), (NULL, 'x'), (NULL, 'x')
+
+query TTT rowsort
+SELECT a, b, typeof(a) FROM uc2
+----
+12 values hashing to 4124a120aaf59bcb19a3a5dc08e759b5
+
+statement error
+INSERT INTO uc2 VALUES('ab', 'x')
+
+query TTT rowsort
+SELECT a, b, typeof(a) FROM uc2
+----
+12 values hashing to 4124a120aaf59bcb19a3a5dc08e759b5
+
+statement ok
+INSERT INTO uc2 VALUES('Ab', 'z')
+
+query TTT rowsort
+SELECT a, b, typeof(a) FROM uc2
+----
+15 values hashing to 95ad9ff0ea58d9985b9b32c75084ec67
+
+statement ok
+CREATE TABLE unc(a INTEGER, b INTEGER, UNIQUE(a, b))
+
+statement ok
+INSERT INTO unc VALUES(1, NULL), (1, NULL), (NULL, 2), (NULL, 2), (NULL, NULL), (NULL, NULL)
+
+query IIT rowsort
+SELECT IFNULL(a, -1), IFNULL(b, -1), typeof(a) FROM unc
+----
+18 values hashing to 4c482e7414c0d64289d5869e3b54f8c0
+
+statement ok
+INSERT INTO unc VALUES(1, 2)
+
+statement error
+INSERT INTO unc VALUES(1, 2)
+
+query IIT rowsort
+SELECT IFNULL(a, -1), IFNULL(b, -1), typeof(a) FROM unc
+----
+21 values hashing to 463744df2329d447c1ed7da2a2c6b340
+
+statement ok
+CREATE TABLE chk_coll(name TEXT CHECK (name = 'abc'))
+
+statement ok
+INSERT INTO chk_coll VALUES('abc')
+
+statement error
+INSERT INTO chk_coll VALUES('ABC')
+
+query T nosort
+SELECT name FROM chk_coll
+----
+abc
+
+statement ok
+CREATE TABLE chk_coll2(name TEXT CHECK ((name COLLATE NOCASE) = 'abc'))
+
+statement ok
+INSERT INTO chk_coll2 VALUES('abc'), ('ABC')
+
+query T rowsort
+SELECT name FROM chk_coll2
+----
+ABC
+abc
+
+statement error
+INSERT INTO chk_coll2 VALUES('abd')
+
+query T rowsort
+SELECT name FROM chk_coll2
+----
+ABC
+abc
+
+statement ok
+CREATE TABLE aff2(n NUMERIC, t TEXT, i INTEGER)
+
+statement ok
+INSERT INTO aff2 VALUES('0012', '0012', '0012')
+
+query ITTTIT nosort
+SELECT n, typeof(n), t, typeof(t), i, typeof(i) FROM aff2
+----
+12
+integer
+0012
+text
+12
+integer
+
+statement ok
+DELETE FROM aff2
+
+statement ok
+INSERT INTO aff2 VALUES('1.50', 1.50, 3.0)
+
+query RTTTIT nosort
+SELECT n, typeof(n), t, typeof(t), i, typeof(i) FROM aff2
+----
+1.500
+real
+1.5
+text
+3
+integer
+
+statement ok
+DELETE FROM aff2
+
+statement ok
+INSERT INTO aff2 VALUES('99999999999999999999999', x'4142', 5.0)
+
+query RTTTIT nosort
+SELECT n, typeof(n), hex(t), typeof(t), i, typeof(i) FROM aff2
+----
+99999999999999990000000.000
+real
+4142
+blob
+5
+integer
+
+statement error
+INSERT INTO st VALUES(5, 3.5, 1.0, 'ok', x'00', 1)
+
+query IITTTT nosort
+SELECT id, typeof(i), typeof(r), typeof(t), typeof(b), typeof(a) FROM st WHERE id = 5
+----
+
+statement ok
+INSERT INTO st VALUES(5, 3.0, 3, 3.5, x'00', 3.0)
+
+query ITITRT nosort
+SELECT id, typeof(i), i, typeof(r), r, typeof(a) FROM st WHERE id = 5
+----
+5
+integer
+3
+real
+3.000
+real
