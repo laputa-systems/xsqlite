@@ -1621,6 +1621,7 @@ proc main() {
     RefusalCase(sql: "SELECT * FROM generate_series(1,2)", feature: "table-valued function"),
     RefusalCase(sql: "SELECT * FROM ja RIGHT JOIN json_each(ja.id) AS j ON 1", feature: "lateral table-valued function"),
     RefusalCase(sql: "SELECT * FROM ja FULL JOIN json_each(CASE WHEN ja.id = 1 THEN '[1]' ELSE '[2]' END) AS j ON 1", feature: "lateral table-valued function"),
+    RefusalCase(sql: "SELECT * FROM (ja JOIN jb ON ja.id = jb.id) AS x", feature: "aliased parenthesized join"),
   ]
   for item in refusals {
     tally.fixed_queries += 1

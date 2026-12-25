@@ -1224,6 +1224,9 @@ pure plan_of(base: SourceBase) -> SourcePlan {
 }
 
 proc compile_join_source(ctx: CompileContext, join: ast.JoinSource, view_stack: List[Str], as_right_operand: Bool) -> Result[CompiledSource, failure.DbError] {
+  if join.alias != null {
+    return Err(failure.DbError.Unsupported(feature: "aliased parenthesized join", message: "an alias on a parenthesized join is not supported"))
+  }
   if join.natural and (join.on != null or join.using_columns.len() > 0) {
     return Err(failure.DbError.Sql(message: "a NATURAL join may not have an ON or USING clause"))
   }
