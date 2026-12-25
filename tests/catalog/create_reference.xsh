@@ -624,7 +624,7 @@ proc main() {
   for page_size in [512, 4096, 65536] {
     stats = run_basic(dir, page_size, stats)?
   }
-  for page_size in [4096, 65536] {
+  for page_size in [512, 4096, 65536] {
     stats = run_index_fill(dir, page_size, stats)?
   }
   stats = run_negative(dir, stats)?
