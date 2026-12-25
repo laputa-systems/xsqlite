@@ -1,5 +1,6 @@
-##! Statement engine over one logical connection: SELECT, INSERT and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, with every other statement refused by name before any change.
+##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.catalog.change
 use src.catalog.create
@@ -10,7 +11,8 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
-use src.rel.dml.insert as dml_insert
+use src.rel.dml.conflict as dml_conflict
+use src.rel.dml.update_delete as dml_update_delete
 use src.rel.query.core as query
 use src.storage.space
 
@@ -35,7 +37,7 @@ pure unsupported(feature: Str) -> failure.DbError {
 export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
-  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0))
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
@@ -99,18 +101,11 @@ export pure failed_statement(connection: conn.Connection, statement: ast.Stateme
   }
 }
 
-## Runs one parsed statement on a connection and returns the next connection and its cursor. A failed statement returns an error and leaves the caller's connection and snapshot as they were.
-export proc execute(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
   match parsed.statement {
     ast.Query(select) => {
       let cursor = query.run_select(connection, select, parameters)?
       Ok(conn.Execution(connection: connection, cursor: cursor))
-    },
-    ast.InsertRows(stmt) => {
-      let _ = write_check(connection)?
-      let execution = dml_insert.run_insert(connection, stmt, parameters)?
-      let next = upgrade_state(execution.connection)
-      Ok(conn.Execution(connection: next, cursor: execution.cursor))
     },
     ast.MakeTable(_) => created_execution(connection, parsed),
     ast.MakeIndex(_) => created_execution(connection, parsed),
@@ -193,9 +188,69 @@ export proc execute(connection: conn.Connection, parsed: ast.Parsed, parameters:
       }
       Ok(empty_execution(next))
     },
+    ast.InsertRows(_) => Err(unsupported("INSERT")),
     ast.UpdateRows(_) => Err(unsupported("UPDATE")),
     ast.DeleteRows(_) => Err(unsupported("DELETE")),
-    ast.RunPragma(_) => Err(unsupported("PRAGMA")),
+    ast.RunPragma(item) => {
+      let current = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
+      let run_value = pragma.execute(current, item)?
+      var next = run_value.state.connection
+      next.pragmas = pragma.encode(run_value.state.settings)
+      Ok(conn.Execution(connection: next, cursor: run_value.cursor))
+    },
     ast.RunVacuum(_) => Err(unsupported("VACUUM"))
+  }
+}
+
+## A failed statement: the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls the transaction back) and the error it reports.
+export error StatementFailure = Failed(connection: conn.Connection, cause: failure.DbError)
+
+pure conflict_outcome(result: Result[conn.Execution, dml_conflict.DmlFailure], connection: conn.Connection) -> Result[conn.Execution, StatementFailure] {
+  match result {
+    Ok(execution) => Ok(conn.Execution(connection: upgrade_state(execution.connection), cursor: execution.cursor)),
+    Err(failure_value) => match failure_value {
+      dml_conflict.DmlFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: next, cause: cause))
+    }
+  }
+}
+
+## Runs one parsed statement and reports the connection state even when it fails mid-way.
+export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
+  match parsed.statement {
+    ast.InsertRows(stmt) => {
+      match write_check(connection) {
+        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Ok(_) => conflict_outcome(dml_conflict.run_insert(connection, stmt, parameters), connection)
+      }
+    },
+    ast.UpdateRows(stmt) => {
+      match write_check(connection) {
+        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Ok(_) => conflict_outcome(dml_conflict.run_update(connection, stmt, parameters), connection)
+      }
+    },
+    ast.DeleteRows(stmt) => {
+      match write_check(connection) {
+        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Ok(_) => match dml_update_delete.run_delete(connection, stmt, parameters) {
+          Ok(execution) => Ok(conn.Execution(connection: upgrade_state(execution.connection), cursor: execution.cursor)),
+          Err(error) => Err(StatementFailure.Failed(connection: failed_statement(connection, parsed.statement), cause: error))
+        }
+      }
+    },
+    else => match dispatch(connection, parsed, parameters) {
+      Ok(execution) => Ok(execution),
+      Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error))
+    }
+  }
+}
+
+## Runs one parsed statement on a connection and returns the next connection and its cursor. A failed statement returns an error and leaves the caller's connection and snapshot as they were; use step to see the state a failed statement leaves behind.
+export proc execute(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  match step(connection, parsed, parameters) {
+    Ok(execution) => Ok(execution),
+    Err(failed) => match failed {
+      StatementFailure.Failed {connection: _, cause: cause} => Err(cause)
+    }
   }
 }

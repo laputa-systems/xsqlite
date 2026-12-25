@@ -384,6 +384,18 @@ proc fixed_cases() -> List[SqlCase] {
   cases += [SqlCase(sql: "CREATE TABLE t(x)", params: [])]
   cases += [SqlCase(sql: "CREATE INDEX t_n ON t(n)", params: [])]
   cases += [SqlCase(sql: "SELECT id, v FROM t WHERE id IN (1, 2, 3) ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "UPDATE t SET n = n + 1 WHERE id = 2", params: [])]
+  cases += [SqlCase(sql: "SELECT id, n FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM t WHERE id = 3", params: [])]
+  cases += [SqlCase(sql: "SELECT id FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "UPDATE t SET v = 'alpha' WHERE id = 2", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM t WHERE id = 99", params: [])]
+  cases += [SqlCase(sql: "SELECT changes()", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t VALUES(2, 'beta2', 0) ON CONFLICT(id) DO NOTHING", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t VALUES(2, 'beta3', 0) ON CONFLICT(id) DO UPDATE SET n = excluded.n", params: [])]
+  cases += [SqlCase(sql: "SELECT id, v, n FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "INSERT OR IGNORE INTO t VALUES(1, 'ignored', 0)", params: [])]
+  cases += [SqlCase(sql: "SELECT changes(), total_changes()", params: [])]
   cases += [SqlCase(sql: "BEGIN", params: [])]
   cases += [SqlCase(sql: "INSERT INTO t VALUES(5, 'epsilon', 50)", params: [])]
   cases += [SqlCase(sql: "ROLLBACK TO nope", params: [])]
@@ -527,9 +539,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   var stats = stats_in
   let before = snapshot_pages(connection.snapshot)?
   let cases = [
-    RefusalCase(sql: "UPDATE t SET v = 'x'", feature: "UPDATE"),
-    RefusalCase(sql: "DELETE FROM t", feature: "DELETE"),
-    RefusalCase(sql: "PRAGMA table_info(t)", feature: "PRAGMA"),
+    RefusalCase(sql: "PRAGMA table_list", feature: "PRAGMA table_list"),
     RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", feature: "virtual table"),
     RefusalCase(sql: "VACUUM", feature: "VACUUM"),
   ]
@@ -566,7 +576,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
 
 proc check_readonly(stats_in: Stats, connection_in: conn.Connection) -> Result[PairOutcome] {
   var stats = note_case(stats_in)
-  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes)
+  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes, pragmas: connection_in.pragmas)
   let maybe = parser.parse_next("INSERT INTO t VALUES(20, 'ro', 0)", limits())?
   if maybe == null {
     return Err(failure.DbError.Sql(message: "read-only statement did not parse"))

@@ -437,7 +437,7 @@ proc table_queries(specs: List[TableSpec]) -> List[Str] {
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0)
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
 }
 
 proc prepare_images(dir: Path, label: Str, setup: List[Str], page_size: Int) -> Result[Unit] {
@@ -996,13 +996,13 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     c = refused.connection
     saved = snapshot_pages(c.snapshot)?
   }
-  let fk_conn = conn.Connection(mode: c.mode, snapshot: c.snapshot, schema: c.schema, state: c.state, journal: c.journal, sync: c.sync, limits: c.limits, foreign_keys: true, savepoints: c.savepoints, last_rowid: c.last_rowid, changes: c.changes, total_changes: c.total_changes)
+  let fk_conn = conn.Connection(mode: c.mode, snapshot: c.snapshot, schema: c.schema, state: c.state, journal: c.journal, sync: c.sync, limits: c.limits, foreign_keys: true, savepoints: c.savepoints, last_rowid: c.last_rowid, changes: c.changes, total_changes: c.total_changes, pragmas: "")
   let _ = odb.execute("PRAGMA foreign_keys = ON")?
   let fk_allowed = compare_statement(stats, "ref fk", odb, fk_conn, saved, "UPDATE base SET a = a + 1 WHERE id = 1", [])?
   stats = fk_allowed.stats
   let fk_base = fk_allowed.connection
   let fk_saved = snapshot_pages(fk_base.snapshot)?
-  var fk_c = conn.Connection(mode: fk_base.mode, snapshot: fk_base.snapshot, schema: fk_base.schema, state: fk_base.state, journal: fk_base.journal, sync: fk_base.sync, limits: fk_base.limits, foreign_keys: true, savepoints: fk_base.savepoints, last_rowid: fk_base.last_rowid, changes: fk_base.changes, total_changes: fk_base.total_changes)
+  var fk_c = conn.Connection(mode: fk_base.mode, snapshot: fk_base.snapshot, schema: fk_base.schema, state: fk_base.state, journal: fk_base.journal, sync: fk_base.sync, limits: fk_base.limits, foreign_keys: true, savepoints: fk_base.savepoints, last_rowid: fk_base.last_rowid, changes: fk_base.changes, total_changes: fk_base.total_changes, pragmas: fk_base.pragmas)
   var fk_pages = fk_saved
   let fk_refusals = [
     RefusalCase(sql: "UPDATE parent SET name = 'q' WHERE id = 1", feature: "foreign key", part: "foreign key"),

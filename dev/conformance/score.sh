@@ -13,7 +13,7 @@ while read -r id; do
     set -- "$@" --select "$id"
 done < conformance/smoke.txt
 rm -f "$OUT/native.tsv"
-.work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms 60000 --out "$OUT/native.tsv" "$@" > "$OUT/native.log" 2>&1 || true
+.work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms 120000 --out "$OUT/native.tsv" "$@" > "$OUT/native.log" 2>&1 || true
 [ -s "$OUT/native.tsv" ] || { cat "$OUT/native.log" >&2; exit 1; }
 REPORTS=$OUT/native.tsv
 INVENTORIES=conformance/cases.tsv

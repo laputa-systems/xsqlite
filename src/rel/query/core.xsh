@@ -8,6 +8,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.rel.expr as rel_expr
 use src.rel.functions.aggregate
@@ -1584,6 +1585,33 @@ proc compile_function_source(ctx: CompileContext, base: Int, fs: ast.FunctionSou
     let info = FunctionPlan(name: "json_each", args: compiled_args, source_name: source_name, correlated: correlated)
     return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: subs))
   }
+  if key == "pragma_table_info" or key == "pragma_table_xinfo" {
+    if fs.args.len() > 2 {
+      return Err(failure.DbError.Sql(message: f"too many arguments on {key}() - max 2"))
+    }
+    let arg_scopes: List[relation.Scope] = if left_scope != null { [left_scope ?? empty_scope()] } else { [] }
+    for arg in fs.args {
+      validate_expr(arg, arg_scopes, true)?
+    }
+    let source_name = if fs.alias != null { fs.alias ?? fs.name.name } else { fs.name.name }
+    var names = ["cid", "name", "type", "notnull", "dflt_value", "pk"]
+    if key == "pragma_table_xinfo" {
+      names += ["hidden"]
+    }
+    var scope_columns: List[relation.ScopeColumn] = []
+    for column_name in names {
+      scope_columns += [relation.ScopeColumn(source: source_name, name: column_name, affinity: value.NoAffinity, collation: value.Binary, hidden: false, rowid: false)]
+    }
+    scope_columns += [relation.ScopeColumn(source: source_name, name: "rowid", affinity: value.IntegerAffinity, collation: value.Binary, hidden: false, rowid: true)]
+    let scope = relation.Scope(columns: scope_columns)
+    let entries = scope_star_entries(scope, source_name)
+    var correlated = false
+    if left_scope != null {
+      correlated = exprs_use_scope(fs.args, left_scope ?? empty_scope())
+    }
+    let info = FunctionPlan(name: key, args: fs.args, source_name: source_name, correlated: correlated)
+    return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)]))
+  }
   if is_known_unsupported_tvf(key) {
     return Err(failure.DbError.Unsupported(feature: "table-valued function", message: "table-valued function " + fs.name.name + " is not supported"))
   }
@@ -3058,6 +3086,27 @@ proc join_candidate_matches(plan: JoinPlan, runtime: SourceRuntime, left_row: Li
 }
 
 stream function_rows(info: FunctionPlan, runtime: SourceRuntime, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  if info.name == "pragma_table_info" or info.name == "pragma_table_xinfo" {
+    let env = relation.Env(scopes: outer_scopes, rows: outer_rows, parameters: runtime.parameters, facts: runtime.facts, limits: runtime.limits)
+    var arg_values: List[value.Value] = []
+    for arg in info.args {
+      let operand = rel_expr.evaluate(arg, env, dispatch_function, no_subquery)?
+      arg_values += [operand.value]
+    }
+    let outcome = pragma.table_function(runtime.snapshot, runtime.limits, info.name, arg_values)?
+    match outcome {
+      pragma.PragmaTable(data) => {
+        var rowid = 1
+        for values in data.rows {
+          var full: List[value.Value] = values
+          full = full + [value.SqlInt(rowid)]
+          yield full
+          rowid += 1
+        }
+      },
+      pragma.UnknownFunction => {}
+    }
+  }
   if info.name == "json_each" and info.args.len() > 0 {
     let env = plan_env(outer_scopes, outer_rows, runtime.parameters, runtime)
     let input = evaluate_expr_scalar(info.args[0], env, runtime)?
