@@ -707,37 +707,21 @@ const PAIR_EXPRS: List[Str] = [
 ]
 
 const UNSUPPORTED_CASES: List[UnsupportedCase] = [
-  {sql: "CREATE TABLE t(a)", feature: "CREATE TABLE"},
-  {sql: "INSERT INTO t VALUES(1)", feature: "INSERT"},
   {sql: "UPDATE t SET a = 1", feature: "UPDATE"},
   {sql: "DELETE FROM t", feature: "DELETE"},
-  {sql: "CREATE INDEX i ON t(a)", feature: "CREATE INDEX"},
-  {sql: "CREATE VIEW v AS SELECT 1", feature: "CREATE VIEW"},
-  {sql: "CREATE TRIGGER tr AFTER INSERT ON t BEGIN SELECT 1; END", feature: "CREATE TRIGGER"},
-  {sql: "DROP TABLE t", feature: "DROP"},
-  {sql: "ALTER TABLE t RENAME TO u", feature: "ALTER TABLE"},
-  {sql: "BEGIN", feature: "BEGIN"},
-  {sql: "COMMIT", feature: "COMMIT"},
-  {sql: "ROLLBACK", feature: "ROLLBACK"},
-  {sql: "SAVEPOINT s", feature: "SAVEPOINT"},
-  {sql: "RELEASE s", feature: "RELEASE"},
   {sql: "PRAGMA table_info(t)", feature: "PRAGMA"},
-  {sql: "SELECT 1 FROM t", feature: "FROM"},
-  {sql: "SELECT *", feature: "wildcard column"},
-  {sql: "SELECT count(*)", feature: "aggregate or window function"},
-  {sql: "SELECT count(1)", feature: "function count"},
-  {sql: "SELECT min(1)", feature: "function min"},
-  {sql: "SELECT sum(1)", feature: "function sum"},
-  {sql: "SELECT json('{}')", feature: "function json"},
-  {sql: "SELECT timediff('2024-01-01', '2024-01-01')", feature: "function timediff"},
-  {sql: "SELECT 1 UNION SELECT 2", feature: "compound SELECT"},
-  {sql: "WITH x AS (SELECT 1) SELECT 1", feature: "WITH"},
-  {sql: "VALUES(1)", feature: "VALUES"},
-  {sql: "SELECT 1 ORDER BY 1", feature: "ORDER BY"},
-  {sql: "SELECT 1 LIMIT 1", feature: "LIMIT"},
+  {sql: "SELECT count(*)", feature: "aggregate function"},
+  {sql: "SELECT count(1)", feature: "aggregate function"},
+  {sql: "SELECT min(1)", feature: "aggregate function"},
+  {sql: "SELECT sum(1)", feature: "aggregate function"},
+  {sql: "SELECT row_number() OVER ()", feature: "window function"},
+  {sql: "SELECT json('{}')", feature: "json function"},
+  {sql: "SELECT 1 UNION SELECT 2", feature: "compound select"},
+  {sql: "WITH x AS (SELECT 1) SELECT 1", feature: "common table expression"},
   {sql: "SELECT EXISTS(SELECT 1)", feature: "subquery"},
   {sql: "SELECT (SELECT 1)", feature: "subquery"},
   {sql: "SELECT 1 IN (SELECT 1)", feature: "subquery"},
+  {sql: "SELECT 1 FROM (SELECT 1)", feature: "subquery"},
   {sql: "EXPLAIN SELECT 1", feature: "EXPLAIN"},
   {sql: "ATTACH DATABASE 'x' AS aux", feature: "ATTACH"},
   {sql: "DETACH DATABASE aux", feature: "DETACH"},
@@ -980,10 +964,10 @@ proc main() {
     unsupported_index += 1
   }
 
-  let partial = exec_protocol(handle, "m", "SELECT 1; CREATE TABLE t(a); SELECT 2", [])?
+  let partial = exec_protocol(handle, "m", "SELECT 1; UPDATE t SET a = 1; SELECT 2", [])?
   tally = compare_int(tally, "partial.blocks", 1, partial.blocks.len())
   tally = compare_int(tally, "partial.errored", 1, if partial.errored { 1 } else { 0 })
-  tally = compare_text(tally, "partial.message", "unsupported: CREATE TABLE", partial.message)
+  tally = compare_text(tally, "partial.message", "unsupported: UPDATE", partial.message)
   if partial.blocks.len() == 1 {
     tally = compare_block_rows(tally, "partial.first.rows", partial.blocks[0], [[value.SqlInt(1)]])
   }

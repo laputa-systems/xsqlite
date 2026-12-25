@@ -1,0 +1,201 @@
+##! Statement engine over one logical connection: SELECT, INSERT and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, with every other statement refused by name before any change.
+
+use src.catalog.catalog
+use src.catalog.change
+use src.catalog.create
+use src.contracts.ast
+use src.contracts.connection as conn
+use src.contracts.failure
+use src.contracts.page as cpage
+use src.contracts.schema
+use src.contracts.transaction
+use src.contracts.value
+use src.rel.dml.insert as dml_insert
+use src.rel.query.core as query
+use src.storage.space
+
+const READONLY_MESSAGE = "attempt to write a readonly database"
+
+stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  for row in rows {
+    yield row
+  }
+}
+
+proc empty_execution(connection: conn.Connection) -> conn.Execution {
+  let rows: List[List[value.Value]] = []
+  conn.Execution(connection: connection, cursor: conn.Cursor(columns: [], rows: materialized_rows(rows)))
+}
+
+pure unsupported(feature: Str) -> failure.DbError {
+  failure.DbError.Unsupported(feature: feature, message: "unsupported: " + feature)
+}
+
+## Opens an in-memory database with an empty schema for the given open mode.
+export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
+  let snapshot = space.new_database(4096)?
+  let loaded = catalog.load(snapshot, limits)?
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0))
+}
+
+pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
+  if connection.mode == conn.OpenReadOnly {
+    return Err(failure.DbError.ReadOnly(message: READONLY_MESSAGE))
+  }
+  Ok(())
+}
+
+pure upgrade_state(connection: conn.Connection) -> conn.Connection {
+  var next = connection
+  if next.state == transaction.ReadTransaction {
+    next.state = transaction.WriteTransaction
+  }
+  next
+}
+
+pure with_written(connection: conn.Connection, snapshot: cpage.Snapshot, loaded: schema.Schema) -> conn.Connection {
+  var next = connection
+  next.snapshot = snapshot
+  next.schema = loaded
+  upgrade_state(next)
+}
+
+proc created_execution(connection: conn.Connection, parsed: ast.Parsed) -> Result[conn.Execution, failure.DbError] {
+  let _ = write_check(connection)?
+  let created = create.create(connection.snapshot, parsed, connection.limits)?
+  Ok(empty_execution(with_written(connection, created.snapshot, created.schema)))
+}
+
+proc changed_execution(connection: conn.Connection, parsed: ast.Parsed) -> Result[conn.Execution, failure.DbError] {
+  let _ = write_check(connection)?
+  let changed = change.change(connection.snapshot, parsed, connection.limits)?
+  Ok(empty_execution(with_written(connection, changed.snapshot, changed.schema)))
+}
+
+pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
+  if name == "" {
+    return null
+  }
+  var index = frames.len()
+  while index > 0 {
+    index -= 1
+    if frames[index].name == name {
+      let found: Int? = index
+      return found
+    }
+  }
+  null
+}
+
+## Returns the connection state after a failed statement: SQLite resets changes to zero for a failed INSERT while keeping last_rowid and total_changes.
+export pure failed_statement(connection: conn.Connection, statement: ast.Statement) -> conn.Connection {
+  match statement {
+    ast.InsertRows(_) => {
+      var next = connection
+      next.changes = 0
+      next
+    },
+    else => connection,
+  }
+}
+
+## Runs one parsed statement on a connection and returns the next connection and its cursor. A failed statement returns an error and leaves the caller's connection and snapshot as they were.
+export proc execute(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  match parsed.statement {
+    ast.Query(select) => {
+      let cursor = query.run_select(connection, select, parameters)?
+      Ok(conn.Execution(connection: connection, cursor: cursor))
+    },
+    ast.InsertRows(stmt) => {
+      let _ = write_check(connection)?
+      let execution = dml_insert.run_insert(connection, stmt, parameters)?
+      let next = upgrade_state(execution.connection)
+      Ok(conn.Execution(connection: next, cursor: execution.cursor))
+    },
+    ast.MakeTable(_) => created_execution(connection, parsed),
+    ast.MakeIndex(_) => created_execution(connection, parsed),
+    ast.MakeView(_) => created_execution(connection, parsed),
+    ast.MakeTrigger(_) => created_execution(connection, parsed),
+    ast.MakeVirtual(stmt) => Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table module {stmt.module_name} is not supported")),
+    ast.Drop(_) => changed_execution(connection, parsed),
+    ast.Alter(_) => changed_execution(connection, parsed),
+    ast.Begin(_) => {
+      if connection.state != transaction.AutoCommit {
+        return Err(failure.DbError.Sql(message: "cannot start a transaction within a transaction"))
+      }
+      let frame = conn.SavepointFrame(name: "", snapshot: connection.snapshot, schema: connection.schema)
+      var next = connection
+      next.state = transaction.ReadTransaction
+      next.savepoints = [frame]
+      Ok(empty_execution(next))
+    },
+    ast.Commit => {
+      if connection.state == transaction.AutoCommit {
+        return Err(failure.DbError.Sql(message: "cannot commit - no transaction is active"))
+      }
+      var next = connection
+      next.state = transaction.AutoCommit
+      next.savepoints = []
+      Ok(empty_execution(next))
+    },
+    ast.RollbackAll => {
+      if connection.state == transaction.AutoCommit {
+        return Err(failure.DbError.Sql(message: "cannot rollback - no transaction is active"))
+      }
+      if connection.savepoints.len() == 0 {
+        return Err(failure.DbError.Misuse(message: "transaction has no base snapshot"))
+      }
+      let base = connection.savepoints[0]
+      var next = connection
+      next.snapshot = base.snapshot
+      next.schema = base.schema
+      next.state = transaction.AutoCommit
+      next.savepoints = []
+      Ok(empty_execution(next))
+    },
+    ast.RollbackTo(name) => {
+      let found = find_savepoint(connection.savepoints, name)
+      if found == null {
+        return Err(failure.DbError.Sql(message: "no such savepoint: " + name))
+      }
+      let index = found ?? 0
+      let frame = connection.savepoints[index]
+      var next = connection
+      next.snapshot = frame.snapshot
+      next.schema = frame.schema
+      next.savepoints = connection.savepoints[..index + 1]
+      if next.state == transaction.AutoCommit {
+        next.state = transaction.ReadTransaction
+      }
+      Ok(empty_execution(next))
+    },
+    ast.Savepoint(name) => {
+      let frame = conn.SavepointFrame(name: name, snapshot: connection.snapshot, schema: connection.schema)
+      var frames = connection.savepoints
+      frames += [frame]
+      var next = connection
+      next.savepoints = frames
+      if next.state == transaction.AutoCommit {
+        next.state = transaction.ReadTransaction
+      }
+      Ok(empty_execution(next))
+    },
+    ast.Release(name) => {
+      let found = find_savepoint(connection.savepoints, name)
+      if found == null {
+        return Err(failure.DbError.Sql(message: "no such savepoint: " + name))
+      }
+      let index = found ?? 0
+      var next = connection
+      next.savepoints = connection.savepoints[..index]
+      if next.savepoints.len() == 0 {
+        next.state = transaction.AutoCommit
+      }
+      Ok(empty_execution(next))
+    },
+    ast.UpdateRows(_) => Err(unsupported("UPDATE")),
+    ast.DeleteRows(_) => Err(unsupported("DELETE")),
+    ast.RunPragma(_) => Err(unsupported("PRAGMA")),
+    ast.RunVacuum(_) => Err(unsupported("VACUUM"))
+  }
+}
