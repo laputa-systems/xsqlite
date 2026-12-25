@@ -37,8 +37,8 @@ op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/c
 op-window	B	fn-aggregate,op-sort	landed	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
 select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
-select-group	B	select-core,fn-aggregate	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
-select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
+select-group	B	select-core,fn-aggregate	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
+select-subquery	B	select-join	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
@@ -54,14 +54,14 @@ triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tes
 pragma	E	engine,integrity	active	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
 fts-tokenizer	B	values	landed	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	landed	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
-fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.sh both fts_match fts_write
+fts-write	B	fts-read,engine	active	src/fts/,tests/fts/	sh dev/conformance/pack.sh both fts_match fts_write
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
 wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
 fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
 vfs	D	file-handle,fault-model	landed	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
 locks	D	vfs	landed	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
 pager	D	locks,space	landed	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
-rollback	D	pager,journal-format	pending	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
+rollback	D	pager,journal-format	active	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
 file-engine	E	engine,rollback	pending	src/api/,src/cli/,tests/api/	xsh tests/api/file_reference.xsh
 wal-read	D	wal-format,locks,shm,shared-map	pending	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
 wal-write	D	wal-read,rollback	pending	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh

@@ -1,4 +1,4 @@
-##! SELECT execution over one table, one view, sqlite_schema, table-valued json_each, VALUES, no table or nested joins as a pulled connection.Cursor, with lazy source scans, an equality rowid seek, static expression validation, output naming, DISTINCT, ORDER BY, LIMIT, OFFSET and inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging. Later units' subqueries, aggregates, group by, windows, compound selects, WITH and JSON scalar functions fail Unsupported by name.
+##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table and nested joins as a pulled connection.Cursor, with lazy source scans, an equality rowid seek, static expression validation, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET and inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging. Later units' subqueries, windows, compound selects, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates fail with SQLite's messages.
 
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -13,6 +13,7 @@ use src.rel.expr as rel_expr
 use src.rel.functions.json as fn_json
 use src.rel.operators.sort
 use src.rel.query.functions as function_dispatch
+use src.rel.query.group as grouping
 use src.rel.query.join as join_layout
 use src.rel.value.affinity
 use src.rel.value.arithmetic
@@ -23,7 +24,7 @@ use src.storage.tree.table as table_tree
 use src.storage.tree.types as tree
 
 type ColumnMeta = {name: Str, affinity: value.Affinity, collation: value.Collation}
-enum OutputSource { OutputColumn(Int), OutputCompute(ast.Expr) }
+enum OutputSource { OutputColumn(Int), OutputCompute(ast.Expr), OutputGroupKey(Int) }
 type OutputItem = {source: OutputSource}
 type AliasBinding = {name: Str, output_index: Int, affinity: value.Affinity, collation: value.Collation}
 enum OrderSource { OrderOutput(Int), OrderExpression(ast.Expr) }
@@ -59,16 +60,15 @@ type QueryPlan = {
   source_env: EnvSplit,
   values_rows: List[List[ast.Expr]]?,
   filter: ast.Expr?,
-  where_aliases: List[AliasBinding],
-  where_alias_scope: relation.Scope,
+  having: ast.Expr?,
+  group: grouping.GroupPlan?,
+  parameter_base: Int,
   distinct: Bool,
   order_keys: List[OrderKeyPlan],
   sort_keys: List[sort.SortKey],
   sort_limit: Int,
   limit: Int,
   offset: Int,
-  order_aliases: List[AliasBinding],
-  order_alias_scope: relation.Scope,
   parameters: List[value.Value],
   facts: relation.Facts,
   limits: transaction.Limits,
@@ -264,80 +264,56 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
   Ok(ColumnMissing)
 }
 
-proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope], aliases: List[AliasBinding]) -> Result[List[Int], failure.DbError] {
+proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[Unit, failure.DbError] {
   match expr {
-    ast.Literal(_) => Ok([]),
-    ast.Boolean(_) => Ok([]),
-    ast.Parameter(_) => Ok([]),
+    ast.Literal(_) => Ok(()),
+    ast.Boolean(_) => Ok(()),
+    ast.Parameter(_) => Ok(()),
     ast.Column(reference) => {
       let resolved = resolve_column_ref(reference, scopes)?
       match resolved {
-        ColumnFound(_, _, _) => Ok([]),
-        ColumnString => {
-          if aliases.len() > 0 and reference.table == null and reference.schema == null {
-            var found: Int? = null
-            for binding in aliases {
-              if found == null and ident_eq(binding.name, reference.name) {
-                found = binding.output_index
-              }
-            }
-            if found != null { return Ok([found ?? 0]) }
-          }
-          Ok([])
-        },
+        ColumnFound(_, _, _) => Ok(()),
+        ColumnString => Ok(()),
         ColumnMissing => {
-          if reference.table == null and reference.schema == null {
-            var found: Int? = null
-            for binding in aliases {
-              if found == null and ident_eq(binding.name, reference.name) {
-                found = binding.output_index
-              }
-            }
-            if found != null {
-              return Ok([found ?? 0])
-            }
-          }
           if reference.double_quoted and reference.table == null and reference.schema == null {
-            return Ok([])
+            return Ok(())
           }
           Err(failure.DbError.Sql(message: "no such column: " + column_display(reference)))
-        }
+        },
       }
     },
-    ast.Unary(_, inner) => validate_expr(inner, scopes, aliases),
+    ast.Unary(_, inner) => validate_expr(inner, scopes, allow_aggregate),
     ast.Binary(op, left, right) => {
       match op {
         ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
         ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
         else => {
-          let left_needed = validate_expr(left, scopes, aliases)?
-          let right_needed = validate_expr(right, scopes, aliases)?
-          Ok(left_needed + right_needed)
-        }
+          validate_expr(left, scopes, allow_aggregate)?
+          validate_expr(right, scopes, allow_aggregate)
+        },
       }
     },
     ast.Pattern(test) => {
-      var needed = validate_expr(test.subject, scopes, aliases)?
-      needed = needed + validate_expr(test.pattern, scopes, aliases)?
+      validate_expr(test.subject, scopes, allow_aggregate)?
+      validate_expr(test.pattern, scopes, allow_aggregate)?
       if test.escape != null {
-        needed = needed + validate_expr(test.escape ?? ast.Literal(value.SqlNull), scopes, aliases)?
+        validate_expr(test.escape ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
       }
-      Ok(needed)
+      Ok(())
     },
     ast.Between(range) => {
-      var needed = validate_expr(range.subject, scopes, aliases)?
-      needed = needed + validate_expr(range.low, scopes, aliases)?
-      needed = needed + validate_expr(range.high, scopes, aliases)?
-      Ok(needed)
+      validate_expr(range.subject, scopes, allow_aggregate)?
+      validate_expr(range.low, scopes, allow_aggregate)?
+      validate_expr(range.high, scopes, allow_aggregate)
     },
     ast.In(test) => {
-      var needed = validate_expr(test.subject, scopes, aliases)?
+      validate_expr(test.subject, scopes, allow_aggregate)?
       match test.source {
         ast.InList(items) => {
           for item in items {
-            needed = needed + validate_expr(item, scopes, aliases)?
+            validate_expr(item, scopes, allow_aggregate)?
           }
-          Ok(needed)
+          Ok(())
         },
         ast.InSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
         ast.InTable(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
@@ -345,39 +321,89 @@ proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope], aliases: List[A
     },
     ast.Collate(inner, name) => {
       let _ = parse_collation(name)?
-      validate_expr(inner, scopes, aliases)
+      validate_expr(inner, scopes, allow_aggregate)
     },
-    ast.Cast(inner, _) => validate_expr(inner, scopes, aliases),
+    ast.Cast(inner, _) => validate_expr(inner, scopes, allow_aggregate),
     ast.Case(node) => {
-      var needed: List[Int] = []
       if node.subject != null {
-        needed = needed + validate_expr(node.subject ?? ast.Literal(value.SqlNull), scopes, aliases)?
+        validate_expr(node.subject ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
       }
       for arm in node.arms {
-        needed = needed + validate_expr(arm.condition, scopes, aliases)?
-        needed = needed + validate_expr(arm.result, scopes, aliases)?
+        validate_expr(arm.condition, scopes, allow_aggregate)?
+        validate_expr(arm.result, scopes, allow_aggregate)?
       }
       if node.otherwise != null {
-        needed = needed + validate_expr(node.otherwise ?? ast.Literal(value.SqlNull), scopes, aliases)?
+        validate_expr(node.otherwise ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
       }
-      Ok(needed)
+      Ok(())
     },
     ast.Function(call) => {
-      var needed: List[Int] = []
-      for arg in call.args {
-        needed = needed + validate_expr(arg, scopes, aliases)?
+      if call.over != null {
+        return Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
       }
-      let _ = function_dispatch.check_call(call.name, call.args.len(), call.star, call.distinct, call.order_by.len() > 0, call.filter != null, call.over != null)?
-      Ok(needed)
+      let kind = function_dispatch.classify_call(call.name, call.args.len())
+      match kind {
+        function_dispatch.CallJson => {
+          for arg in call.args {
+            validate_expr(arg, scopes, allow_aggregate)?
+          }
+          Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported"))
+        },
+        function_dispatch.CallWindow => {
+          for arg in call.args {
+            validate_expr(arg, scopes, allow_aggregate)?
+          }
+          Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+        },
+        function_dispatch.CallWrongArgs => Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()")),
+        function_dispatch.CallUnknown => {
+          for arg in call.args {
+            validate_expr(arg, scopes, allow_aggregate)?
+          }
+          Err(failure.DbError.Sql(message: "no such function: " + call.name))
+        },
+        function_dispatch.CallAggregate => {
+          if !allow_aggregate {
+            for arg in call.args {
+              validate_expr(arg, scopes, false)?
+            }
+            return Err(failure.DbError.Sql(message: f"misuse of aggregate function {call.name}()"))
+          }
+          for arg in call.args {
+            validate_expr(arg, scopes, false)?
+          }
+          for term in call.order_by {
+            validate_expr(term.expr, scopes, false)?
+          }
+          if call.filter != null {
+            validate_expr(call.filter ?? ast.Literal(value.SqlNull), scopes, false)?
+          }
+          if call.distinct and call.args.len() != 1 {
+            return Err(failure.DbError.Sql(message: "DISTINCT aggregates must have exactly one argument"))
+          }
+          Ok(())
+        },
+        function_dispatch.CallScalar => {
+          for arg in call.args {
+            validate_expr(arg, scopes, allow_aggregate)?
+          }
+          if call.filter != null {
+            return Err(failure.DbError.Sql(message: f"FILTER may not be used with non-aggregate {call.name}()"))
+          }
+          if call.order_by.len() > 0 {
+            return Err(failure.DbError.Sql(message: f"ORDER BY may not be used with non-aggregate {call.name}()"))
+          }
+          Ok(())
+        },
+      }
     },
     ast.Exists(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
     ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
     ast.RowValue(items) => {
-      var needed: List[Int] = []
       for item in items {
-        needed = needed + validate_expr(item, scopes, aliases)?
+        validate_expr(item, scopes, allow_aggregate)?
       }
-      Ok(needed)
+      Ok(())
     },
     ast.Raise(_, _) => Err(failure.DbError.Sql(message: "RAISE() may only be used within a trigger-program")),
   }
@@ -547,12 +573,6 @@ pure contains_str(items: List[Str], target: Str) -> Bool {
   false
 }
 
-pure contains_int(items: List[Int], target: Int) -> Bool {
-  for item in items {
-    if item == target { return true }
-  }
-  false
-}
 
 pure has_binding(bindings: List[AliasBinding], name: Str) -> Bool {
   for binding in bindings {
@@ -561,13 +581,6 @@ pure has_binding(bindings: List[AliasBinding], name: Str) -> Bool {
   false
 }
 
-pure alias_scope_of(bindings: List[AliasBinding]) -> relation.Scope {
-  var columns: List[relation.ScopeColumn] = []
-  for binding in bindings {
-    columns += [relation.ScopeColumn(source: null, name: binding.name, affinity: binding.affinity, collation: binding.collation, hidden: false, rowid: false)]
-  }
-  relation.Scope(columns: columns)
-}
 
 proc compile_star_entries(source: CompiledSource, entries: List[join_layout.StarEntry]) -> Result[StarPart, failure.DbError] {
   let _ = join_layout.check_star_entries(entries)?
@@ -639,7 +652,7 @@ proc compile_output(ctx: CompileContext, source: CompiledSource, output_columns:
       },
       ast.Output(out) => {
         let scopes: List[relation.Scope] = [source.scope]
-        let _ = validate_expr(out.expr, scopes, [])?
+        validate_expr(out.expr, scopes, true)?
         let name = if out.alias != null {
           out.alias ?? out.source_text
         } else {
@@ -729,10 +742,114 @@ pure find_named_output(named: List[AliasBinding], name: Str) -> AliasBinding? {
   null
 }
 
-proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, columns: List[ColumnMeta], aliases: List[AliasBinding], alias_scope: relation.Scope, named_outputs: List[AliasBinding]) -> Result[OrderCompiled, failure.DbError] {
+pure alias_value_expr(binding: AliasBinding, items: List[OutputItem], source_scope: relation.Scope) -> ast.Expr {
+  match items[binding.output_index].source {
+    OutputCompute(expr) => expr,
+    OutputColumn(index) => ast.Column(ast.ColumnRef(schema: null, table: source_scope.columns[index].source, name: source_scope.columns[index].name, double_quoted: false)),
+    OutputGroupKey(_) => ast.Literal(value.SqlNull),
+  }
+}
+
+pure substitute_expr_option(expr: ast.Expr?, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr?, failure.DbError] {
+  if expr == null { return Ok(null) }
+  let substituted = substitute_aliases_expr(expr ?? ast.Literal(value.SqlNull), source_scope, aliases, items)?
+  let out: ast.Expr? = substituted
+  Ok(out)
+}
+
+pure substitute_order_term(term: ast.OrderTerm, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.OrderTerm, failure.DbError] {
+  let substituted = substitute_aliases_expr(term.expr, source_scope, aliases, items)?
+  Ok(ast.OrderTerm(expr: substituted, descending: term.descending, nulls_first: term.nulls_first))
+}
+
+pure substitute_function_call(call: ast.FunctionCall, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.FunctionCall, failure.DbError] {
+  var args: List[ast.Expr] = []
+  for arg in call.args { args += [substitute_aliases_expr(arg, source_scope, aliases, items)?] }
+  var order_by: List[ast.OrderTerm] = []
+  for term in call.order_by { order_by += [substitute_order_term(term, source_scope, aliases, items)?] }
+  let filter = substitute_expr_option(call.filter, source_scope, aliases, items)?
+  Ok(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: order_by, filter: filter, over: call.over))
+}
+
+pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr, failure.DbError] {
+  match expr {
+    ast.Literal(_) => Ok(expr),
+    ast.Boolean(_) => Ok(expr),
+    ast.Parameter(_) => Ok(expr),
+    ast.Column(reference) => {
+      if reference.table != null or reference.schema != null { return Ok(expr) }
+      match resolve_column_ref(reference, [source_scope])? {
+        ColumnFound(_, _, _) => Ok(expr),
+        else => {
+          let binding = find_named_output(aliases, reference.name)
+          match binding {
+            null => Ok(expr),
+            else => Ok(alias_value_expr(binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary), items, source_scope)),
+          }
+        },
+      }
+    },
+    ast.Unary(op, inner) => Ok(ast.Unary(op, substitute_aliases_expr(inner, source_scope, aliases, items)?)),
+    ast.Binary(op, left, right) => {
+      let new_left = substitute_aliases_expr(left, source_scope, aliases, items)?
+      let new_right = substitute_aliases_expr(right, source_scope, aliases, items)?
+      Ok(ast.Binary(op, new_left, new_right))
+    },
+    ast.Pattern(test) => {
+      let subject = substitute_aliases_expr(test.subject, source_scope, aliases, items)?
+      let pattern = substitute_aliases_expr(test.pattern, source_scope, aliases, items)?
+      let escape = substitute_expr_option(test.escape, source_scope, aliases, items)?
+      Ok(ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject, pattern: pattern, escape: escape)))
+    },
+    ast.Between(range) => {
+      let subject = substitute_aliases_expr(range.subject, source_scope, aliases, items)?
+      let low = substitute_aliases_expr(range.low, source_scope, aliases, items)?
+      let high = substitute_aliases_expr(range.high, source_scope, aliases, items)?
+      Ok(ast.Between(ast.RangeTest(negated: range.negated, subject: subject, low: low, high: high)))
+    },
+    ast.In(test) => {
+      let subject = substitute_aliases_expr(test.subject, source_scope, aliases, items)?
+      match test.source {
+        ast.InList(list) => {
+          var items_out: List[ast.Expr] = []
+          for item in list { items_out += [substitute_aliases_expr(item, source_scope, aliases, items)?] }
+          Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InList(items_out))))
+        },
+        ast.InSelect(select) => Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InSelect(select)))),
+        ast.InTable(table) => Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InTable(table)))),
+      }
+    },
+    ast.Collate(inner, name) => Ok(ast.Collate(substitute_aliases_expr(inner, source_scope, aliases, items)?, name)),
+    ast.Cast(inner, name) => Ok(ast.Cast(substitute_aliases_expr(inner, source_scope, aliases, items)?, name)),
+    ast.Case(node) => {
+      let subject = substitute_expr_option(node.subject, source_scope, aliases, items)?
+      var arms: List[ast.CaseArm] = []
+      for arm in node.arms {
+        let condition = substitute_aliases_expr(arm.condition, source_scope, aliases, items)?
+        let result = substitute_aliases_expr(arm.result, source_scope, aliases, items)?
+        arms += [ast.CaseArm(condition: condition, result: result)]
+      }
+      let otherwise = substitute_expr_option(node.otherwise, source_scope, aliases, items)?
+      Ok(ast.Case(ast.CaseExpr(subject: subject, arms: arms, otherwise: otherwise)))
+    },
+    ast.Function(call) => Ok(ast.Function(substitute_function_call(call, source_scope, aliases, items)?)),
+    ast.Exists(select) => Ok(ast.Exists(select)),
+    ast.Scalar(select) => Ok(ast.Scalar(select)),
+    ast.RowValue(list) => {
+      var items_out: List[ast.Expr] = []
+      for item in list { items_out += [substitute_aliases_expr(item, source_scope, aliases, items)?] }
+      Ok(ast.RowValue(items_out))
+    },
+    ast.Raise(action, payload) => {
+      let new_payload = substitute_expr_option(payload, source_scope, aliases, items)?
+      Ok(ast.Raise(action, new_payload))
+    },
+  }
+}
+
+proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, columns: List[ColumnMeta], aliases: List[AliasBinding], named_outputs: List[AliasBinding], items: List[OutputItem]) -> Result[OrderCompiled, failure.DbError] {
   var keys: List[OrderKeyPlan] = []
   var sort_keys: List[sort.SortKey] = []
-  let scopes: List[relation.Scope] = if aliases.len() > 0 { [alias_scope, source_scope] } else { [source_scope] }
   var term_index = 0
   for term in terms {
     let direction = if term.descending { sort.Descending } else { sort.Ascending }
@@ -773,10 +890,11 @@ proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, col
         }
         key_plan = OrderKeyPlan(source: OrderOutput(binding.output_index), collation: coll, direction: direction, nulls: nulls)
       } else {
-        let _ = validate_expr(term.expr, scopes, [])?
-        let info = expr_collation_info(term.expr, scopes)?
+        let substituted = substitute_aliases_expr(term.expr, source_scope, aliases, items)?
+        validate_expr(substituted, [source_scope], true)?
+        let info = expr_collation_info(substituted, [source_scope])?
         let coll = if info.has { info.kind } else { value.Binary }
-        key_plan = OrderKeyPlan(source: OrderExpression(term.expr), collation: coll, direction: direction, nulls: nulls)
+        key_plan = OrderKeyPlan(source: OrderExpression(substituted), collation: coll, direction: direction, nulls: nulls)
       }
     }
     keys += [key_plan]
@@ -844,16 +962,14 @@ proc compile_limits(ctx: CompileContext, select: ast.Select) -> Result[LimitsCom
   var offset_value = 0
   if select.limit != null {
     let limit_expr = select.limit ?? ast.Literal(value.SqlNull)
-    let empty: List[AliasBinding] = []
-    let _ = validate_expr(limit_expr, [empty_scope()], empty)?
+    validate_expr(limit_expr, [empty_scope()], false)?
     let limit_raw = evaluate_constant(limit_expr, ctx)?
     let limit_number = limit_integer(limit_raw)?
     if limit_number >= 0 { limit_value = limit_number } else { limit_value = -1 }
   }
   if select.offset != null {
     let offset_expr = select.offset ?? ast.Literal(value.SqlNull)
-    let empty: List[AliasBinding] = []
-    let _ = validate_expr(offset_expr, [empty_scope()], empty)?
+    validate_expr(offset_expr, [empty_scope()], false)?
     let offset_raw = evaluate_constant(offset_expr, ctx)?
     let offset_number = limit_integer(offset_raw)?
     if offset_number > 0 { offset_value = offset_number } else { offset_value = 0 }
@@ -877,7 +993,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
   let scopes: List[relation.Scope] = [empty_scope()]
   for row in rows {
     for expr in row {
-      let _ = validate_expr(expr, scopes, [])?
+      validate_expr(expr, scopes, false)?
     }
   }
   var columns: List[ColumnMeta] = []
@@ -887,7 +1003,6 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     columns += [ColumnMeta(name: f"column{position}", affinity: value.NoAffinity, collation: value.Binary)]
     index += 1
   }
-  let none: List[AliasBinding] = []
   Ok(QueryPlan(
     columns: columns,
     output: [],
@@ -896,16 +1011,15 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     source_env: make_env_split(empty_scope()),
     values_rows: rows,
     filter: null,
-    where_aliases: none,
-    where_alias_scope: empty_scope(),
+    having: null,
+    group: null,
+    parameter_base: 0,
     distinct: false,
     order_keys: [],
     sort_keys: [],
     sort_limit: -1,
     limit: -1,
     offset: 0,
-    order_aliases: none,
-    order_alias_scope: empty_scope(),
     parameters: ctx.parameters,
     facts: ctx.facts,
     limits: ctx.limits,
@@ -1187,7 +1301,7 @@ proc compile_function_source(ctx: CompileContext, fs: ast.FunctionSource, left_s
     }
     let arg_scopes: List[relation.Scope] = if left_scope != null { [left_scope ?? empty_scope()] } else { [] }
     for arg in fs.args {
-      let _ = validate_expr(arg, arg_scopes, [])?
+      validate_expr(arg, arg_scopes, true)?
     }
     let source_name = if fs.alias != null { fs.alias ?? fs.name.name } else { fs.name.name }
     let names = ["key", "value", "type", "atom", "id", "parent", "fullkey", "path"]
@@ -1245,7 +1359,7 @@ proc compile_join_source(ctx: CompileContext, join: ast.JoinSource, view_stack: 
   let layout = join_layout.layout_join(left.scope, right.scope, left.display_names, right.display_names, left.needs_unique, right.needs_unique, left.star_sources, right.star_sources, join.natural, join.using_columns, prefer_right, ambiguous_left, as_right_operand, current_right_full)?
   if join.on != null {
     let on_expr = join.on ?? ast.Literal(value.SqlNull)
-    let _ = validate_expr(on_expr, [layout.scope], [])?
+    validate_expr(on_expr, [layout.scope], true)?
   }
   let using_plan = join_layout.using_test(layout, left.scope, right.scope)
   var right_correlated = false
@@ -1358,31 +1472,129 @@ pure seek_from_filter(filter: ast.Expr, table: schema.Table, scope: relation.Sco
   }
 }
 
+pure source_plan_first_aggregate(plan: SourcePlan) -> Str? {
+  match plan {
+    PlanJoin(info) => {
+      let left_name = source_plan_first_aggregate(info.left)
+      if left_name != null { return left_name }
+      let right_name = source_plan_first_aggregate(info.right)
+      if right_name != null { return right_name }
+      if info.on != null { return grouping.first_aggregate_name(info.on ?? ast.Literal(value.SqlNull)) }
+      null
+    },
+    PlanFunction(info) => {
+      for arg in info.args {
+        let found = grouping.first_aggregate_name(arg)
+        if found != null { return found }
+      }
+      null
+    },
+    else => null,
+  }
+}
+
 proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore, view_stack: List[Str]) -> Result[QueryPlan, failure.DbError] {
-  if core.group_by.len() > 0 {
-    return Err(failure.DbError.Unsupported(feature: "group by", message: "GROUP BY is not supported"))
-  }
-  if core.having != null {
-    return Err(failure.DbError.Unsupported(feature: "having", message: "HAVING is not supported"))
-  }
   if core.windows.len() > 0 {
     return Err(failure.DbError.Unsupported(feature: "named window", message: "WINDOW clause is not supported"))
   }
   let source = compile_source(ctx, core.source, view_stack, null)?
   let output = compile_output(ctx, source, core.columns)?
-  var needed_where: List[Int] = []
-  if core.filter != null {
-    needed_where = validate_expr(core.filter ?? ast.Literal(value.SqlNull), [source.scope], output.aliases)?
-  }
-  var where_aliases: List[AliasBinding] = []
-  for binding in output.aliases {
-    if contains_int(needed_where, binding.output_index) {
-      where_aliases += [binding]
+  var sf_aggregate = core.group_by.len() > 0
+  for item in output.items {
+    match item.source {
+      OutputCompute(expr) => if grouping.expr_has_aggregate(expr) { sf_aggregate = true },
+      else => {},
     }
   }
-  let where_alias_scope = alias_scope_of(where_aliases)
-  let order_alias_scope = alias_scope_of(output.aliases)
-  let order = compile_order(select.order_by, source.scope, output.columns, output.aliases, order_alias_scope, output.named_outputs)?
+  var having_expr: ast.Expr? = null
+  if core.having != null {
+    if !sf_aggregate {
+      return Err(failure.DbError.Sql(message: "HAVING clause on a non-aggregate query"))
+    }
+    let substituted = substitute_aliases_expr(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
+    validate_expr(substituted, [source.scope], true)?
+    having_expr = substituted
+  }
+  var filter_expr: ast.Expr? = null
+  if core.filter != null {
+    let substituted = substitute_aliases_expr(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
+    if sf_aggregate {
+      validate_expr(substituted, [source.scope], true)?
+      let found_name = grouping.first_aggregate_name(substituted)
+      if found_name != null {
+        let term = found_name ?? ""
+        return Err(failure.DbError.Sql(message: f"misuse of aggregate: {term}()"))
+      }
+    } else {
+      validate_expr(substituted, [source.scope], false)?
+    }
+    filter_expr = substituted
+  }
+  let source_aggregate = source_plan_first_aggregate(plan_of(source.base))
+  if source_aggregate != null {
+    let term = source_aggregate ?? ""
+    if sf_aggregate {
+      return Err(failure.DbError.Sql(message: f"misuse of aggregate: {term}()"))
+    }
+    return Err(failure.DbError.Sql(message: f"misuse of aggregate function {term}()"))
+  }
+  let order = compile_order(select.order_by, source.scope, output.columns, output.aliases, output.named_outputs, output.items)?
+  if !sf_aggregate {
+    for key in order.keys {
+      match key.source {
+        OrderExpression(expr) => {
+          let found_name = grouping.first_aggregate_name(expr)
+          if found_name != null {
+            let term = found_name ?? ""
+            return Err(failure.DbError.Sql(message: f"misuse of aggregate: {term}()"))
+          }
+        },
+        else => {},
+      }
+    }
+  }
+  var group_keys: List[grouping.GroupKeyPlan] = []
+  if core.group_by.len() > 0 {
+    var group_has_aggregate = false
+    var term_index = 0
+    for term in core.group_by {
+      let peeled = peel_collates(term)
+      let ordinal = ordinal_value(peeled.core)
+      if ordinal != null {
+        let number = ordinal ?? 0
+        if number < 1 or number > output.columns.len() {
+          let position = term_index + 1
+          let suffix = ordinal_suffix(position)
+          let message = f"{position}{suffix} GROUP BY term out of range - should be between 1 and {output.columns.len()}"
+          return Err(failure.DbError.Sql(message: message))
+        }
+        let coll = if peeled.has_collate {
+          parse_collation(peeled.collation ?? "")?
+        } else {
+          output.columns[number - 1].collation
+        }
+        match output.items[number - 1].source {
+          OutputColumn(index) => group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyColumn(index), collation: coll)],
+          OutputCompute(expr) => {
+            if grouping.expr_has_aggregate(expr) { group_has_aggregate = true }
+            group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyExpr(expr), collation: coll)]
+          },
+          OutputGroupKey(_) => {},
+        }
+      } else {
+        let substituted = substitute_aliases_expr(term, source.scope, output.aliases, output.items)?
+        validate_expr(substituted, [source.scope], true)?
+        let info = expr_collation_info(substituted, [source.scope])?
+        let coll = if info.has { info.kind } else { value.Binary }
+        if grouping.expr_has_aggregate(substituted) { group_has_aggregate = true }
+        group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyExpr(substituted), collation: coll)]
+      }
+      term_index += 1
+    }
+    if group_has_aggregate {
+      return Err(failure.DbError.Sql(message: "aggregate functions are not allowed in the GROUP BY clause"))
+    }
+  }
   let limits = compile_limits(ctx, select)?
   let cap = if limits.limit < 0 {
     -1
@@ -1391,12 +1603,131 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
   } else {
     limits.offset + limits.limit
   }
+  var group_plan: grouping.GroupPlan? = null
+  var parameter_base = 0
+  var plan_output = output.items
+  var plan_order_keys = order.keys
+  var plan_having = having_expr
+  if sf_aggregate {
+    var specs: List[ast.FunctionCall] = []
+    for item in output.items {
+      match item.source {
+        OutputCompute(expr) => specs = grouping.collect_aggregates(expr, specs),
+        else => {},
+      }
+    }
+    for key in order.keys {
+      match key.source {
+        OrderExpression(expr) => specs = grouping.collect_aggregates(expr, specs),
+        else => {},
+      }
+    }
+    if having_expr != null {
+      specs = grouping.collect_aggregates(having_expr ?? ast.Literal(value.SqlNull), specs)
+    }
+    var aggregate_plans: List[grouping.AggregatePlan] = []
+    for call in specs {
+      let lower = ascii_fold(call.name)
+      let is_minmax = (lower == "min" or lower == "max") and call.args.len() == 1
+      let is_max = lower == "max" and is_minmax
+      var distinct_collations: List[value.Collation] = []
+      if call.distinct and call.args.len() > 0 {
+        distinct_collations += [result_collation(call.args[0], [source.scope])?]
+      }
+      var order_specs: List[grouping.OrderSpec] = []
+      if !is_minmax {
+        for term in call.order_by {
+          let direction = if term.descending { sort.Descending } else { sort.Ascending }
+          let nulls = if term.nulls_first != null {
+            if term.nulls_first ?? false { sort.NullsFirst } else { sort.NullsLast }
+          } else {
+            sort.default_nulls(direction)
+          }
+          let info = expr_collation_info(term.expr, [source.scope])?
+          let coll = if info.has { info.kind } else { value.Binary }
+          order_specs += [grouping.OrderSpec(expr: term.expr, collation: coll, direction: direction, nulls: nulls)]
+        }
+      }
+      aggregate_plans += [grouping.AggregatePlan(call: call, args: call.args, distinct: call.distinct, distinct_collations: distinct_collations, filter: call.filter, order_by: order_specs, is_minmax: is_minmax, is_max: is_max)]
+    }
+    let limits_parameters = ctx.limits.parameters
+    let parameter_count = if limits_parameters > ctx.parameters.len() { limits_parameters } else { ctx.parameters.len() }
+    parameter_base = parameter_count + 1
+    var key_override: List[Int] = []
+    var output_converted: List[Bool] = []
+    for _ in output.items {
+      key_override += [-1]
+      output_converted += [false]
+    }
+    var key_position = 0
+    while key_position < group_keys.len() {
+      match group_keys[key_position].source {
+        grouping.GroupKeyExpr(key_expr) => {
+          var matched_output = -1
+          var output_position = 0
+          while output_position < output.items.len() {
+            match output.items[output_position].source {
+              OutputCompute(out_expr) => if grouping.expr_equal(key_expr, out_expr) { matched_output = output_position },
+              else => {},
+            }
+            output_position += 1
+          }
+          if matched_output >= 0 {
+            match output.items[matched_output].source {
+              OutputCompute(out_expr) => {
+                let peeled_output = peel_collates(out_expr)
+                let skip_conversion = match peeled_output.core {
+                  ast.Column(_) => true,
+                  else => false,
+                }
+                if !skip_conversion and !output_converted[matched_output] {
+                  key_override = key_override[..matched_output] + [key_position] + key_override[matched_output + 1..]
+                  output_converted = output_converted[..matched_output] + [true] + output_converted[matched_output + 1..]
+                }
+              },
+              else => {},
+            }
+          }
+        },
+        else => {},
+      }
+      key_position += 1
+    }
+    var rewritten_items: List[OutputItem] = []
+    var output_position = 0
+    while output_position < output.items.len() {
+      let override = key_override[output_position]
+      if override >= 0 {
+        rewritten_items += [OutputItem(source: OutputGroupKey(override))]
+      } else {
+        match output.items[output_position].source {
+          OutputColumn(index) => rewritten_items += [OutputItem(source: OutputColumn(index))],
+          OutputCompute(expr) => rewritten_items += [OutputItem(source: OutputCompute(grouping.rewrite_aggregates(expr, specs, parameter_base)))],
+          OutputGroupKey(index) => rewritten_items += [OutputItem(source: OutputGroupKey(index))],
+        }
+      }
+      output_position += 1
+    }
+    plan_output = rewritten_items
+    var rewritten_keys: List[OrderKeyPlan] = []
+    for key in order.keys {
+      match key.source {
+        OrderOutput(index) => rewritten_keys += [OrderKeyPlan(source: OrderOutput(index), collation: key.collation, direction: key.direction, nulls: key.nulls)],
+        OrderExpression(expr) => rewritten_keys += [OrderKeyPlan(source: OrderExpression(grouping.rewrite_aggregates(expr, specs, parameter_base)), collation: key.collation, direction: key.direction, nulls: key.nulls)],
+      }
+    }
+    plan_order_keys = rewritten_keys
+    if having_expr != null {
+      plan_having = grouping.rewrite_aggregates(having_expr ?? ast.Literal(value.SqlNull), specs, parameter_base)
+    }
+    group_plan = grouping.GroupPlan(keys: group_keys, aggregates: aggregate_plans)
+  }
   let source_plan = match source.base {
     BaseNone => PlanNone,
     BaseTable(info) => {
       var found_seek: Int? = null
-      if core.filter != null {
-        found_seek = seek_from_filter(core.filter ?? ast.Literal(value.SqlNull), info.table, source.scope, ctx.parameters)
+      if filter_expr != null {
+        found_seek = seek_from_filter(filter_expr ?? ast.Literal(value.SqlNull), info.table, source.scope, ctx.parameters)
       }
       PlanTable(TableSourcePlan(table: info.table, seek_rowid: found_seek))
     },
@@ -1407,22 +1738,21 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
   }
   Ok(QueryPlan(
     columns: output.columns,
-    output: output.items,
+    output: plan_output,
     source: source_plan,
     source_scope: source.scope,
     source_env: make_env_split(source.scope),
     values_rows: null,
-    filter: core.filter,
-    where_aliases: where_aliases,
-    where_alias_scope: where_alias_scope,
+    filter: filter_expr,
+    having: plan_having,
+    group: group_plan,
+    parameter_base: parameter_base,
     distinct: core.distinct,
-    order_keys: order.keys,
+    order_keys: plan_order_keys,
     sort_keys: order.sort_keys,
     sort_limit: cap,
     limit: limits.limit,
     offset: limits.offset,
-    order_aliases: output.aliases,
-    order_alias_scope: order_alias_scope,
     parameters: ctx.parameters,
     facts: ctx.facts,
     limits: ctx.limits,
@@ -1432,12 +1762,13 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
 }
 
 proc compile_select_with(ctx: CompileContext, select: ast.Select, view_stack: List[Str]) -> Result[QueryPlan, failure.DbError] {
-  if select.with_clause != null {
+  let normalized = grouping.strip_select_scalar_distinct(select)
+  if normalized.with_clause != null {
     return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
   }
-  match select.body {
-    ast.Core(core) => compile_core(ctx, select, core, view_stack),
-    ast.Values(rows) => compile_values(ctx, select, rows),
+  match normalized.body {
+    ast.Core(core) => compile_core(ctx, normalized, core, view_stack),
+    ast.Values(rows) => compile_values(ctx, normalized, rows),
     ast.Compound(_, _, _) => Err(failure.DbError.Unsupported(feature: "compound select", message: "compound SELECT is not supported")),
   }
 }
@@ -1764,23 +2095,10 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[L
   } else {
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
     for row in rows {
-      var passed = false
       let split_rows = env_split_rows(plan.source_env, row)
-      if plan.where_aliases.len() == 0 {
-        let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-        let operand = rel_expr.evaluate(filter_expr, env, dispatch_function, no_subquery)?
-        passed = arithmetic.truth_of(operand.value) == value.IsTrue
-      } else {
-        var alias_values: List[value.Value] = []
-        for binding in plan.where_aliases {
-          alias_values += [evaluate_output(plan.output[binding.output_index], row, plan)?]
-        }
-        let scopes = plan.source_env.scopes + [plan.where_alias_scope]
-        let env = relation.Env(scopes: scopes, rows: split_rows + [alias_values], parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-        let operand = rel_expr.evaluate(filter_expr, env, dispatch_function, no_subquery)?
-        passed = arithmetic.truth_of(operand.value) == value.IsTrue
-      }
-      if passed {
+      let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
+      let operand = rel_expr.evaluate(filter_expr, env, dispatch_function, no_subquery)?
+      if arithmetic.truth_of(operand.value) == value.IsTrue {
         yield row
       }
     }
@@ -1796,6 +2114,7 @@ proc evaluate_output(item: OutputItem, source_row: List[value.Value], plan: Quer
       let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
       Ok(operand.value)
     },
+    OutputGroupKey(_) => Err(failure.DbError.Mismatch(message: "group key outside a grouped query")),
   }
 }
 
@@ -1809,30 +2128,14 @@ stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[
   }
 }
 
-pure order_alias_values(output: List[value.Value], plan: QueryPlan) -> List[value.Value] {
-  var values: List[value.Value] = []
-  for binding in plan.order_aliases {
-    values += [output[binding.output_index]]
-  }
-  values
-}
-
 proc evaluate_order_key(key: OrderKeyPlan, output: List[value.Value], source_row: List[value.Value], plan: QueryPlan) -> Result[value.Value, failure.DbError] {
   match key.source {
     OrderOutput(index) => Ok(output[index]),
     OrderExpression(expr) => {
       let split_rows = env_split_rows(plan.source_env, source_row)
-      if plan.order_aliases.len() > 0 {
-        let alias_values = order_alias_values(output, plan)
-        let scopes = [plan.order_alias_scope] + plan.source_env.scopes
-        let env = relation.Env(scopes: scopes, rows: [alias_values] + split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-        let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-        Ok(operand.value)
-      } else {
-        let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-        let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-        Ok(operand.value)
-      }
+      let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
+      let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
+      Ok(operand.value)
     },
   }
 }
@@ -1919,6 +2222,59 @@ pure column_collations(plan: QueryPlan) -> List[value.Collation] {
   collations
 }
 
+pure extended_parameters(plan: QueryPlan, values: List[value.Value]) -> List[value.Value] {
+  var out: List[value.Value] = []
+  var index = 0
+  while index < plan.parameters.len() {
+    out += [plan.parameters[index]]
+    index += 1
+  }
+  let base = plan.parameter_base
+  while out.len() < base - 1 {
+    out += [value.SqlNull]
+  }
+  for item in values { out += [item] }
+  out
+}
+
+stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[List[value.Value]] {
+  let group_plan = plan.group ?? grouping.GroupPlan(keys: [], aggregates: [])
+  let shape = grouping.EnvShape(scopes: plan.source_env.scopes, groups: plan.source_env.groups, identity: plan.source_env.identity)
+  for result in grouping.groups(rows, group_plan, shape, plan.parameters, plan.facts, plan.limits, dispatch_function, no_subquery) {
+    let group_parameters = extended_parameters(plan, result.values)
+    let split_rows = env_split_rows(plan.source_env, result.source_row)
+    let environment = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: group_parameters, facts: plan.facts, limits: plan.limits)
+    if plan.having != null {
+      let having_operand = rel_expr.evaluate(plan.having ?? ast.Literal(value.SqlNull), environment, dispatch_function, no_subquery)?
+      if arithmetic.truth_of(having_operand.value) != value.IsTrue {
+        continue
+      }
+    }
+    var output_values: List[value.Value] = []
+    for item in plan.output {
+      match item.source {
+        OutputColumn(index) => output_values += [result.source_row[index]],
+        OutputCompute(expr) => {
+          let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
+          output_values += [operand.value]
+        },
+        OutputGroupKey(index) => output_values += [result.keys[index]],
+      }
+    }
+    var extended = output_values
+    for key in plan.order_keys {
+      match key.source {
+        OrderOutput(index) => extended += [output_values[index]],
+        OrderExpression(expr) => {
+          let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
+          extended += [operand.value]
+        },
+      }
+    }
+    yield extended
+  }
+}
+
 stream execute_values(plan: QueryPlan) -> Stream[List[value.Value]] {
   let rows = plan.values_rows ?? []
   let scope = empty_scope()
@@ -1939,7 +2295,30 @@ stream execute_plan(plan: QueryPlan) -> Stream[List[value.Value]] {
   } else {
     let filtered = filter_rows(source_rows(plan), plan)
     let collations = column_collations(plan)
-    if plan.order_keys.len() == 0 {
+    if plan.group != null {
+      let extended = grouped_extended_rows(filtered, plan)
+      if plan.order_keys.len() == 0 {
+        let width = plan.columns.len()
+        if plan.distinct {
+          let unique = distinct_extended_rows(extended, width, collations, plan.limits)
+          let stripped = strip_key_rows(unique, width)
+          yield @take_rows(stripped, plan.offset, plan.limit)
+        } else {
+          yield @take_rows(extended, plan.offset, plan.limit)
+        }
+      } else {
+        if plan.distinct {
+          let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
+          let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
+          let stripped = strip_key_rows(sorted, plan.columns.len())
+          yield @take_rows(stripped, plan.offset, plan.limit)
+        } else {
+          let sorted = sort.sort_limit(extended, plan.sort_keys, plan.sort_limit, plan.limits)
+          let stripped = strip_key_rows(sorted, plan.columns.len())
+          yield @take_rows(stripped, plan.offset, plan.limit)
+        }
+      }
+    } else if plan.order_keys.len() == 0 {
       if plan.distinct {
         let projected = project_rows(filtered, plan)
         let unique = sort.distinct(projected, collations, plan.limits)
