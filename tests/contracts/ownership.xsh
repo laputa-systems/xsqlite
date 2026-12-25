@@ -37,7 +37,7 @@ stream numbers(pages: Pages) {
 
 proc borrow(held: session.Session) -> Result[Int] {
   let copy = held
-  fs.lock_identity(copy.database)?.ino
+  copy.database.identity()?.ino
 }
 
 test a_cursor_yields_without_building_the_result { |_|
@@ -67,12 +67,13 @@ test a_cursor_reads_the_snapshot_it_started_with { |_|
 test a_borrowed_session_stays_owned_by_its_opener { |_|
   tempdir dir {
     let path = dir / "db"
-    let held = session.Session(path:, database: fs.lock(path)?, wal_index: null)
+    let file = fs.open_file(path, create: true)?
+    let held = session.Session(path:, database: file, wal_index: null)
     let first = borrow(held)?
     assert borrow(held)? == first, "borrowing twice reaches the same descriptor"
-    assert fs.lock(path, nonblocking: true) is Err(_), "copies do not release the lock when they go out of scope"
     let copy = held
-    fs.unlock(copy.database)?
-    assert fs.unlock(held.database) is Err(_), "a copy is the same lock, so it cannot be released twice"
+    copy.database.close()?
+    assert held.database.close() is Err(_), "a copy is the same handle, so it cannot be closed twice"
+    assert held.database.size() is Err(_), "a closed handle refuses further use through any alias"
   }
 }
