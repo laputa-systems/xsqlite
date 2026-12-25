@@ -2396,16 +2396,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
         }
       },
       RowFailed(stop) => {
-        var fail_snapshot = current
-        if autoinc and modified > 0 and sequence_pending(seq_present, seq_value, seq_old) {
-          var existing_rowid: Int? = null
-          if seq_present { existing_rowid = seq_rowid }
-          fail_snapshot = match write_sequence(fail_snapshot, cat, table.name, existing_rowid, seq_value, limits, cap) {
-            Ok(snapshot) => snapshot,
-            Err(error)  => { return Err(make_failure(fail_snapshot_connection(connection, current, modified, last_rowid), error)) },
-          }
-        }
-        let failed = fail_snapshot_connection(connection, fail_snapshot, modified, last_rowid)
+        let failed = fail_snapshot_connection(connection, current, modified, last_rowid)
         return Err(make_failure(failed, stop.error))
       },
       RowAborted(stop) => {

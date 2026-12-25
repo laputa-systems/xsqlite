@@ -1438,6 +1438,47 @@ proc scenario_random(stats_in: Stats, dir: Path) -> Result[Stats] {
   Ok(stats)
 }
 
+proc scenario_sequence(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE sq(id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE, n INT NOT NULL DEFAULT 5 CHECK(n > 0))",
+    "INSERT INTO sq(id, k, n) VALUES(5, 'a', 1)",
+    "CREATE TABLE sq2(id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE, n INT NOT NULL DEFAULT 5 CHECK(n > 0))",
+    "INSERT INTO sq2(id, k, n) VALUES(5, 'a', 1)",
+    "CREATE TABLE sq3(id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE, v INT)",
+    "INSERT INTO sq3(id, k, v) VALUES(5, 'a', 1)",
+    "CREATE TABLE sq4(id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE)",
+  ]
+  prepare_images(dir, "seq", setup, 4096)?
+  let odb = sqlite.open(dir / "seq_oracle.db")?
+  let start_snapshot = source.open_quiescent(dir / "seq_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, false)
+  let statements = [
+    "INSERT OR FAIL INTO sq(k, n) VALUES('b', 2), ('a', 3)",
+    "INSERT OR IGNORE INTO sq2(k, n) VALUES('a', 9)",
+    "INSERT OR IGNORE INTO sq2(k, n) VALUES('b', 0)",
+    "INSERT INTO sq3(k, v) VALUES('a', 2) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
+    "INSERT INTO sq4(k) SELECT k FROM sq WHERE 0",
+    "INSERT OR IGNORE INTO sq4(k) VALUES('z')",
+    "INSERT OR FAIL INTO sq4(k) VALUES('y'), ('y')",
+    "INSERT INTO sq3(k, v) VALUES('b', 3) ON CONFLICT(k) DO NOTHING",
+    "INSERT INTO sq2(k, n) VALUES('c', 3) ON CONFLICT(k) DO NOTHING",
+  ]
+  let ran = run_statements(stats, "seq", odb, connection, statements)?
+  stats = ran.stats
+  let queries = [
+    "SELECT name, seq FROM sqlite_sequence ORDER BY name",
+    "SELECT id, k, n FROM sq ORDER BY id",
+    "SELECT id, k, n FROM sq2 ORDER BY id",
+    "SELECT id, k, v FROM sq3 ORDER BY id",
+    "SELECT id, k FROM sq4 ORDER BY id",
+  ]
+  stats = verify_database(stats, "seq", odb, ran.connection.snapshot, dir / "seq_verify.db", queries)?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 pure rows_match_keys(left: List[List[Str]], right: List[List[Str]]) -> Bool {
   if left.len() != right.len() { return false }
   var i = 0
@@ -1479,6 +1520,7 @@ proc main() {
   stats = scenario_transactions(stats, dir)?
   stats = scenario_large(stats, dir)?
   stats = scenario_refusals(stats, dir)?
+  stats = scenario_sequence(stats, dir)?
   stats = scenario_random(stats, dir)?
   stats = check_negative_control(stats)
   assert stats.comparisons > 0, "reference made no comparisons"
