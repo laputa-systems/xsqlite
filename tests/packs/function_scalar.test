@@ -1,0 +1,1324 @@
+hash-threshold 8
+
+# function_scalar: abs, char, coalesce, hex, instr, length, lower, nullif, octet_length, quote, replace, substr, substring, zeroblob, randomblob, changes, total_changes, last_insert_rowid, sqlite_version, count, group_concat, max, min, sum, lead, row_number.
+
+# abs
+
+query TTTTTT nosort
+SELECT quote(abs(NULL)), quote(abs(0)), quote(abs(-0.0)), quote(abs(7)), quote(abs(-7)), quote(abs(2.5))
+----
+NULL
+0
+0.0
+7
+7
+2.5
+
+query TT nosort
+SELECT typeof(abs(NULL)), typeof(abs(-5))
+----
+null
+integer
+
+query TTTTTTTT nosort
+SELECT quote(abs(-5.5)), quote(abs(2.5)), quote(abs('abc')), quote(abs(x'00')), quote(abs(char(233))), quote(abs(' -12 ')), quote(abs('12abc')), quote(abs(''))
+----
+5.5
+2.5
+0.0
+0.0
+0.0
+12.0
+12.0
+0.0
+
+query TTT nosort
+SELECT quote(abs(9223372036854775807)), quote(abs(-9223372036854775807)), quote(abs('-9223372036854775808'))
+----
+9223372036854775807
+9223372036854775807
+9.2233720368547758e+18
+
+query TT nosort
+SELECT quote(abs(1e308)), quote(abs(-1.0e308))
+----
+1.0e+308
+1.0e+308
+
+statement error
+SELECT abs(-9223372036854775808)
+
+statement error
+SELECT abs()
+
+statement error
+SELECT abs(1,2)
+
+# char
+
+query T nosort
+SELECT quote(char())
+----
+''
+
+query T nosort
+SELECT hex(char(65,66,67))
+----
+414243
+
+query T nosort
+SELECT hex(char(0))
+----
+00
+
+query T nosort
+SELECT hex(char(232,233))
+----
+C3A8C3A9
+
+query T nosort
+SELECT hex(char(1114111))
+----
+F48FBFBF
+
+query TTT nosort
+SELECT hex(char(1114112)), hex(char(-1)), hex(char(1234567))
+----
+EFBFBD
+EFBFBD
+EFBFBD
+
+query TT nosort
+SELECT hex(char(128512)), length(char(128512))
+----
+F09F9880
+1
+
+query TTTTT nosort
+SELECT quote(char(NULL)), quote(char('65')), quote(char('abc')), quote(char(65.9)), quote(char(x'41'))
+----
+''
+'A'
+''
+'A'
+''
+
+query TT nosort
+SELECT hex(char(9223372036854775807)), hex(char(-9223372036854775808))
+----
+EFBFBD
+EFBFBD
+
+statement error
+SELECT char(65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65,65)
+
+# coalesce
+
+query TTTTT nosort
+SELECT quote(coalesce(NULL,NULL)), quote(coalesce(NULL,0)), quote(coalesce(0,-1)), quote(coalesce(NULL,'')), quote(coalesce(NULL,x'00ff'))
+----
+NULL
+0
+0
+''
+X'00FF'
+
+query TTTT nosort
+SELECT quote(coalesce(NULL,NULL,9223372036854775807)), quote(coalesce(NULL,-9223372036854775808)), quote(coalesce(NULL,1.5)), quote(coalesce(NULL,1e308))
+----
+9223372036854775807
+-9223372036854775808
+1.5
+1.0e+308
+
+query TTTT nosort
+SELECT typeof(coalesce(NULL,NULL)), typeof(coalesce(NULL,1)), typeof(coalesce(NULL,'a')), typeof(coalesce(NULL,x'00'))
+----
+null
+integer
+text
+blob
+
+query TT nosort
+SELECT hex(coalesce(NULL,char(233))), hex(coalesce(NULL,char(128512)))
+----
+C3A9
+F09F9880
+
+statement error
+SELECT coalesce()
+
+statement error
+SELECT coalesce(NULL)
+
+# hex
+
+query TTT nosort
+SELECT quote(hex(NULL)), quote(hex('')), quote(hex('abc'))
+----
+''
+''
+'616263'
+
+query TTT nosort
+SELECT hex(x'00ff'), hex(x''), hex(zeroblob(3))
+----
+00FF
+(empty)
+000000
+
+query TTTTT nosort
+SELECT hex(0), hex(15), hex(-1), hex(1.5), hex(1e100)
+----
+30
+3135
+2D31
+312E35
+312E30652B313030
+
+query TT nosort
+SELECT hex(9223372036854775807), hex(-9223372036854775808)
+----
+39323233333732303336383534373735383037
+2D39323233333732303336383534373735383038
+
+query TT nosort
+SELECT hex(char(233)), hex(char(128512))
+----
+C3A9
+F09F9880
+
+query TT nosort
+SELECT typeof(hex('abc')), typeof(hex(NULL))
+----
+text
+text
+
+query T nosort
+SELECT quote(hex(x'00ff'))
+----
+'00FF'
+
+query T nosort
+SELECT length(hex(zeroblob(500000)))
+----
+1000000
+
+statement error
+SELECT hex()
+
+statement error
+SELECT hex(1,2)
+
+# instr
+
+query IIIII nosort
+SELECT instr('abc','b'), instr('abc',''), instr('',''), instr('abc','z'), instr('abcabc','bc')
+----
+2
+1
+1
+0
+2
+
+query III nosort
+SELECT instr(char(233)||'x', char(233)), instr(char(233)||char(233), char(233)), instr(char(128512)||'x', 'x')
+----
+1
+1
+2
+
+query TTTTTT nosort
+SELECT quote(instr(NULL,'a')), quote(instr('a',NULL)), quote(instr(123,2)), quote(instr('abc',x'62')), quote(instr(x'010203',x'02')), quote(instr(x'010203','02'))
+----
+NULL
+NULL
+2
+2
+2
+0
+
+query II nosort
+SELECT instr(hex(zeroblob(500000)), 'FF'), instr(hex(zeroblob(500000)), '00')
+----
+0
+1
+
+query T nosort
+SELECT typeof(instr('abc','b'))
+----
+integer
+
+statement error
+SELECT instr()
+
+statement error
+SELECT instr('a')
+
+statement error
+SELECT instr('a','b','c')
+
+# length
+
+query IIIIII nosort
+SELECT length(''), length('abc'), length(char(233)), length(char(128512)), length(x'00ff'), length(char(0))
+----
+0
+3
+1
+1
+2
+0
+
+query TTTTTT nosort
+SELECT quote(length(NULL)), quote(length(123)), quote(length(-45)), quote(length(1.5)), quote(length(x'')), quote(length(1e100))
+----
+NULL
+3
+3
+3
+0
+8
+
+query III nosort
+SELECT length(char(0,65)), length(zeroblob(1000000)), length(hex(zeroblob(500000)))
+----
+0
+1000000
+1000000
+
+query II nosort
+SELECT length(-9223372036854775808), length(9223372036854775807)
+----
+20
+19
+
+query T nosort
+SELECT typeof(length('abc'))
+----
+integer
+
+statement error
+SELECT length()
+
+statement error
+SELECT length('a','b')
+
+# lower
+
+query TTTTT nosort
+SELECT quote(lower('ABC')), quote(lower('AbC123')), quote(lower('')), quote(lower(123)), quote(lower(NULL))
+----
+'abc'
+'abc123'
+''
+'123'
+NULL
+
+query TTT nosort
+SELECT hex(lower(char(201)||char(192))), hex(lower(char(233))), hex(lower(char(128512)))
+----
+C389C380
+C3A9
+F09F9880
+
+query TT nosort
+SELECT hex(lower(x'41')), quote(lower(x'41'))
+----
+61
+'a'
+
+query TTT nosort
+SELECT quote(lower(1.5)), quote(lower(-0.0)), quote(lower(0))
+----
+'1.5'
+'0.0'
+'0'
+
+query I nosort
+SELECT length(lower('A'||hex(zeroblob(100000))))
+----
+200001
+
+statement error
+SELECT lower()
+
+statement error
+SELECT lower('A','B')
+
+# nullif
+
+query TTTTTTTT nosort
+SELECT quote(nullif(1,1)), quote(nullif(1,2)), quote(nullif(1,1.0)), quote(nullif(NULL,1)), quote(nullif(1,NULL)), quote(nullif('a','a')), quote(nullif('a','A')), quote(nullif('',''))
+----
+NULL
+1
+NULL
+NULL
+1
+NULL
+'a'
+NULL
+
+query TTTTT nosort
+SELECT quote(nullif(0,-0)), quote(nullif('0',0)), quote(nullif(0,'abc')), quote(nullif(x'00',x'00')), quote(nullif('abc',0))
+----
+NULL
+'0'
+0
+NULL
+'abc'
+
+query TTT nosort
+SELECT quote(nullif(char(233),char(233))), quote(nullif(char(128512),char(128512))), quote(nullif(char(233),'x'))
+----
+NULL
+NULL
+'@@'
+
+query TT nosort
+SELECT quote(nullif(9223372036854775807,-9223372036854775808)), quote(nullif(9223372036854775807,9223372036854775807))
+----
+9223372036854775807
+NULL
+
+query TTTT nosort
+SELECT typeof(nullif(1,1)), typeof(nullif(1,2)), typeof(nullif(NULL,NULL)), typeof(nullif(1,'1'))
+----
+null
+integer
+null
+integer
+
+statement error
+SELECT nullif('a')
+
+statement error
+SELECT nullif('a','b','c')
+
+# octet_length
+
+query IIIIII nosort
+SELECT octet_length(''), octet_length('abc'), octet_length(char(233)), octet_length(char(128512)), octet_length(x'00ff'), octet_length(char(0))
+----
+0
+3
+2
+4
+2
+1
+
+query TTTTTT nosort
+SELECT quote(octet_length(NULL)), quote(octet_length(123)), quote(octet_length(-45)), quote(octet_length(1.5)), quote(octet_length(x'')), quote(octet_length(1e100))
+----
+NULL
+3
+3
+3
+0
+8
+
+query II nosort
+SELECT octet_length(zeroblob(1000000)), octet_length(hex(zeroblob(500000)))
+----
+1000000
+1000000
+
+query II nosort
+SELECT octet_length(-9223372036854775808), octet_length(9223372036854775807)
+----
+20
+19
+
+query T nosort
+SELECT typeof(octet_length('abc'))
+----
+integer
+
+statement error
+SELECT octet_length()
+
+statement error
+SELECT octet_length('a','b')
+
+# quote
+
+query TTTTTTT nosort
+SELECT quote(NULL), quote(''), quote(0), quote(-1), quote(1.5), quote(-0.0), quote(1e100)
+----
+NULL
+''
+0
+-1
+1.5
+0.0
+1.0e+100
+
+query TTT nosort
+SELECT quote('it''s'), quote('a b'), quote('NULL')
+----
+'it''s'
+'a b'
+'NULL'
+
+query TTT nosort
+SELECT quote(x'00ff'), quote(x''), quote(zeroblob(2))
+----
+X'00FF'
+X''
+X'0000'
+
+query TTT nosort
+SELECT quote(9223372036854775807), quote(-9223372036854775808), quote(1.25)
+----
+9223372036854775807
+-9223372036854775808
+1.25
+
+query TTTT nosort
+SELECT hex(quote(char(233))), hex(quote(char(128512))), hex(quote(0)), hex(quote(''))
+----
+27C3A927
+27F09F988027
+30
+2727
+
+query TTT nosort
+SELECT typeof(quote(1)), typeof(quote(NULL)), typeof(quote(x'00'))
+----
+text
+text
+text
+
+statement error
+SELECT quote()
+
+statement error
+SELECT quote('a','b')
+
+# replace
+
+query TTTTTT nosort
+SELECT quote(replace('abc','b','X')), quote(replace('aaa','a','')), quote(replace('abc','','x')), quote(replace('abc','z','x')), quote(replace('','a','b')), quote(replace('abc','b',NULL))
+----
+'aXc'
+''
+'abc'
+'abc'
+''
+NULL
+
+query TTTTT nosort
+SELECT quote(replace(NULL,'a','b')), quote(replace('abc',NULL,'x')), quote(replace(12321,'2','9')), quote(replace(1.5,'.','-')), quote(replace('aaa','aa','b'))
+----
+NULL
+NULL
+'19391'
+'1-5'
+'ba'
+
+query T nosort
+SELECT hex(replace(char(233)||'x', char(233), 'y'))
+----
+7978
+
+query II nosort
+SELECT length(replace(hex(zeroblob(100000)), '0', 'O')), length(replace(hex(zeroblob(100000)), '00', ''))
+----
+200000
+0
+
+statement error
+SELECT replace()
+
+statement error
+SELECT replace('a')
+
+statement error
+SELECT replace('a','b')
+
+statement error
+SELECT replace('a','b','c','d')
+
+# substr
+
+query TTTTTTTT nosort
+SELECT quote(substr('abcdef',2)), quote(substr('abcdef',2,3)), quote(substr('abcdef',-2)), quote(substr('abcdef',0,3)), quote(substr('abcdef',-3,2)), quote(substr('abcdef',10)), quote(substr('',1,3)), quote(substr(NULL,1))
+----
+'bcdef'
+'bcd'
+'ef'
+'ab'
+'de'
+''
+''
+NULL
+
+query TTTTTT nosort
+SELECT quote(substr('abcdef',1,0)), quote(substr('abcdef',1,-1)), quote(substr('abcdef',3,-1)), quote(substr('abcdef',-10,3)), quote(substr('abcdef',2,100)), quote(substr(12345,2,2))
+----
+''
+''
+'b'
+''
+'bcdef'
+'23'
+
+query TTT nosort
+SELECT quote(substr(x'010203',-2)), quote(substr(x'010203',0)), quote(substr(x'010203',2,1))
+----
+X'0203'
+X'010203'
+X'02'
+
+query TT nosort
+SELECT hex(substr(char(233)||'abc',1,1)), hex(substr(char(233)||'abc',2,1))
+----
+C3A9
+61
+
+query TTTT nosort
+SELECT quote(substr('abcdef', 9223372036854775807)), quote(substr('abcdef', -9223372036854775808)), quote(substr('abcdef', 1, -9223372036854775808)), quote(substr('abcdef', 9223372036854775807, 9223372036854775807))
+----
+''
+'abcde'
+''
+''
+
+query IT nosort
+SELECT length(substr(hex(zeroblob(500000)), 1, 1000000)), length(substr(hex(zeroblob(500000)), 2))
+----
+1000000
+999999
+
+query TT nosort
+SELECT quote(substr('abcdef', '2', '3')), quote(substr(678, 1.9, 2.9))
+----
+'bcd'
+'67'
+
+query T nosort
+SELECT hex(substr(char(128512)||'x', 2, 1))
+----
+78
+
+statement error
+SELECT substr()
+
+statement error
+SELECT substr('a')
+
+statement error
+SELECT substr('a',1,2,3)
+
+# substring
+
+query TTTT nosort
+SELECT quote(substring('abcdef',2,3)), quote(substring('abcdef',-2)), quote(substring('abcdef',0,3)), quote(substring(NULL,1))
+----
+'bcd'
+'ef'
+'ab'
+NULL
+
+query TTTT nosort
+SELECT quote(substring(x'010203',2)), quote(substring(12345,2,2)), quote(substring('abcdef',1,-1)), quote(substring('',1,3))
+----
+X'0203'
+'23'
+''
+''
+
+query T nosort
+SELECT hex(substring(char(233)||'abc',1,1))
+----
+C3A9
+
+query TTT nosort
+SELECT quote(substring('abcdef', 9223372036854775807)), quote(substring('abcdef', -9223372036854775808)), quote(substring('abcdef', 1, 2))
+----
+''
+'abcde'
+'ab'
+
+statement error
+SELECT substring()
+
+statement error
+SELECT substring('a')
+
+statement error
+SELECT substring('a',1,2,3)
+
+# zeroblob
+
+query IIIII nosort
+SELECT length(zeroblob(0)), length(zeroblob(1)), length(zeroblob(5)), length(zeroblob(-1)), length(zeroblob(-9223372036854775808))
+----
+0
+1
+5
+0
+0
+
+query I nosort
+SELECT length(zeroblob(1000000))
+----
+1000000
+
+query TTTT nosort
+SELECT quote(hex(zeroblob(0))), quote(hex(zeroblob(2))), typeof(zeroblob(0)), typeof(zeroblob(3))
+----
+''
+'0000'
+blob
+blob
+
+query TTTTTT nosort
+SELECT quote(zeroblob(-5)), quote(zeroblob('3')), quote(zeroblob(3.9)), quote(zeroblob('')), quote(zeroblob(NULL)), quote(zeroblob(x'03'))
+----
+X''
+X'000000'
+X'000000'
+X''
+X''
+X''
+
+statement error
+SELECT zeroblob()
+
+statement error
+SELECT zeroblob(1,2)
+
+statement error
+SELECT zeroblob(10000000000)
+
+statement error
+SELECT zeroblob(9223372036854775807)
+
+# randomblob
+
+query IIIII nosort
+SELECT length(randomblob(16)), length(randomblob(1)), length(randomblob(0)), length(randomblob(-5)), length(randomblob(-9223372036854775808))
+----
+16
+1
+1
+1
+1
+
+query TTTT nosort
+SELECT typeof(randomblob(16)), typeof(randomblob(0)), length(hex(randomblob(8))), typeof(randomblob(-1))
+----
+blob
+blob
+16
+blob
+
+query IIIIII nosort
+SELECT length(randomblob(100000)), length(randomblob('4')), length(randomblob(4.9)), length(randomblob('')), length(randomblob(NULL)), length(randomblob(x'04'))
+----
+100000
+4
+4
+1
+1
+1
+
+statement error
+SELECT randomblob()
+
+statement error
+SELECT randomblob(1,2)
+
+statement error
+SELECT randomblob(1000000001)
+
+statement error
+SELECT randomblob(10000000000)
+
+# changes, total_changes, last_insert_rowid
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+0
+0
+0
+
+statement ok
+CREATE TABLE fn_state(id INTEGER PRIMARY KEY, v TEXT)
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+0
+0
+0
+
+statement ok
+INSERT INTO fn_state VALUES (1,'a')
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+1
+1
+1
+
+statement ok
+INSERT INTO fn_state(v) VALUES ('b'),('c')
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+2
+3
+3
+
+statement ok
+UPDATE fn_state SET v='x' WHERE id=1
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+1
+4
+3
+
+statement ok
+UPDATE fn_state SET v='y' WHERE id=99
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+0
+4
+3
+
+statement ok
+DELETE FROM fn_state WHERE id=3
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+1
+5
+3
+
+statement ok
+INSERT INTO fn_state(id,v) VALUES (100,'z')
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+1
+6
+100
+
+statement ok
+INSERT INTO fn_state(id,v) VALUES (-5,'n')
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+1
+7
+-5
+
+statement ok
+DELETE FROM fn_state
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+4
+11
+-5
+
+statement ok
+CREATE TABLE fn_uniq(v TEXT UNIQUE)
+
+statement ok
+INSERT INTO fn_uniq VALUES ('a')
+
+statement error
+INSERT INTO fn_uniq VALUES ('a')
+
+query III nosort
+SELECT changes(), total_changes(), last_insert_rowid()
+----
+0
+12
+1
+
+query TTT nosort
+SELECT typeof(changes()), typeof(total_changes()), typeof(last_insert_rowid())
+----
+integer
+integer
+integer
+
+statement error
+SELECT changes('x')
+
+statement error
+SELECT total_changes('x')
+
+statement error
+SELECT last_insert_rowid('x')
+
+# sqlite_version
+
+query T nosort
+SELECT quote(sqlite_version())
+----
+'3.54.1'
+
+query TT nosort
+SELECT typeof(sqlite_version()), length(sqlite_version())
+----
+text
+6
+
+query T nosort
+SELECT hex(sqlite_version())
+----
+332E35342E31
+
+statement error
+SELECT sqlite_version('x')
+
+# count
+
+query IIIII nosort
+SELECT count(*), count(x), count(DISTINCT x), count(), count(NULL) FROM (SELECT 1 AS x UNION ALL SELECT NULL UNION ALL SELECT 1)
+----
+3
+2
+1
+3
+0
+
+query III nosort
+SELECT count(*), count(x), count(x) FILTER (WHERE x > 1) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+3
+3
+2
+
+query II nosort
+SELECT count(*), count(x) FROM (SELECT 1 AS x WHERE 0)
+----
+0
+0
+
+query TT nosort
+SELECT typeof(count(*)), typeof(count(NULL)) FROM (SELECT 1 AS x)
+----
+integer
+integer
+
+query I nosort
+SELECT count(*) FROM (SELECT 1 AS x UNION ALL SELECT 1 UNION ALL SELECT '1' UNION ALL SELECT 1.0)
+----
+4
+
+statement error
+SELECT count(1,2)
+
+# group_concat
+
+query T nosort
+SELECT quote(group_concat(x)) FROM (SELECT 'a' AS x UNION ALL SELECT 'b' UNION ALL SELECT 'c')
+----
+'a,b,c'
+
+query TT nosort
+SELECT quote(group_concat(x,'-')), quote(group_concat(x,'')) FROM (SELECT 'a' AS x UNION ALL SELECT 'b')
+----
+'a-b'
+'ab'
+
+query TTT nosort
+SELECT quote(group_concat(x)), quote(group_concat(x,NULL)), quote(group_concat(x,1)) FROM (SELECT 'a' AS x UNION ALL SELECT 'b')
+----
+'a,b'
+'ab'
+'a1b'
+
+query T nosort
+SELECT quote(group_concat(x)) FROM (SELECT 'a' AS x UNION ALL SELECT NULL UNION ALL SELECT 'b')
+----
+'a,b'
+
+query T nosort
+SELECT quote(group_concat(x)) FROM (SELECT NULL AS x)
+----
+NULL
+
+query T nosort
+SELECT quote(group_concat(x)) FROM (SELECT 'a' AS x WHERE 0)
+----
+NULL
+
+query T nosort
+SELECT quote(group_concat(DISTINCT x)) FROM (SELECT 1 AS x UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT NULL)
+----
+'1,2'
+
+query TT nosort
+SELECT quote(group_concat(x)), quote(group_concat(x,'|' ORDER BY x)) FROM (SELECT 'a' AS x UNION ALL SELECT 'b')
+----
+'a,b'
+'a|b'
+
+query T nosort
+SELECT quote(group_concat(x ORDER BY x DESC)) FROM (SELECT 'a' AS x UNION ALL SELECT 'c' UNION ALL SELECT 'b')
+----
+'c,b,a'
+
+query T nosort
+SELECT quote(group_concat(x,',')) FROM (SELECT 1 AS x UNION ALL SELECT 2.5 UNION ALL SELECT 'a')
+----
+'1,2.5,a'
+
+query T nosort
+SELECT hex(group_concat(x)) FROM (SELECT char(233) AS x UNION ALL SELECT char(128512))
+----
+C3A92CF09F9880
+
+query I nosort
+SELECT length(group_concat(x)) FROM (SELECT hex(zeroblob(50000)) AS x UNION ALL SELECT hex(zeroblob(50000)) AS x)
+----
+200001
+
+statement error
+SELECT group_concat()
+
+statement error
+SELECT group_concat('a','b','c')
+
+# max and min
+
+query TT nosort
+SELECT quote(max(x)), quote(min(x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+2
+1
+
+query TT nosort
+SELECT quote(max(x)), quote(min(x)) FROM (SELECT NULL AS x)
+----
+NULL
+NULL
+
+query TT nosort
+SELECT quote(max(x)), quote(min(x)) FROM (SELECT 1 AS x WHERE 0)
+----
+NULL
+NULL
+
+query TT nosort
+SELECT quote(max(x)), quote(min(x)) FROM (SELECT 1 AS x UNION ALL SELECT 'a' UNION ALL SELECT x'00')
+----
+X'00'
+1
+
+query TT nosort
+SELECT quote(max(x)), quote(min(x)) FROM (SELECT 'a' AS x UNION ALL SELECT 'b')
+----
+'b'
+'a'
+
+query TTTTTTT nosort
+SELECT max(1,2,3), max(1,2.5), min(-1,-2), max(1,'a'), min(1,'a'), max(1,NULL,2), min(1,NULL,2)
+----
+3
+2.5
+-2
+a
+1
+NULL
+NULL
+
+query TT nosort
+SELECT quote(max(x'00',x'01')), quote(min(x'00',x'01'))
+----
+X'01'
+X'00'
+
+query TT nosort
+SELECT hex(max(char(232),char(233))), hex(min(char(232),char(233)))
+----
+C3A9
+C3A8
+
+query TT nosort
+SELECT max(9223372036854775807,-9223372036854775808), min(9223372036854775807,-9223372036854775808)
+----
+9223372036854775807
+-9223372036854775808
+
+query TTT nosort
+SELECT typeof(max(1,2)), typeof(max(1,2.5)), typeof(max(x)) FROM (SELECT 1 AS x)
+----
+integer
+real
+integer
+
+statement error
+SELECT max()
+
+statement error
+SELECT min()
+
+# sum
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+3
+integer
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT 1 AS x UNION ALL SELECT 2.5)
+----
+3.5
+real
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT 1 AS x UNION ALL SELECT NULL)
+----
+1
+integer
+
+query T nosort
+SELECT quote(sum(x)) FROM (SELECT 1 AS x WHERE 0)
+----
+NULL
+
+query T nosort
+SELECT quote(sum(x)) FROM (SELECT NULL AS x)
+----
+NULL
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT 'a' AS x)
+----
+0.0
+real
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT x'00' AS x)
+----
+0.0
+real
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT '2' AS x UNION ALL SELECT '3' UNION ALL SELECT 4)
+----
+9
+integer
+
+query T nosort
+SELECT quote(sum(x)) FROM (SELECT char(233) AS x)
+----
+0.0
+
+query TT nosort
+SELECT quote(sum(x)), typeof(sum(x)) FROM (SELECT -9223372036854775808 AS x UNION ALL SELECT 1)
+----
+-9223372036854775807
+integer
+
+query T nosort
+SELECT quote(sum(x)) FROM (SELECT 9223372036854775806 AS x UNION ALL SELECT 1)
+----
+9223372036854775807
+
+statement error
+SELECT quote(sum(x)) FROM (SELECT 9223372036854775807 AS x UNION ALL SELECT 1)
+
+query T nosort
+SELECT quote(sum(x)) FROM (SELECT 1e308 AS x UNION ALL SELECT 1e308)
+----
+9.0e+999
+
+query T nosort
+SELECT quote(sum(DISTINCT x)) FROM (SELECT 1 AS x UNION ALL SELECT 1 UNION ALL SELECT 2)
+----
+3
+
+query TT nosort
+SELECT quote(sum(x) FILTER (WHERE x > 1)), count(*) FILTER (WHERE x > 1) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+5
+2
+
+query TT nosort
+SELECT quote(sum(x)), quote(sum(x) FILTER (WHERE x IS NULL)) FROM (SELECT 1 AS x UNION ALL SELECT NULL)
+----
+1
+NULL
+
+statement error
+SELECT sum()
+
+statement error
+SELECT sum(1,2)
+
+# lead
+
+query TT nosort
+SELECT quote(lead(x) OVER (ORDER BY x)), typeof(lead(x) OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+2
+integer
+NULL
+null
+
+query T nosort
+SELECT quote(lead(x,2) OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+3
+NULL
+NULL
+
+query TT nosort
+SELECT quote(lead(x,1,'d') OVER (ORDER BY x)), quote(lead(x,2,'d') OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+2
+3
+3
+'d'
+'d'
+'d'
+
+query TT nosort
+SELECT quote(lead(x,-1) OVER (ORDER BY x)), quote(lead(x,0) OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+NULL
+1
+1
+2
+2
+3
+
+query TT nosort
+SELECT quote(lead(x,1.9) OVER (ORDER BY x)), quote(lead(x,'1') OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+NULL
+2
+NULL
+NULL
+
+query T nosort
+SELECT quote(lead(x) OVER (ORDER BY x)) FROM (SELECT NULL AS x UNION ALL SELECT 1 UNION ALL SELECT 3)
+----
+1
+3
+NULL
+
+query T nosort
+SELECT quote(lead(x) OVER (PARTITION BY g ORDER BY x)) FROM (SELECT 1 AS g, 10 AS x UNION ALL SELECT 1, 20 UNION ALL SELECT 2, 30)
+----
+20
+NULL
+NULL
+
+query T nosort
+SELECT hex(lead(x,1,char(233)) OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+32
+C3A9
+
+query T nosort
+SELECT quote(lead(x,9223372036854775807,'d') OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+'d'
+'d'
+
+query T nosort
+SELECT quote(lead(x,-9223372036854775808,'d') OVER (ORDER BY x)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+'d'
+'d'
+
+query I nosort
+SELECT count(*) FROM (SELECT lead(x) OVER (ORDER BY x) FROM (SELECT 1 AS x WHERE 0))
+----
+0
+
+statement error
+SELECT lead(1)
+
+statement error
+SELECT lead() OVER ()
+
+statement error
+SELECT lead(1,2,3,4) OVER ()
+
+# row_number
+
+query I nosort
+SELECT row_number() OVER (ORDER BY x) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+1
+2
+3
+
+query I nosort
+SELECT row_number() OVER (ORDER BY x DESC) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+1
+2
+3
+
+query I nosort
+SELECT row_number() OVER (PARTITION BY g ORDER BY x) FROM (SELECT 1 AS g, 2 AS x UNION ALL SELECT 1, 1 UNION ALL SELECT 2, 5)
+----
+1
+2
+1
+
+query I nosort
+SELECT count(*) FROM (SELECT row_number() OVER () FROM (SELECT 1 AS x WHERE 0))
+----
+0
+
+query TT nosort
+SELECT typeof(row_number() OVER ()), quote(row_number() OVER ())
+----
+integer
+1
+
+query TT nosort
+SELECT row_number() OVER (ORDER BY x), hex(x) FROM (SELECT char(233) AS x UNION ALL SELECT 'a' UNION ALL SELECT 'z')
+----
+1
+61
+2
+7A
+3
+C3A9
+
+query I nosort
+SELECT max(rn) FROM (SELECT row_number() OVER (ORDER BY x) AS rn FROM (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<1000) SELECT n AS x FROM c))
+----
+1000
+
+query IT nosort
+SELECT min(rn), max(rn) FROM (SELECT row_number() OVER (ORDER BY x) AS rn FROM (WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<100) SELECT n AS x FROM c))
+----
+1
+100
+
+statement error
+SELECT row_number()
+
+statement error
+SELECT row_number(1) OVER ()
+
+statement error
+SELECT max(row_number() OVER (ORDER BY x)) FROM (SELECT 1 AS x)

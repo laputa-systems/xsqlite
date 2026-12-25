@@ -1,0 +1,751 @@
+hash-threshold 8
+
+# function_json: json, json_array, json_array_length, json_each, json_extract, json_group_array, json_object, json_patch, json_remove, json_set, json_type, json_valid and the ->> operator.
+
+# json
+
+query T nosort
+SELECT quote(json('{"b": 2, "a": [1, 2]}'))
+----
+'{"b":2,"a":[1,2]}'
+
+query T nosort
+SELECT quote(json('  [1, true, null, "x"]  '))
+----
+'[1,true,null,"x"]'
+
+query TTT nosort
+SELECT quote(json('1e3')), quote(json('-0.0')), quote(json('"é😀"'))
+----
+'1e3'
+'-0.0'
+'"@@@@@@"'
+
+query TT nosort
+SELECT quote(json(NULL)), typeof(json(NULL))
+----
+NULL
+null
+
+query TTTT nosort
+SELECT quote(json(0)), quote(json(-1)), quote(json(1.5)), quote(json(9223372036854775807))
+----
+'0'
+'-1'
+'1.5'
+'9223372036854775807'
+
+query T nosort
+SELECT quote(json(x'00'))
+----
+'null'
+
+query T nosort
+SELECT length(json('{"k":"' || hex(zeroblob(5000)) || '"}'))
+----
+10008
+
+statement error
+SELECT json('')
+
+statement error
+SELECT json('{bad}')
+
+query T nosort
+SELECT quote(json('{"a":1,}'))
+----
+'{"a":1}'
+
+statement error
+SELECT json(x'ff')
+
+statement error
+SELECT json()
+
+statement error
+SELECT json('{}', '$')
+
+# json_array
+
+query T nosort
+SELECT quote(json_array())
+----
+'[]'
+
+query T nosort
+SELECT quote(json_array(1, 'a', NULL, 1.5, json('[1,2]')))
+----
+'[1,"a",null,1.5,[1,2]]'
+
+query T nosort
+SELECT quote(json_array(0, -1, 9223372036854775807, -9223372036854775808, 1e308))
+----
+'[0,-1,9223372036854775807,-9223372036854775808,1.0e+308]'
+
+query T nosort
+SELECT quote(json_array('é', '😀', ''))
+----
+'["@@","@@@@",""]'
+
+query T nosort
+SELECT quote(json_array(x'00', 2))
+----
+'[null,2]'
+
+query T nosort
+SELECT length(json_array(hex(zeroblob(5000))))
+----
+10004
+
+statement error
+SELECT json_array(x'41')
+
+statement error
+SELECT json_array(x'80')
+
+statement error
+SELECT json_array(1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1)
+
+# json_array_length
+
+query IIIIII nosort
+SELECT json_array_length('[]'), json_array_length('[1,2,3]'), json_array_length('{"a":1}'), json_array_length('123'), json_array_length('"x"'), json_array_length(NULL)
+----
+0
+3
+0
+0
+0
+NULL
+
+query III nosort
+SELECT json_array_length('[1,2,3]', '$'), json_array_length('{"a":[1,2]}', '$.a'), json_array_length('{"a":1}', '$.a')
+----
+3
+2
+0
+
+query III nosort
+SELECT json_array_length(123), json_array_length(1.5), json_array_length(x'00')
+----
+0
+0
+0
+
+query III nosort
+SELECT json_array_length('{"a":[]}', '$.a'), json_array_length('{"a":[1,[2,3]]}', '$.a'), json_array_length('[1,2]', '$[1]')
+----
+0
+2
+0
+
+query I nosort
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 500) SELECT json_array_length(json_group_array(i)) FROM c
+----
+500
+
+statement error
+SELECT json_array_length()
+
+statement error
+SELECT json_array_length('{}', '$', '$')
+
+statement error
+SELECT json_array_length('notjson')
+
+statement error
+SELECT json_array_length('{}', 'bad')
+
+# json_extract
+
+query TTTTTTT nosort
+SELECT quote(json_extract('{"a":1}', '$.a')), quote(json_extract('{"a":"x"}', '$.a')), quote(json_extract('{"a":null}', '$.a')), quote(json_extract('{"a":1.5}', '$.a')), quote(json_extract('{"a":[1,2]}', '$.a')), quote(json_extract('{"a":1}', '$.b')), quote(json_extract('{"a":1}', '$'))
+----
+1
+'x'
+NULL
+1.5
+'[1,2]'
+NULL
+'{"a":1}'
+
+query TTT nosort
+SELECT quote(json_extract('{"a":{"b":[10,20]}}', '$.a.b[1]')), quote(json_extract('{"a":1}', '$.a[')), quote(json_extract('[1,2]', '$[0]'))
+----
+20
+NULL
+1
+
+statement error
+SELECT json_extract('{"a":1}', 'a')
+
+query TTTT nosort
+SELECT quote(json_extract('{"a":1}', '$.a', '$.b')), quote(json_extract('{"a":1,"b":2}', '$.a', '$.b')), quote(json_extract('[1,2,3]', '$[0]', '$[2]')), quote(json_extract('{"a":1}', '$.a', '$.a'))
+----
+'[1,null]'
+'[1,2]'
+'[1,3]'
+'[1,1]'
+
+query TTT nosort
+SELECT quote(json_extract(NULL, '$')), quote(json_extract('{}', '$.a')), quote(json_extract('{"a":1}'))
+----
+NULL
+NULL
+NULL
+
+query TTTT nosort
+SELECT quote(json_extract('{"é":1}', '$.é')), quote(json_extract('{"a":"é😀"}', '$.a')), quote(json_extract(123, '$')), quote(json_extract('{"a":9223372036854775807}', '$.a'))
+----
+1
+'@@@@@@'
+123
+9223372036854775807
+
+query TT nosort
+SELECT quote(typeof(json_extract('{"a":1}', '$.a'))), quote(typeof(json_extract('{"a":1.5}', '$.a')))
+----
+'integer'
+'real'
+
+query T nosort
+SELECT quote(json_extract('{"a":1,"b":1e308}', '$.a', '$.b'))
+----
+'[1,1e308]'
+
+query T nosort
+SELECT quote(json_extract())
+----
+NULL
+
+statement error
+SELECT json_extract('notjson', '$')
+
+statement error
+SELECT json_extract('{"a":1}', 'bad')
+
+statement error
+SELECT json_extract('{}','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$','$')
+
+# json_type
+
+query TTTTTTTTT nosort
+SELECT quote(json_type('{}')), quote(json_type('[]')), quote(json_type('"x"')), quote(json_type('1')), quote(json_type('1.5')), quote(json_type('true')), quote(json_type('false')), quote(json_type('null')), quote(json_type(NULL))
+----
+9 values hashing to ec09b047af9854176f8e8392234e9c47
+
+query TTTTT nosort
+SELECT quote(json_type('{"a":1}', '$.a')), quote(json_type('{"a":"x"}', '$.a')), quote(json_type('[1,{"b":null}]', '$[1].b')), quote(json_type('{"a":1}', '$.b')), quote(json_type('{"a":1}'))
+----
+'integer'
+'text'
+'null'
+NULL
+'object'
+
+query TTTT nosort
+SELECT quote(json_type(123)), quote(json_type(1.5)), quote(json_type('{"é":true}', '$.é')), quote(json_type('{"a":[-1]}', '$.a[0]'))
+----
+'integer'
+'real'
+'true'
+'integer'
+
+statement error
+SELECT json_type()
+
+statement error
+SELECT json_type('{}', '$', '$')
+
+statement error
+SELECT json_type('notjson')
+
+statement error
+SELECT json_type('{}', 'bad')
+
+query T nosort
+SELECT quote(json_type(x'00'))
+----
+'null'
+
+# json_valid
+
+query IIIIIIIII nosort
+SELECT json_valid('{}'), json_valid('{a:1}'), json_valid('{a:1}', 2), json_valid("{'a':1}", 2), json_valid('[1,]', 2), json_valid('[1,]', 1), json_valid('{"a":1,"a":2}', 2), json_valid('"é😀"'), json_valid('  1  ')
+----
+9 values hashing to be12a7dc4c09d4143db18ed3bf6bc03d
+
+query IIIIIII nosort
+SELECT json_valid(''), json_valid(NULL), json_valid(123), json_valid(1.5), json_valid(x'00'), json_valid(x'41'), json_valid('{}', '1')
+----
+0
+NULL
+1
+1
+0
+0
+1
+
+query IIIIII nosort
+SELECT json_valid('{"a":1}', 1), json_valid('{"a":1}', 3), json_valid('{"a":1}', 4), json_valid('{"a":1}', 8), json_valid('{"a":1}', 15), json_valid('{"a":1}', 7)
+----
+1
+1
+0
+0
+1
+1
+
+query I nosort
+SELECT json_valid(replace(hex(zeroblob(4000)), '0', '1'))
+----
+1
+
+statement error
+SELECT json_valid()
+
+statement error
+SELECT json_valid('{}', 1, 2)
+
+statement error
+SELECT json_valid('{}', 0)
+
+statement error
+SELECT json_valid('{}', 16)
+
+statement error
+SELECT json_valid('{}', -1)
+
+statement error
+SELECT json_valid('{}', NULL)
+
+statement error
+SELECT json_valid('{}', 'x')
+
+# json_object
+
+query T nosort
+SELECT quote(json_object())
+----
+'{}'
+
+query T nosort
+SELECT quote(json_object('a', 1, 'b', 'x', 'c', json('[1,2]'), 'd', NULL))
+----
+'{"a":1,"b":"x","c":[1,2],"d":null}'
+
+query T nosort
+SELECT quote(json_object('a', 1, 'a', 2))
+----
+'{"a":1,"a":2}'
+
+query TT nosort
+SELECT quote(json_object('é', '😀', 'zero', 0)), quote(json_object('neg', -1, 'big', 9223372036854775807))
+----
+'{"@@":"@@@@","zero":0}'
+'{"neg":-1,"big":9223372036854775807}'
+
+query T nosort
+SELECT quote(json_object('n', x'00'))
+----
+'{"n":null}'
+
+query I nosort
+SELECT length(json_object('k', hex(zeroblob(5000))))
+----
+10008
+
+statement error
+SELECT json_object('a')
+
+statement error
+SELECT json_object('a', 1, 'b')
+
+statement error
+SELECT json_object(NULL, 1)
+
+statement error
+SELECT json_object(123, 'x')
+
+statement error
+SELECT json_object('a', x'41')
+
+# json_set
+
+query TTTT nosort
+SELECT quote(json_set('{"a":1}', '$.a', 2)), quote(json_set('{}', '$.b', 3)), quote(json_set('{"a":1}', '$.a.b', 3)), quote(json_set('[1,2]', '$[#]', 3))
+----
+'{"a":2}'
+'{"b":3}'
+'{"a":1}'
+'[1,2,3]'
+
+query TTTT nosort
+SELECT quote(json_set('[1,2]', '$[0]', 9)), quote(json_set('{"a":1}', '$.a', NULL)), quote(json_set('{"a":1}', '$.a', 1.5)), quote(json_set('{"a":1}', NULL, 1))
+----
+'[9,2]'
+'{"a":null}'
+'{"a":1.5}'
+'{"a":1}'
+
+query TTTT nosort
+SELECT quote(json_set(NULL, '$.a', 1)), quote(json_set('{"é":1}', '$.é', '😀')), quote(json_set('{"a":1}', '$.a', 9223372036854775807)), quote(json_set('{"a":1}', '$.a', 'é😀'))
+----
+NULL
+'{"@@":"@@@@"}'
+'{"a":9223372036854775807}'
+'{"a":"@@@@@@"}'
+
+query TTT nosort
+SELECT quote(json_set()), quote(json_set('{}')), quote(json_set('{"a":1}', '$.b', json('[1,2]')))
+----
+NULL
+'{}'
+'{"a":1,"b":[1,2]}'
+
+query T nosort
+SELECT length(json_set('{}', '$.k', hex(zeroblob(5000))))
+----
+10008
+
+query T nosort
+SELECT quote(json_set())
+----
+NULL
+
+statement error
+SELECT json_set('{"a":1}', '$.a')
+
+statement error
+SELECT json_set('{"a":1}', 'bad', 2)
+
+statement error
+SELECT json_set('{"a":1}', '$.a', 2, '$.b')
+
+statement error
+SELECT json_set('notjson', '$.a', 1)
+
+statement error
+SELECT json_set('{"a":1}', '$.a', x'41')
+
+# json_remove
+
+query TTTT nosort
+SELECT quote(json_remove('{"a":1,"b":2}', '$.a')), quote(json_remove('{"a":1}', '$.c')), quote(json_remove('[1,2,3]', '$[1]')), quote(json_remove('[1,2,3]', '$[0]', '$[1]'))
+----
+'{"b":2}'
+'{"a":1}'
+'[1,3]'
+'[2]'
+
+query TTTTT nosort
+SELECT quote(json_remove('{"a":1}')), quote(json_remove('{"a":1}', '$')), quote(json_remove(NULL, '$.a')), quote(json_remove('{"a":1}', '$.a', '$.a')), quote(json_remove('{"a":11}', '$.a', '$.a'))
+----
+'{"a":1}'
+NULL
+NULL
+'{}'
+'{}'
+
+query TTT nosort
+SELECT quote(json_remove('{"é":1}', '$.é')), quote(json_remove('{"a":9223372036854775807}', '$.a')), quote(json_remove('[1,2]', '$[0]'))
+----
+'{}'
+'{}'
+'[2]'
+
+query T nosort
+SELECT quote(json_remove())
+----
+NULL
+
+statement error
+SELECT json_remove('notjson', '$.a')
+
+statement error
+SELECT json_remove('{"a":1}', 'bad')
+
+# json_patch
+
+query TTTTT nosort
+SELECT quote(json_patch('{"a":1,"b":2}', '{"b":3,"c":4}')), quote(json_patch('{"a":{"b":1,"c":2}}', '{"a":{"b":null,"d":3}}')), quote(json_patch('{"a":1}', '{"a":null}')), quote(json_patch('{"a":1}', '[1,2]')), quote(json_patch('{"a":1}', '{}'))
+----
+'{"a":1,"b":3,"c":4}'
+'{"a":{"c":2,"d":3}}'
+'{}'
+'[1,2]'
+'{"a":1}'
+
+query TTTTT nosort
+SELECT quote(json_patch('{}', '{"a":1}')), quote(json_patch('[]', '{"a":1}')), quote(json_patch('{"a":1}', '123')), quote(json_patch('{"a":1}', '"x"')), quote(json_patch('{}', 'null'))
+----
+'{"a":1}'
+'{"a":1}'
+'123'
+'"x"'
+'null'
+
+query TTT nosort
+SELECT quote(json_patch(NULL, '{}')), quote(json_patch('{}', NULL)), quote(json_patch(NULL, NULL))
+----
+NULL
+NULL
+NULL
+
+query TTT nosort
+SELECT quote(json_patch('{"é":1}', '{"é":2}')), quote(json_patch('{"a":9223372036854775807}', '{"b":-9223372036854775808}')), quote(json_patch('{"a":1}', '{"b":1}'))
+----
+'{"@@":2}'
+'{"a":9223372036854775807,"b":-9223372036854775808}'
+'{"a":1,"b":1}'
+
+query T nosort
+SELECT length(json_patch('{}', '{"k":"' || hex(zeroblob(5000)) || '"}'))
+----
+10008
+
+statement error
+SELECT json_patch()
+
+statement error
+SELECT json_patch('{}')
+
+statement error
+SELECT json_patch('{}', '{}', '{}')
+
+statement error
+SELECT json_patch('notjson', '{}')
+
+statement error
+SELECT json_patch('{}', 'notjson')
+
+# json_group_array
+
+query T nosort
+SELECT quote(json_group_array(x)) FROM (SELECT 1 AS x WHERE 0)
+----
+'[]'
+
+query TTT nosort
+SELECT quote(json_group_array(x)), quote(json_group_array(x ORDER BY x)), quote(json_group_array(DISTINCT x)) FROM (SELECT x FROM (SELECT 2 AS x UNION ALL SELECT NULL UNION ALL SELECT 1 UNION ALL SELECT 2))
+----
+'[2,null,1,2]'
+'[null,1,2,2]'
+'[2,null,1]'
+
+query T nosort
+SELECT quote(json_group_array(x) FILTER (WHERE x > 1)) FROM (SELECT 1 AS x UNION ALL SELECT 2)
+----
+'[2]'
+
+query T nosort
+SELECT quote(json_group_array(x)) FROM (SELECT x FROM (SELECT 0 AS x UNION ALL SELECT -1 UNION ALL SELECT 1.5 UNION ALL SELECT 9223372036854775807 UNION ALL SELECT NULL))
+----
+'[0,-1,1.5,9223372036854775807,null]'
+
+query TT nosort
+SELECT quote(json_group_array(x)), quote(json_group_array(DISTINCT x)) FROM (SELECT x FROM (SELECT 'é' AS x UNION ALL SELECT '😀' UNION ALL SELECT ''))
+----
+'["@@","@@@@",""]'
+'["@@","@@@@",""]'
+
+query I nosort
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 250) SELECT length(json_group_array(hex(zeroblob(10)))) FROM c
+----
+5751
+
+statement error
+SELECT json_group_array()
+
+statement error
+SELECT json_group_array(1, 2)
+
+statement error
+SELECT json_group_array(x) FROM (SELECT x'41' AS x)
+
+# json_each
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('{"a":1,"b":[2,3],"c":{"d":"x"}}')
+----
+24 values hashing to 1d0f0ebfdbef5d1017d0eeda0265586c
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('[10,null,"x",true,{"k":1}]')
+----
+40 values hashing to 80d380dd5ff1d7be4b6d16ba66ab4cd1
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('{"a":[7,8]}', '$.a')
+----
+16 values hashing to 96a81d359bb8e5e5a064b50e9ae0c24a
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('{"é":[1]}')
+----
+'@@'
+'[1]'
+array
+NULL
+1
+NULL
+$."@@"
+$
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('[9223372036854775807,-9223372036854775808,1e308,"😀"]')
+----
+32 values hashing to 3881396156bb857b79257426a0b897f6
+
+query I nosort
+SELECT count(*) FROM json_each('{}')
+----
+0
+
+query I nosort
+SELECT count(*) FROM json_each('[]')
+----
+0
+
+query I nosort
+SELECT count(*) FROM json_each(NULL)
+----
+0
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each('{"a":{"b":1}}') WHERE type = 'object'
+----
+'a'
+'{"b":1}'
+object
+NULL
+1
+NULL
+$.a
+$
+
+query I nosort
+WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 200) SELECT count(*) FROM json_each((SELECT json_group_array(i) FROM c))
+----
+200
+
+statement error
+SELECT quote(json_each('{"a":1}'))
+
+query I nosort
+SELECT count(*) FROM json_each()
+----
+0
+
+statement error
+SELECT count(*) FROM json_each('{}', '$', '$')
+
+statement error
+SELECT count(*) FROM json_each('notjson')
+
+statement error
+SELECT count(*) FROM json_each('{"a":1}', 'bad')
+
+# ->>
+
+query TTTTT nosort
+SELECT quote('{"a":1}' ->> '$.a'), quote('{"a":"text"}' ->> '$.a'), quote('{"a":null}' ->> '$.a'), quote('{"a":1.5}' ->> '$.a'), quote('[1,2]' ->> '$[0]')
+----
+1
+'text'
+NULL
+1.5
+1
+
+query TTTTT nosort
+SELECT quote('{"a":1}' ->> 'a'), quote('{"a":1}' ->> '$.b'), quote('{"a":{"b":2}}' ->> '$.a'), quote('{"a":[1,2]}' ->> '$.a[1]'), quote('123' ->> '$')
+----
+1
+NULL
+'{"b":2}'
+2
+123
+
+query TTTTTT nosort
+SELECT quote(typeof('{"a":1}' ->> '$.a')), quote(typeof('{"a":1.5}' ->> '$.a')), quote(typeof('{"a":"x"}' ->> '$.a')), quote(typeof('{"a":null}' ->> '$.a')), quote(typeof('{"a":true}' ->> '$.a')), quote('{"a":true}' ->> '$.a')
+----
+'integer'
+'real'
+'text'
+'null'
+'integer'
+1
+
+query TTTT nosort
+SELECT quote('{"é":"😀"}' ->> '$.é'), quote('{"a":9223372036854775807}' ->> '$.a'), quote('{"a":-9223372036854775808}' ->> '$.a'), quote('{"a":1e308}' ->> '$.a')
+----
+'@@@@'
+9223372036854775807
+-9223372036854775808
+1.0e+308
+
+query TTTT nosort
+SELECT quote(NULL ->> '$.a'), quote('{"a":1}' ->> NULL), quote('{"a":1}' ->> 1), quote(x'00' ->> '$')
+----
+NULL
+NULL
+NULL
+NULL
+
+query T nosort
+SELECT quote(json_extract('{"a":1,"b":2,"c":3,"d":4}', '$.a', '$.b', '$.c', '$.d'))
+----
+'[1,2,3,4]'
+
+query T nosort
+SELECT length('{"k":"' || hex(zeroblob(5000)) || '"}' ->> '$.k')
+----
+10000
+
+statement error
+SELECT 'notjson' ->> '$.a'
+
+query T nosort
+SELECT quote('{"a":1}' ->> 'bad')
+----
+NULL
+
+statement error
+SELECT '{"a":1}' ->> '$.'
+
+# Cross-function
+
+query T nosort
+SELECT quote(json_array(1, json_object('a', 2), json('[3]'), json_array('é', NULL)))
+----
+'[1,{"a":2},[3],["@@",null]]'
+
+query T nosort
+SELECT quote(json_extract(json_set('{"a":{"b":[1,2]}}', '$.a.b[#]', 3), '$.a.b'))
+----
+'[1,2,3]'
+
+query T nosort
+SELECT quote(json_patch('{"a":{"b":1}}', json_object('a', json_object('c', 2))))
+----
+'{"a":{"b":1,"c":2}}'
+
+query I nosort
+SELECT json_array_length(json_group_array(i)) FROM (SELECT 1 AS i UNION ALL SELECT 2 UNION ALL SELECT 3)
+----
+3
+
+query T nosort
+SELECT quote(json_group_array(json_extract(x, '$.v'))) FROM (SELECT '{"v":1}' AS x UNION ALL SELECT '{"v":"é"}')
+----
+'[1,"@@"]'
+
+query TTTTITTT nosort
+SELECT quote(key), quote(value), type, quote(atom), id, quote(parent), fullkey, path FROM json_each((SELECT json_group_array(x) FROM (SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 3)))
+----
+24 values hashing to 83cb1297e27c35f66befa7a6a7998645
+
+query T nosort
+SELECT quote(json_valid((SELECT json_group_array(x) FROM (SELECT 1 AS x UNION ALL SELECT 'é' UNION ALL SELECT NULL))))
+----
+1
