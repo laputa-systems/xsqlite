@@ -6,6 +6,12 @@ pack:query_join	0	120
 pack:query_select	0	100
 pack:query_subquery	0	100
 pack:query_window	0	145
+pack:write_conflict	0	214
+pack:write_constraints	0	206
+pack:write_foreign_key	0	239
+pack:write_insert	0	167
+pack:write_trigger	0	167
+pack:write_update_delete	0	165
 slt:evidence/in1	0	216
 slt:evidence/in2	0	54
 slt:evidence/slt_lang_aggfunc	0	80
