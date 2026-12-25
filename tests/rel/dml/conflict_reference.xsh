@@ -1153,19 +1153,20 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     saved = snapshot_pages(connection.snapshot)?
   }
   let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
+  let _ = odb.execute("PRAGMA foreign_keys=ON")?
   var fk_c = fk_conn
   var fk_saved = snapshot_pages(fk_c.snapshot)?
-  let fk_refusals = [
-    RefusalCase(sql: "UPDATE parent SET name = 'q' WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "INSERT INTO parent(id, name) VALUES(1, 'p2') ON CONFLICT(id) DO UPDATE SET name = excluded.name", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "INSERT INTO child VALUES(2,1)", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "UPDATE child SET p = 2 WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "INSERT INTO child VALUES(1,1) ON CONFLICT(id) DO NOTHING", feature: "foreign key", part: "foreign key"),
+  let fk_statements = [
+    "UPDATE parent SET name = 'q' WHERE id = 1",
+    "INSERT INTO parent(id, name) VALUES(1, 'p2') ON CONFLICT(id) DO UPDATE SET name = excluded.name",
+    "INSERT INTO child VALUES(2,1)",
+    "UPDATE child SET p = 2 WHERE id = 1",
+    "INSERT INTO child VALUES(1,1) ON CONFLICT(id) DO NOTHING",
   ]
-  for item in fk_refusals {
-    let refused = check_refusal(stats, "ref fk", fk_c, fk_saved, item.sql, item.feature, item.part)?
-    stats = refused.stats
-    fk_c = refused.connection
+  for sql_text in fk_statements {
+    let step = compare_statement(stats, "ref fk", odb, fk_c, sql_text, [])?
+    stats = step.stats
+    fk_c = step.connection
     fk_saved = snapshot_pages(fk_c.snapshot)?
   }
   let queries = [

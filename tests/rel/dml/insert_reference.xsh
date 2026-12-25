@@ -1112,9 +1112,9 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
   let fk_pair = compare_statement(stats, "built fk on", odb, fk_conn, saved, "INSERT INTO plain(id,a) VALUES(6,60)", [])?
   stats = fk_pair.stats
   let fk_saved = snapshot_pages(fk_pair.connection.snapshot)?
-  let fk_refused = check_refusal(stats, "built fk on", fk_pair.connection, fk_saved, "INSERT INTO fkchild VALUES(3,999)", "foreign key", "foreign key")?
-  stats = fk_refused.stats
-  connection = fk_refused.connection
+  let fk_failed = compare_statement(stats, "built fk on", odb, fk_pair.connection, fk_saved, "INSERT INTO fkchild VALUES(3,999)", [])?
+  stats = fk_failed.stats
+  connection = fk_failed.connection
   var specs: List[TableSpec] = []
   for name in ["plain", "trig", "upd_only", "fkchild", "pidx", "eidx", "gen", "auto_del", "seq_low", "fkparent", "ck_rowid"] {
     specs += [TableSpec(name: name, without_rowid: false)]

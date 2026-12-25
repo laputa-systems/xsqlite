@@ -1004,18 +1004,18 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   let fk_saved = snapshot_pages(fk_base.snapshot)?
   var fk_c = conn.Connection(mode: fk_base.mode, snapshot: fk_base.snapshot, schema: fk_base.schema, state: fk_base.state, journal: fk_base.journal, sync: fk_base.sync, limits: fk_base.limits, foreign_keys: true, savepoints: fk_base.savepoints, last_rowid: fk_base.last_rowid, changes: fk_base.changes, total_changes: fk_base.total_changes, pragmas: fk_base.pragmas)
   var fk_pages = fk_saved
-  let fk_refusals = [
-    RefusalCase(sql: "UPDATE parent SET name = 'q' WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "DELETE FROM parent WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "UPDATE refchild SET p = 1 WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "DELETE FROM refchild WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "UPDATE colref SET p = 1 WHERE id = 1", feature: "foreign key", part: "foreign key"),
-    RefusalCase(sql: "DELETE FROM colref WHERE id = 1", feature: "foreign key", part: "foreign key"),
+  let fk_statements = [
+    "UPDATE parent SET name = 'q' WHERE id = 1",
+    "DELETE FROM parent WHERE id = 1",
+    "UPDATE refchild SET p = 1 WHERE id = 1",
+    "DELETE FROM refchild WHERE id = 1",
+    "UPDATE colref SET p = 1 WHERE id = 1",
+    "DELETE FROM colref WHERE id = 1",
   ]
-  for item in fk_refusals {
-    let refused = check_refusal(stats, "ref fk", fk_c, fk_pages, item.sql, item.feature, item.part)?
-    stats = refused.stats
-    fk_c = refused.connection
+  for sql_text in fk_statements {
+    let step = compare_statement(stats, "ref fk", odb, fk_c, fk_pages, sql_text, [])?
+    stats = step.stats
+    fk_c = step.connection
     fk_pages = snapshot_pages(fk_c.snapshot)?
   }
   var specs: List[TableSpec] = []
