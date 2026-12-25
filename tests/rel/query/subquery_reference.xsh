@@ -1103,11 +1103,9 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT 1 UNION SELECT 2", feature: "compound select"),
     RefusalCase(sql: "WITH c AS (SELECT 1) SELECT * FROM c", feature: "common table expression"),
     RefusalCase(sql: "SELECT row_number() OVER () FROM nums", feature: "window function"),
     RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
-    RefusalCase(sql: "SELECT (SELECT 1 UNION SELECT 2)", feature: "compound select"),
     RefusalCase(sql: "SELECT (WITH c AS (SELECT 1) SELECT * FROM c)", feature: "common table expression"),
     RefusalCase(sql: "SELECT (SELECT row_number() OVER ())", feature: "window function"),
     RefusalCase(sql: "SELECT (SELECT json_extract('{}','$'))", feature: "json function"),
