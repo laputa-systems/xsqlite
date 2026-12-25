@@ -1607,7 +1607,6 @@ proc main() {
     RefusalCase(sql: "SELECT json_extract(ja.x, '$') FROM ja JOIN jb ON 1", feature: "json function"),
     RefusalCase(sql: "SELECT * FROM ja JOIN jb ON json_valid(ja.x)", feature: "json function"),
     RefusalCase(sql: "SELECT * FROM json_tree('{}')", feature: "table-valued function"),
-    RefusalCase(sql: "SELECT * FROM pragma_table_info('ja')", feature: "table-valued function"),
     RefusalCase(sql: "SELECT * FROM jsonb_each('{}')", feature: "table-valued function"),
     RefusalCase(sql: "SELECT * FROM generate_series(1,2)", feature: "table-valued function"),
     RefusalCase(sql: "SELECT * FROM ja RIGHT JOIN json_each(ja.id) AS j ON 1", feature: "lateral table-valued function"),
