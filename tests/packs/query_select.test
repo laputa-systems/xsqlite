@@ -1,0 +1,572 @@
+# query_select: projection, aliases, WHERE, DISTINCT, ordering with NULLS and COLLATE, LIMIT/OFFSET.
+statement ok
+CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, category TEXT, qty INTEGER, price REAL, note TEXT)
+
+statement ok
+INSERT INTO items VALUES
+  (1, 'Alice', 'a', 5, 1.5, 'first'),
+  (2, 'alice', 'a', 3, 2.25, NULL),
+  (3, 'Bob', 'b', NULL, 0.5, 'third'),
+  (4, 'bob', NULL, 5, NULL, 'first'),
+  (5, 'Carol', 'c', -2, 3.0, NULL),
+  (6, 'dave', 'a', 0, NULL, '')
+
+statement ok
+CREATE TABLE empty_t(id INTEGER, label TEXT)
+
+statement ok
+CREATE TABLE rtrim_t(s TEXT)
+
+statement ok
+INSERT INTO rtrim_t VALUES ('x'), ('x '), ('x  '), ('y')
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.5), ('abc'), (NULL), (x'00ff')
+
+statement ok
+CREATE TABLE aff_int(x INTEGER)
+
+statement ok
+INSERT INTO aff_int VALUES ('42'), (42.0), ('7.5'), ('abc'), (NULL)
+
+statement ok
+CREATE TABLE aff_text(x TEXT)
+
+statement ok
+INSERT INTO aff_text VALUES (42), (42.0), (42.5), ('abc'), (NULL)
+
+statement ok
+CREATE TABLE aff_num(x NUMERIC)
+
+statement ok
+INSERT INTO aff_num VALUES ('42'), (42.0), ('7.5'), ('abc'), (NULL)
+
+statement ok
+CREATE TABLE aff_none(x)
+
+statement ok
+INSERT INTO aff_none VALUES ('42'), (42.0), ('7.5'), ('abc'), (NULL)
+
+# projection and aliases
+query IT nosort
+SELECT id AS item_id, name AS label FROM items ORDER BY id
+----
+12 values hashing to 170d5c0ddae5744a44183cff984718e8
+
+query ITT nosort
+SELECT id, qty * 2 AS doubled, name || '!' AS loud FROM items ORDER BY id
+----
+18 values hashing to 1281f4c1a48b404f863af7e8223fa0a5
+
+query ITTIRT nosort
+SELECT id, name, category, qty, price, note FROM items ORDER BY id
+----
+36 values hashing to af3198cdcabc250207799faf1110d6ea
+
+query TT nosort
+SELECT name AS n, note AS memo FROM items ORDER BY id
+----
+12 values hashing to 723e9d09133ccccf6ade2b8de58b1f2c
+
+query IT nosort
+SELECT id, name AS n FROM items ORDER BY n, id
+----
+12 values hashing to 170d5c0ddae5744a44183cff984718e8
+
+query TT nosort
+SELECT name AS "display name", category AS "group" FROM items ORDER BY id
+----
+12 values hashing to 8d4a6d3d6aaefee8ac007b8804040e04
+
+query I nosort
+SELECT id AS x FROM items WHERE x = 1
+----
+1
+
+statement error
+SELECT id FROM items WHERE
+
+query II nosort
+SELECT id, id FROM items ORDER BY id
+----
+12 values hashing to fb5c2d393de0669d41828483355bed9e
+
+query TTTTT nosort
+SELECT typeof(1), typeof(1.0), typeof('1'), typeof(NULL), typeof(x'00')
+----
+integer
+real
+text
+null
+blob
+
+query TTTTT nosort
+SELECT typeof(1 + 1), typeof(1 / 2), typeof(1.0 / 2), typeof('a' || 'b'), typeof(NULL || 'a')
+----
+integer
+integer
+real
+text
+null
+
+query IRTT nosort
+SELECT 1, 2.5, 'txt', NULL
+----
+1
+2.500
+txt
+NULL
+
+query TT nosort
+SELECT '', 'a b'
+----
+(empty)
+a b
+
+query TTT nosort
+SELECT 'a' || NULL, 'a' || '', quote('a''b')
+----
+NULL
+a
+'a''b'
+
+statement error
+SELECT missing_col FROM items
+
+statement error
+SELECT id FROM missing_table
+
+statement error
+SELECT id FROM items ORDER BY 3
+
+statement error
+SELECT id FROM items WHERE count(*) > 1
+
+statement error
+SELECT id FROM items WHERE row_number() OVER () = 1
+
+# WHERE
+query I nosort
+SELECT id FROM items WHERE qty > 3 ORDER BY id
+----
+1
+4
+
+query I nosort
+SELECT id FROM items WHERE qty >= 3 ORDER BY id
+----
+1
+2
+4
+
+query I nosort
+SELECT id FROM items WHERE category = 'a' ORDER BY id
+----
+1
+2
+6
+
+query I nosort
+SELECT id FROM items WHERE category IS NULL ORDER BY id
+----
+4
+
+query I nosort
+SELECT id FROM items WHERE note = 'first' ORDER BY id
+----
+1
+4
+
+query I nosort
+SELECT id FROM items WHERE note IS NULL ORDER BY id
+----
+2
+5
+
+query I nosort
+SELECT id FROM items WHERE note IS NOT NULL ORDER BY id
+----
+1
+3
+4
+6
+
+query I nosort
+SELECT id FROM items WHERE qty IS NOT NULL AND qty < 1 ORDER BY id
+----
+5
+6
+
+query I nosort
+SELECT id FROM items WHERE NOT (qty > 0 OR qty IS NULL) ORDER BY id
+----
+5
+6
+
+query I nosort
+SELECT id FROM items WHERE category IN ('a', 'b') ORDER BY id
+----
+1
+2
+3
+6
+
+query I nosort
+SELECT id FROM items WHERE qty BETWEEN 0 AND 5 ORDER BY id
+----
+1
+2
+4
+6
+
+query I nosort
+SELECT id FROM items WHERE name = 'alice' ORDER BY id
+----
+1
+2
+
+query I nosort
+SELECT id FROM items WHERE name = 'alice' COLLATE BINARY ORDER BY id
+----
+2
+
+query I nosort
+SELECT id FROM items WHERE name LIKE 'a%' ORDER BY id
+----
+1
+2
+
+query I nosort
+SELECT id FROM items WHERE name GLOB 'A*' ORDER BY id
+----
+1
+
+query I nosort
+SELECT id FROM items WHERE 0
+----
+
+query II nosort
+SELECT id, qty FROM items WHERE qty = 5 ORDER BY id
+----
+1
+5
+4
+5
+
+query I nosort
+SELECT id FROM items WHERE qty IS NULL OR note IS NULL ORDER BY id
+----
+2
+3
+5
+
+query T nosort
+SELECT name FROM items WHERE id = -1
+----
+
+query I nosort
+SELECT id FROM items WHERE note <> '' ORDER BY id
+----
+1
+3
+4
+
+# DISTINCT
+query T rowsort
+SELECT DISTINCT category FROM items
+----
+NULL
+a
+b
+c
+
+query TI rowsort
+SELECT DISTINCT category, qty FROM items
+----
+12 values hashing to da4ecf5a5bec5f14106d3ba9177a840f
+
+query T nosort
+SELECT DISTINCT note FROM items ORDER BY note
+----
+NULL
+(empty)
+first
+third
+
+query I nosort
+SELECT count(*) FROM (SELECT DISTINCT name COLLATE NOCASE FROM items)
+----
+4
+
+query I nosort
+SELECT count(*) FROM (SELECT DISTINCT name COLLATE BINARY FROM items)
+----
+6
+
+query T rowsort
+SELECT DISTINCT label FROM empty_t
+----
+
+query I nosort
+SELECT count(*) FROM (SELECT DISTINCT qty FROM items)
+----
+5
+
+query IT rowsort
+SELECT DISTINCT id, label FROM empty_t
+----
+
+# ORDER BY, NULLS and COLLATE
+query II nosort
+SELECT id, qty FROM items ORDER BY qty DESC, id ASC
+----
+12 values hashing to aebf00dec72f07876fc998aeca5bac35
+
+query II nosort
+SELECT id, qty FROM items ORDER BY qty NULLS FIRST, id
+----
+12 values hashing to 781861cf958e5c95dcee7f6772dbde84
+
+query II nosort
+SELECT id, qty FROM items ORDER BY qty ASC NULLS LAST, id
+----
+12 values hashing to 4ac8d95a729da5db6bdde75012dd0924
+
+query T nosort
+SELECT name FROM items ORDER BY name COLLATE NOCASE, name
+----
+Alice
+alice
+Bob
+bob
+Carol
+dave
+
+query T nosort
+SELECT name FROM items ORDER BY name COLLATE NOCASE DESC, name DESC
+----
+dave
+Carol
+Bob
+bob
+Alice
+alice
+
+query T nosort
+SELECT name FROM items ORDER BY name COLLATE BINARY
+----
+Alice
+Bob
+Carol
+alice
+bob
+dave
+
+query TI nosort
+SELECT quote(s), length(s) FROM rtrim_t ORDER BY s COLLATE RTRIM, s
+----
+'x'
+1
+'x '
+2
+'x  '
+3
+'y'
+1
+
+query T nosort
+SELECT quote(s) FROM rtrim_t ORDER BY s COLLATE RTRIM DESC, s DESC
+----
+'y'
+'x  '
+'x '
+'x'
+
+query TI nosort
+SELECT name, qty FROM items ORDER BY 2 DESC, 1 LIMIT 3
+----
+Alice
+5
+bob
+5
+alice
+3
+
+query TI nosort
+SELECT name, qty FROM items ORDER BY qty * -1, name
+----
+12 values hashing to 2923c57ceb38b8fe2647b30919355dcf
+
+query T nosort
+SELECT name FROM items ORDER BY id DESC
+----
+dave
+Carol
+bob
+Bob
+alice
+Alice
+
+# LIMIT and OFFSET
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 3
+----
+1
+2
+3
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 2 OFFSET 2
+----
+3
+4
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT -1 OFFSET 4
+----
+5
+6
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 0
+----
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 5 OFFSET 10
+----
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT -2
+----
+1
+2
+3
+4
+5
+6
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 2+1 OFFSET 1+1
+----
+3
+4
+5
+
+query I nosort
+SELECT id FROM items ORDER BY id LIMIT 3 OFFSET 3
+----
+4
+5
+6
+
+# empty tables
+query IT nosort
+SELECT id, label FROM empty_t
+----
+
+query T nosort
+SELECT label FROM empty_t ORDER BY label
+----
+
+query I nosort
+SELECT count(*) FROM empty_t
+----
+0
+
+query IT nosort
+SELECT id, label FROM empty_t LIMIT 5
+----
+
+# mixed storage classes and affinity
+query T nosort
+SELECT typeof(x) FROM mixed ORDER BY rowid
+----
+integer
+real
+text
+null
+blob
+
+query IT nosort
+SELECT rowid, quote(x) FROM mixed ORDER BY rowid
+----
+10 values hashing to 3c1541eae307381425ca0d95e145116a
+
+query II nosort
+SELECT rowid, length(x) FROM mixed ORDER BY rowid
+----
+10 values hashing to d94f7ee330a0943d25d8c538bad71c02
+
+query T nosort
+SELECT quote(x) FROM mixed WHERE typeof(x) = 'text'
+----
+'abc'
+
+query TT nosort
+SELECT typeof(x), quote(x) FROM aff_int ORDER BY rowid
+----
+10 values hashing to b1c14bd8ea09cfb403d9bfeb6354a995
+
+query TT nosort
+SELECT typeof(x), quote(x) FROM aff_text ORDER BY rowid
+----
+10 values hashing to c7d01633a678ded51988cd74bdb85db2
+
+query TT nosort
+SELECT typeof(x), quote(x) FROM aff_num ORDER BY rowid
+----
+10 values hashing to b1c14bd8ea09cfb403d9bfeb6354a995
+
+query TT nosort
+SELECT typeof(x), quote(x) FROM aff_none ORDER BY rowid
+----
+10 values hashing to 00348298381277b8e51a3defa797eaf3
+
+query TTTT nosort
+SELECT typeof(CAST('123' AS INTEGER)), typeof(CAST(1.9 AS INTEGER)), typeof(CAST('abc' AS REAL)), typeof(CAST(42 AS TEXT))
+----
+integer
+integer
+real
+text
+
+query IIII nosort
+SELECT CAST('12abc' AS INTEGER), CAST('abc' AS INTEGER), CAST(1.9 AS INTEGER), CAST(-1.9 AS INTEGER)
+----
+12
+0
+1
+-1
+
+# large integers
+query II nosort
+SELECT 9223372036854775807, -9223372036854775808
+----
+9223372036854775807
+-9223372036854775808
+
+query TT nosort
+SELECT typeof(9223372036854775807), typeof(-9223372036854775808)
+----
+integer
+integer
+
+query TT nosort
+SELECT CAST(9223372036854775807 AS TEXT), CAST(-9223372036854775808 AS TEXT)
+----
+9223372036854775807
+-9223372036854775808
+
+query TT nosort
+SELECT typeof(9223372036854775807 + 1), CAST(9223372036854775807 + 1 AS TEXT)
+----
+real
+9.2233720368547758e+18
+
+query T nosort
+SELECT typeof(-9223372036854775808 / -1)
+----
+real

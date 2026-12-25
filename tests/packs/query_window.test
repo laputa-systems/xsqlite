@@ -1,0 +1,730 @@
+# query_window: row_number, rank, dense_rank, percent_rank, cume_dist, ntile, lead, lag, value functions, aggregate frames and named windows.
+statement ok
+CREATE TABLE emp(id INTEGER PRIMARY KEY, dept TEXT COLLATE NOCASE, name TEXT, salary INTEGER, hired INTEGER)
+
+statement ok
+INSERT INTO emp VALUES
+  (1, 'eng', 'Alice', 100, 2019),
+  (2, 'ENG', 'bob', 80, 2020),
+  (3, 'sales', 'Carol', 90, 2018),
+  (4, 'sales', 'dave', 80, 2021),
+  (5, 'eng', 'Eve', NULL, 2020),
+  (6, 'ops', 'frank', 60, NULL),
+  (7, 'sales', 'grace', 80, 2019),
+  (8, NULL, 'heidi', 90, 2022)
+
+statement ok
+CREATE TABLE ties(id INTEGER PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO ties VALUES (1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (6, 3)
+
+statement ok
+CREATE TABLE nums(n INTEGER, r REAL)
+
+statement ok
+INSERT INTO nums VALUES (1, 0.5), (2, 1.5), (3, 2.5), (4, 3.5), (5, 4.5)
+
+statement ok
+CREATE TABLE empty_t(a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE big(k INTEGER)
+
+statement ok
+INSERT INTO big VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE overflow_t(k INTEGER)
+
+statement ok
+INSERT INTO overflow_t VALUES (9223372036854775807), (9223372036854775807)
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.5), ('abc'), (NULL), (x'00ff')
+
+# row_number
+query II rowsort
+SELECT id, row_number() OVER (ORDER BY id) FROM emp
+----
+16 values hashing to 65b4f3c5ca2b2cac5ec7111bb2486d3d
+
+query II nosort
+SELECT dept, row_number() OVER (PARTITION BY dept ORDER BY salary DESC, id) FROM emp ORDER BY id
+----
+16 values hashing to 87df8b0e3f9a0d7ecf534aeaad062b3a
+
+query II rowsort
+SELECT id, row_number() OVER (ORDER BY salary, id) FROM emp
+----
+16 values hashing to e935120b6a060925742d562edce7ec4d
+
+query I rowsort
+SELECT row_number() OVER () FROM emp
+----
+1
+2
+3
+4
+5
+6
+7
+8
+
+query I nosort
+SELECT row_number() OVER (ORDER BY a) FROM empty_t
+----
+
+query II nosort
+SELECT id, row_number() OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to f69410f520b71b9d11307cd187f4495e
+
+query II nosort
+SELECT id, row_number() OVER (ORDER BY salary NULLS FIRST, id) FROM emp ORDER BY id
+----
+16 values hashing to e935120b6a060925742d562edce7ec4d
+
+query TI nosort
+SELECT name, rn FROM (SELECT name, row_number() OVER (ORDER BY id) AS rn FROM emp) WHERE rn <= 2 ORDER BY rn
+----
+Alice
+1
+bob
+2
+
+query I nosort
+SELECT count(*) FROM (SELECT row_number() OVER (ORDER BY id) AS rn FROM emp) WHERE rn > 6
+----
+2
+
+query T nosort
+SELECT typeof(row_number() OVER ()) FROM emp LIMIT 1
+----
+integer
+
+# rank and dense_rank
+query II nosort
+SELECT id, rank() OVER (ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 30fac49f409db19a075e121d79963eb6
+
+query II nosort
+SELECT id, dense_rank() OVER (ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 1a065421d4badd8117a2926a8a557858
+
+query II nosort
+SELECT id, rank() OVER (ORDER BY v DESC) FROM ties ORDER BY id
+----
+12 values hashing to d41a910bdff8ce5ce6426f2c18daca8f
+
+query IIII nosort
+SELECT id, row_number() OVER (ORDER BY v, id), rank() OVER (ORDER BY v), dense_rank() OVER (ORDER BY v) FROM ties ORDER BY id
+----
+24 values hashing to 1ead88dc43ff1121045a107ae8224de1
+
+query II nosort
+SELECT id, rank() OVER (PARTITION BY v ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 4da578b258aeb3444c0fe6711368f390
+
+query II nosort
+SELECT id, dense_rank() OVER (PARTITION BY v ORDER BY id) FROM ties ORDER BY id
+----
+12 values hashing to d641f2e4abf11070733ee85eedcfcfa3
+
+query II nosort
+SELECT id, rank() OVER (PARTITION BY dept ORDER BY salary) FROM emp ORDER BY id
+----
+16 values hashing to 70498100fbba1865c8ab64edee123cf9
+
+query II nosort
+SELECT id, dense_rank() OVER (PARTITION BY dept ORDER BY salary NULLS LAST) FROM emp ORDER BY id
+----
+16 values hashing to 0760ef4b09b32faa43a572880c6093b3
+
+query I nosort
+SELECT rank() OVER (ORDER BY a) FROM empty_t
+----
+
+query TI nosort
+SELECT name, rank() OVER (ORDER BY hired) FROM emp ORDER BY id
+----
+16 values hashing to fa3039f60d57889610f2414a2cda2e0e
+
+query II rowsort
+SELECT v, dense_rank() OVER (ORDER BY v) FROM (SELECT DISTINCT v FROM ties)
+----
+1
+1
+2
+2
+3
+3
+
+# percent_rank, cume_dist and ntile
+query IR nosort
+SELECT id, percent_rank() OVER (ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 72ff3eecabab1df5f6c5d7ccc6cfe40c
+
+query IR nosort
+SELECT id, cume_dist() OVER (ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 9f83f3ff20ff924ede8f812864b93d80
+
+query IR nosort
+SELECT id, percent_rank() OVER (ORDER BY v DESC) FROM ties ORDER BY id
+----
+12 values hashing to ce2286ebaac3e542666a5c40c649f51e
+
+query IR nosort
+SELECT id, percent_rank() OVER (PARTITION BY v ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to ce87581e9ef9232f017b4579b12653d2
+
+query IR nosort
+SELECT id, cume_dist() OVER (PARTITION BY dept ORDER BY salary) FROM emp ORDER BY id
+----
+16 values hashing to 1d6aa41bf55e1819415eff69e456586a
+
+query IR nosort
+SELECT id, cume_dist() OVER (ORDER BY salary NULLS LAST) FROM emp ORDER BY id
+----
+16 values hashing to 3fdde14b826f2d146aa3e9b5663037e0
+
+query R nosort
+SELECT percent_rank() OVER (ORDER BY a) FROM (SELECT 1 AS a)
+----
+0.000
+
+query R nosort
+SELECT cume_dist() OVER (ORDER BY a) FROM (SELECT 1 AS a)
+----
+1.000
+
+query IR nosort
+SELECT id, percent_rank() OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 25f0ba66d80c9137890622b40b5049d6
+
+query II nosort
+SELECT id, ntile(2) OVER (ORDER BY v, id) FROM ties ORDER BY id
+----
+12 values hashing to d525c7fe82259bac1c88861a516f1bab
+
+query II nosort
+SELECT id, ntile(4) OVER (ORDER BY v, id) FROM ties ORDER BY id
+----
+12 values hashing to d2180da0ee5a866f3c626b87901aef3e
+
+query II nosort
+SELECT id, ntile(1) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 4db09048bc0766c7f5a758cc904b7b73
+
+query II nosort
+SELECT id, ntile(3) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to f69410f520b71b9d11307cd187f4495e
+
+query II nosort
+SELECT id, ntile(8) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to f69410f520b71b9d11307cd187f4495e
+
+query I rowsort
+SELECT ntile(2) OVER () FROM (SELECT id FROM emp WHERE id <= 4)
+----
+1
+1
+2
+2
+
+query I nosort
+SELECT ntile(2) OVER (ORDER BY a) FROM empty_t
+----
+
+query T nosort
+SELECT typeof(ntile(2) OVER (ORDER BY id)) FROM emp LIMIT 1
+----
+integer
+
+# lead and lag
+query II nosort
+SELECT id, lag(salary) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 09e330b92e03148178123ab72f0d420c
+
+query II nosort
+SELECT id, lead(salary) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to ebd734c63a9aff2ceca66f7f0a8fe287
+
+query II nosort
+SELECT id, lag(salary, 2) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to e88aeed90644cfbb4f5ac65262d2315c
+
+query II nosort
+SELECT id, lag(salary, 2, -1) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 01e616b4eab85702397c8e636d461eb1
+
+query II nosort
+SELECT id, lead(salary, 2, 0) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 52c49f2a2238d6c4e3a62c8437b223b4
+
+query II nosort
+SELECT id, lag(salary, 1, -1) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 069bc197f599db77358a7b2dd815bb18
+
+query II nosort
+SELECT id, lead(salary, 1, -1) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 7dd94ba70d79ccc1e00b34b3fe922cf5
+
+query TI nosort
+SELECT id, lag(name, 1, 'none') OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to cc4354e5050b3cfe7f18d4e6b75b707e
+
+query II nosort
+SELECT id, lead(salary, -1) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 09e330b92e03148178123ab72f0d420c
+
+query II nosort
+SELECT id, lag(salary, 0) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 819732b22d7163230865d428b5e17e93
+
+query II nosort
+SELECT id, lag(salary) OVER (ORDER BY salary, id) FROM emp ORDER BY id
+----
+16 values hashing to 714c1c6165d9b016e71479c9dfb0cf7b
+
+query I nosort
+SELECT lag(a) OVER (ORDER BY a) FROM empty_t
+----
+
+query II nosort
+SELECT id, lead(salary) OVER w FROM emp WINDOW w AS (ORDER BY id) ORDER BY id
+----
+16 values hashing to ebd734c63a9aff2ceca66f7f0a8fe287
+
+# first_value, last_value and nth_value
+query II nosort
+SELECT id, first_value(salary) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to f409b273a4f19aa732c6ce6c77494e1a
+
+query II nosort
+SELECT id, first_value(salary) OVER (PARTITION BY dept ORDER BY salary NULLS LAST, id) FROM emp ORDER BY id
+----
+16 values hashing to ce7c60e9caa813e81f54834f33d26e79
+
+query TI nosort
+SELECT id, last_value(name) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to cc4354e5050b3cfe7f18d4e6b75b707e
+
+query II nosort
+SELECT id, last_value(salary) OVER (ORDER BY salary, id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to f409b273a4f19aa732c6ce6c77494e1a
+
+query II nosort
+SELECT id, last_value(salary) OVER (ORDER BY salary, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM emp ORDER BY id
+----
+16 values hashing to 819732b22d7163230865d428b5e17e93
+
+query II nosort
+SELECT id, last_value(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 1651f4b2e0964051ce79b1443eafd991
+
+query II nosort
+SELECT id, nth_value(salary, 2) OVER (ORDER BY salary, id) FROM emp ORDER BY id
+----
+16 values hashing to 367c3f404049cde4430a35c2d261ab2b
+
+query II nosort
+SELECT id, nth_value(salary, 2) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to ebd734c63a9aff2ceca66f7f0a8fe287
+
+query II nosort
+SELECT id, nth_value(salary, 99) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 13d76d86f3a7fac6aa84225ba3eea87d
+
+query TI nosort
+SELECT id, first_value(name) OVER (PARTITION BY dept ORDER BY salary NULLS LAST, id) FROM emp ORDER BY id
+----
+16 values hashing to cc4354e5050b3cfe7f18d4e6b75b707e
+
+query II nosort
+SELECT id, first_value(salary) OVER (ORDER BY salary NULLS FIRST, id) FROM emp ORDER BY id
+----
+16 values hashing to 13d76d86f3a7fac6aa84225ba3eea87d
+
+query II nosort
+SELECT id, last_value(salary) OVER (PARTITION BY dept ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 45babc4f1b1278ad03954f936ef50b96
+
+query I nosort
+SELECT first_value(a) OVER (ORDER BY a) FROM empty_t
+----
+
+# aggregate windows and frames
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 20046e12162c0c8cce83cf96f0d8dcc4
+
+query II nosort
+SELECT id, sum(salary) OVER (PARTITION BY dept ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 78e9d54507230dc23786eb90d474e9db
+
+query II nosort
+SELECT id, count(*) OVER () FROM emp ORDER BY id
+----
+16 values hashing to 250f01265e04d7169f74efd9a7d6d47e
+
+query II nosort
+SELECT id, count(salary) OVER () FROM emp ORDER BY id
+----
+16 values hashing to d04187b9d5167874b179630d77fba17d
+
+query IR nosort
+SELECT id, avg(salary) OVER (PARTITION BY dept) FROM emp ORDER BY id
+----
+16 values hashing to 37334c183b1a18c29479818babab0468
+
+query III nosort
+SELECT id, min(salary) OVER (PARTITION BY dept), max(salary) OVER (PARTITION BY dept) FROM emp ORDER BY id
+----
+24 values hashing to 8d3a7c8fc44573d08c94389e17e4cecb
+
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 580472e084be9fd9612168ec539b5adc
+
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 0155ad22c76154b563baf5287858495a
+
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) FROM emp ORDER BY id
+----
+16 values hashing to d293f062d86853346f008d5b4f934359
+
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 7c9e58bd78b49c5bc42125ca10379fac
+
+query II nosort
+SELECT id, sum(salary) OVER (ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM emp ORDER BY id
+----
+16 values hashing to 70c36405e312aca0362de6408f97aea2
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v) FROM ties ORDER BY id
+----
+12 values hashing to 245bff53898c5da86e3a5a072e3950a8
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v, id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM ties ORDER BY id
+----
+12 values hashing to b803eb91bc7f6e632755328477869bd8
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM ties ORDER BY id
+----
+12 values hashing to 65739b0584a460cbb9895c1cd111757d
+
+query II nosort
+SELECT n, sum(n) OVER (ORDER BY n RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM nums ORDER BY n
+----
+10 values hashing to c2741b4f0e179e321773479aae3b9a26
+
+query IR nosort
+SELECT n, avg(r) OVER (ORDER BY n RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM nums ORDER BY n
+----
+10 values hashing to 2f17f0d0bdcab65568bb53efa4bdb929
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM ties ORDER BY id
+----
+12 values hashing to 86aec6f91e11799e4b35a7f0b61c29b2
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM ties ORDER BY id
+----
+12 values hashing to 65739b0584a460cbb9895c1cd111757d
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) FROM ties ORDER BY id
+----
+12 values hashing to e4f1a22251000d3278e82e905d4f81a8
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE GROUP) FROM ties ORDER BY id
+----
+12 values hashing to 30b4d4b3f2e4cfd85beecc6aa9d990ee
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM ties ORDER BY id
+----
+12 values hashing to 7929cced90fbb1b1f3604bc9a96a84d8
+
+query II nosort
+SELECT id, sum(v) OVER (ORDER BY v ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE NO OTHERS) FROM ties ORDER BY id
+----
+12 values hashing to b803eb91bc7f6e632755328477869bd8
+
+query IR nosort
+SELECT id, total(v) OVER (ORDER BY id ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING) FROM ties ORDER BY id
+----
+12 values hashing to 5621bcdcb0d912a3c2570f145fd745b1
+
+query II nosort
+SELECT id, sum(v) FILTER (WHERE v > 1) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM ties ORDER BY id
+----
+12 values hashing to 6226f0d2e4e9cd76c0233f47135dbd96
+
+query TT nosort
+SELECT id, group_concat(name, ',') OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM emp ORDER BY id
+----
+16 values hashing to 5d1212a87ef726830109fde6a9e5c90c
+
+query II nosort
+SELECT id, count(*) OVER (PARTITION BY dept) FROM emp ORDER BY id
+----
+16 values hashing to 78b28a6a1ff0584270ed991d1a5ea051
+
+query II nosort
+SELECT id, sum(salary) OVER () FROM emp WHERE id > 100 ORDER BY id
+----
+
+query II nosort
+SELECT a, sum(a) OVER (ORDER BY a) FROM empty_t ORDER BY a
+----
+
+query II nosort
+SELECT id, sum(v) OVER (PARTITION BY v IS NULL ORDER BY id) FROM ties ORDER BY id
+----
+12 values hashing to b803eb91bc7f6e632755328477869bd8
+
+# named windows
+query II nosort
+SELECT id, row_number() OVER w FROM emp WINDOW w AS (ORDER BY id) ORDER BY id
+----
+16 values hashing to 65b4f3c5ca2b2cac5ec7111bb2486d3d
+
+query II nosort
+SELECT id, sum(salary) OVER w FROM emp WINDOW w AS (PARTITION BY dept ORDER BY id) ORDER BY id
+----
+16 values hashing to 78e9d54507230dc23786eb90d474e9db
+
+query III nosort
+SELECT id, sum(salary) OVER w, count(*) OVER w FROM emp WINDOW w AS (PARTITION BY dept ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) ORDER BY id
+----
+24 values hashing to 93eb8a2f4276aa8b4351451291c4ba4b
+
+query II nosort
+SELECT id, sum(v) OVER w2 FROM ties WINDOW w1 AS (ORDER BY v, id), w2 AS (w1 ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id
+----
+12 values hashing to a820f99024dca2a876552f4567a98afb
+
+query II nosort
+SELECT id, sum(salary) OVER (w ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM emp WINDOW w AS (PARTITION BY dept ORDER BY id) ORDER BY id
+----
+16 values hashing to ea81b319fee14bfb9fb36e42357a39b2
+
+query II nosort
+SELECT id, sum(v) OVER (w ORDER BY id) FROM ties WINDOW w AS (PARTITION BY v) ORDER BY id
+----
+12 values hashing to ddc675b9fa4c19653ab32c735d410737
+
+query II nosort
+SELECT id, sum(v) OVER w FROM ties WINDOW w AS (ORDER BY v GROUPS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) ORDER BY id
+----
+12 values hashing to 65739b0584a460cbb9895c1cd111757d
+
+query II nosort
+SELECT id, lag(v) OVER w FROM ties WINDOW w AS (PARTITION BY v ORDER BY id) ORDER BY id
+----
+12 values hashing to b8e3220a20c015381322ab8f922700ac
+
+query II nosort
+SELECT id, rank() OVER w FROM ties WINDOW w AS (ORDER BY v) ORDER BY id
+----
+12 values hashing to 30fac49f409db19a075e121d79963eb6
+
+query IT nosort
+SELECT id, first_value(name) OVER w FROM emp WINDOW w AS (ORDER BY id) ORDER BY id
+----
+16 values hashing to 9ca62f83d4da82b14c173c480b6fdb74
+
+query II nosort
+SELECT rn, id FROM (SELECT id, row_number() OVER w AS rn FROM emp WINDOW w AS (ORDER BY id)) WHERE rn % 2 = 0 ORDER BY rn
+----
+2
+2
+4
+4
+6
+6
+8
+8
+
+query II nosort
+SELECT id, count(*) OVER w FROM emp WINDOW w AS (PARTITION BY dept) ORDER BY id
+----
+16 values hashing to 78b28a6a1ff0584270ed991d1a5ea051
+
+query II nosort
+SELECT id, sum(v) OVER w FROM ties WINDOW w AS (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) ORDER BY id
+----
+12 values hashing to a820f99024dca2a876552f4567a98afb
+
+query II nosort
+SELECT id, sum(salary) OVER empty_w FROM emp WINDOW empty_w AS () ORDER BY id
+----
+16 values hashing to 0155ad22c76154b563baf5287858495a
+
+# collations, NULLs, empty results, storage classes and large integers
+query TI nosort
+SELECT name, dense_rank() OVER (ORDER BY name) FROM emp ORDER BY id
+----
+16 values hashing to 17b2fc1efe5b763a9fd7705ed9d81935
+
+query II nosort
+SELECT id, count(*) OVER (PARTITION BY dept COLLATE BINARY) FROM emp ORDER BY id
+----
+16 values hashing to 65e96176d85f9b74286b69b41326fd8e
+
+query II nosort
+SELECT id, count(*) OVER (PARTITION BY dept COLLATE NOCASE) FROM emp ORDER BY id
+----
+16 values hashing to 78b28a6a1ff0584270ed991d1a5ea051
+
+query II nosort
+SELECT id, row_number() OVER (ORDER BY name COLLATE NOCASE, id) FROM emp ORDER BY id
+----
+16 values hashing to 65b4f3c5ca2b2cac5ec7111bb2486d3d
+
+query TT rowsort
+SELECT quote(x), rank() OVER (ORDER BY x) FROM mixed ORDER BY rank() OVER (ORDER BY x)
+----
+10 values hashing to 79f116cbe5d7d41e1454e9b77320611b
+
+query II nosort
+SELECT id, dense_rank() OVER (PARTITION BY hired ORDER BY id) FROM emp ORDER BY id
+----
+16 values hashing to 1e8a8a857104e342724d039b08234e77
+
+query TI nosort
+SELECT k, rank() OVER (ORDER BY k) FROM big ORDER BY rank() OVER (ORDER BY k)
+----
+NULL
+1
+-9223372036854775808
+2
+0
+3
+9223372036854775807
+4
+
+query II nosort
+SELECT k, count(*) OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM big ORDER BY k
+----
+NULL
+1
+-9223372036854775808
+2
+0
+3
+9223372036854775807
+4
+
+query TTTTT nosort
+SELECT typeof(row_number() OVER ()), typeof(rank() OVER ()), typeof(percent_rank() OVER ()), typeof(cume_dist() OVER ()), typeof(ntile(2) OVER ()) FROM emp LIMIT 1
+----
+integer
+integer
+real
+real
+integer
+
+query TT nosort
+SELECT typeof(sum(salary) OVER ()), typeof(avg(salary) OVER ()) FROM emp LIMIT 1
+----
+integer
+real
+
+query TT nosort
+SELECT typeof(sum(salary) OVER ()), typeof(total(salary) OVER ()) FROM emp LIMIT 1
+----
+integer
+real
+
+query II nosort
+SELECT id, sum(v) OVER (PARTITION BY v) FROM ties ORDER BY id
+----
+12 values hashing to 4423c39a21e7dd707957f2c41d453317
+
+query II nosort
+SELECT id, count(*) OVER (PARTITION BY NULL) FROM emp ORDER BY id
+----
+16 values hashing to 250f01265e04d7169f74efd9a7d6d47e
+
+# errors
+statement error
+SELECT name FROM emp WHERE row_number() OVER () = 1
+
+statement error
+SELECT count(*) FROM emp GROUP BY row_number() OVER ()
+
+statement error
+SELECT sum(salary) OVER (RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM emp
+
+statement error
+SELECT sum(salary) OVER (ORDER BY id, salary RANGE BETWEEN 1 PRECEDING AND 1 FOLLOWING) FROM emp
+
+statement error
+SELECT nth_value(salary, 0) OVER (ORDER BY id) FROM emp
+
+statement error
+SELECT ntile(0) OVER (ORDER BY id) FROM emp
+
+statement error
+SELECT ntile('a') OVER (ORDER BY id) FROM emp
+
+statement error
+SELECT sum(DISTINCT salary) OVER () FROM emp
+
+statement error
+SELECT count(*) OVER (ROWS BETWEEN 2 FOLLOWING AND 1 PRECEDING) FROM emp
+
+statement error
+SELECT count(*) OVER missing_window FROM emp
+
+statement error
+SELECT sum(k) OVER () FROM overflow_t
+
+statement error
+SELECT row_number() OVER (ORDER BY nonexistent) FROM emp

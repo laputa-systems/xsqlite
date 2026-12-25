@@ -1,0 +1,667 @@
+# query_compound: UNION, UNION ALL, INTERSECT, EXCEPT, their ordering, limits and collations.
+statement ok
+CREATE TABLE t1(id INTEGER, name TEXT)
+
+statement ok
+INSERT INTO t1 VALUES (1, 'alpha'), (2, 'beta'), (3, 'gamma'), (3, 'gamma'), (NULL, NULL), (4, NULL)
+
+statement ok
+CREATE TABLE t2(id INTEGER, name TEXT)
+
+statement ok
+INSERT INTO t2 VALUES (2, 'beta'), (3, 'gamma'), (4, 'delta'), (NULL, 'alpha'), (5, NULL)
+
+statement ok
+CREATE TABLE empty_c(x INTEGER, y TEXT)
+
+statement ok
+CREATE TABLE dup_a(v INTEGER)
+
+statement ok
+INSERT INTO dup_a VALUES (1), (1), (1), (2), (NULL), (NULL)
+
+statement ok
+CREATE TABLE dup_b(v INTEGER)
+
+statement ok
+INSERT INTO dup_b VALUES (2), (3), (3), (NULL)
+
+statement ok
+CREATE TABLE ci(name TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO ci VALUES ('Alpha'), ('BETA'), ('gamma'), ('Gamma')
+
+statement ok
+CREATE TABLE bin(name TEXT)
+
+statement ok
+INSERT INTO bin VALUES ('alpha'), ('beta'), ('GAMMA'), ('delta')
+
+statement ok
+CREATE TABLE big(k INTEGER)
+
+statement ok
+INSERT INTO big VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.0), ('1'), (2), (NULL), (x'01')
+
+statement ok
+CREATE TABLE mixed2(x)
+
+statement ok
+INSERT INTO mixed2 VALUES (1), (1.0), ('1'), (3), (NULL)
+
+statement ok
+CREATE TABLE ord_t(a INTEGER, b TEXT)
+
+statement ok
+INSERT INTO ord_t VALUES (3, 'c'), (1, 'a'), (2, 'b'), (1, 'A')
+
+# UNION and UNION ALL
+query II nosort
+SELECT 1, 'a' UNION SELECT 1, 'a'
+----
+1
+0
+
+query II nosort
+SELECT 1, 'a' UNION ALL SELECT 1, 'a'
+----
+1
+0
+1
+0
+
+query TI rowsort
+SELECT id, name FROM t1 UNION SELECT id, name FROM t2
+----
+16 values hashing to 9058fde4bf7cbc0a60f1dd6c300c9e83
+
+query TI rowsort
+SELECT id, name FROM t1 UNION ALL SELECT id, name FROM t2
+----
+22 values hashing to beb15fadaf51dd69645ffbf3981fc332
+
+query I rowsort
+SELECT id FROM t1 UNION SELECT id FROM t2
+----
+1
+2
+3
+4
+5
+NULL
+
+query I rowsort
+SELECT id FROM t1 UNION ALL SELECT id FROM t2
+----
+11 values hashing to 109b82fb8b391a8169ff886b6e37bf93
+
+query I rowsort
+SELECT v FROM dup_a UNION SELECT v FROM dup_b
+----
+1
+2
+3
+NULL
+
+query I rowsort
+SELECT v FROM dup_a UNION ALL SELECT v FROM dup_b
+----
+10 values hashing to 6a99969a8522d91e00f4b0450bdc4f31
+
+query I nosort
+SELECT count(*) FROM (SELECT v FROM dup_a UNION SELECT v FROM dup_b)
+----
+4
+
+query I nosort
+SELECT count(*) FROM (SELECT v FROM dup_a UNION ALL SELECT v FROM dup_b)
+----
+10
+
+query I nosort
+SELECT count(*) FROM (SELECT id, name FROM t1 UNION SELECT x, y FROM empty_c)
+----
+5
+
+query I nosort
+SELECT count(*) FROM (SELECT x, y FROM empty_c UNION SELECT id, name FROM t1)
+----
+5
+
+query II nosort
+SELECT 1, NULL UNION SELECT 1, NULL
+----
+1
+NULL
+
+query II rowsort
+SELECT id, name FROM t1 UNION SELECT id, name FROM t2 ORDER BY id, name
+----
+16 values hashing to 9058fde4bf7cbc0a60f1dd6c300c9e83
+
+query II rowsort
+SELECT id, name FROM t2 UNION ALL SELECT id, name FROM t1 ORDER BY id DESC, name DESC LIMIT 4
+----
+3
+0
+4
+0
+4
+NULL
+5
+NULL
+
+query T rowsort
+SELECT name FROM t1 UNION SELECT name FROM t2
+----
+NULL
+alpha
+beta
+delta
+gamma
+
+query I rowsort
+SELECT id FROM t1 UNION SELECT id FROM t2 ORDER BY id NULLS FIRST
+----
+1
+2
+3
+4
+5
+NULL
+
+query I rowsort
+SELECT id FROM t1 UNION SELECT id FROM t2 ORDER BY id DESC NULLS LAST
+----
+1
+2
+3
+4
+5
+NULL
+
+query TI nosort
+SELECT id, name FROM (SELECT id, name FROM t1 UNION SELECT id, name FROM t2) WHERE id > 2 ORDER BY id, name
+----
+3
+0
+4
+NULL
+4
+0
+5
+NULL
+
+# INTERSECT
+query II rowsort
+SELECT id, name FROM t1 INTERSECT SELECT id, name FROM t2
+----
+2
+0
+3
+0
+
+query II rowsort
+SELECT id, name FROM t1 INTERSECT SELECT id, name FROM t1
+----
+10 values hashing to d7cb9a83f3dd5a9a5439030878a5fab0
+
+query I rowsort
+SELECT v FROM dup_a INTERSECT SELECT v FROM dup_b
+----
+2
+NULL
+
+query I nosort
+SELECT count(*) FROM (SELECT v FROM dup_a INTERSECT SELECT v FROM dup_b)
+----
+2
+
+query II nosort
+SELECT id, name FROM t1 INTERSECT SELECT x, y FROM empty_c
+----
+
+query II nosort
+SELECT x, y FROM empty_c INTERSECT SELECT id, name FROM t1
+----
+
+query II rowsort
+SELECT id, NULL FROM t1 INTERSECT SELECT id, NULL FROM t1
+----
+10 values hashing to 6d19dc8a392ddbb75f1537d2be2a1445
+
+query I rowsort
+SELECT id FROM t1 INTERSECT SELECT id FROM t2
+----
+2
+3
+4
+NULL
+
+query TI rowsort
+SELECT id, name FROM t1 INTERSECT SELECT id, name FROM t2 ORDER BY id
+----
+2
+0
+3
+0
+
+# EXCEPT
+query II rowsort
+SELECT id, name FROM t1 EXCEPT SELECT id, name FROM t2
+----
+1
+0
+4
+NULL
+NULL
+NULL
+
+query II rowsort
+SELECT id, name FROM t2 EXCEPT SELECT id, name FROM t1
+----
+4
+0
+5
+NULL
+NULL
+0
+
+query I rowsort
+SELECT v FROM dup_a EXCEPT SELECT v FROM dup_b
+----
+1
+
+query I rowsort
+SELECT v FROM dup_b EXCEPT SELECT v FROM dup_a
+----
+3
+
+query I nosort
+SELECT count(*) FROM (SELECT v FROM dup_a EXCEPT SELECT v FROM dup_b)
+----
+1
+
+query II rowsort
+SELECT id, name FROM t1 EXCEPT SELECT x, y FROM empty_c
+----
+10 values hashing to d7cb9a83f3dd5a9a5439030878a5fab0
+
+query II nosort
+SELECT x, y FROM empty_c EXCEPT SELECT id, name FROM t1
+----
+
+query II rowsort
+SELECT id, name FROM t1 EXCEPT SELECT id, name FROM t1
+----
+
+query I rowsort
+SELECT id FROM t1 EXCEPT SELECT id FROM t2
+----
+1
+
+query TI rowsort
+SELECT id, name FROM t1 EXCEPT SELECT id, name FROM t2 ORDER BY id
+----
+1
+0
+4
+NULL
+NULL
+NULL
+
+# combinations and precedence
+query I rowsort
+SELECT v FROM (SELECT v FROM dup_a UNION SELECT v FROM dup_b) WHERE v IS NULL OR v <> 3
+----
+1
+2
+NULL
+
+query I rowsort
+SELECT v FROM (SELECT v FROM dup_a UNION SELECT v FROM dup_b) EXCEPT SELECT 3
+----
+1
+2
+NULL
+
+query I rowsort
+SELECT v FROM dup_b UNION ALL SELECT v FROM dup_a INTERSECT SELECT 2
+----
+2
+
+query I rowsort
+SELECT v FROM dup_a INTERSECT SELECT v FROM dup_b UNION SELECT 99
+----
+2
+99
+NULL
+
+query I rowsort
+SELECT v FROM dup_a INTERSECT SELECT v FROM dup_b EXCEPT SELECT 2
+----
+NULL
+
+query I rowsort
+SELECT v FROM dup_a EXCEPT SELECT v FROM dup_b UNION ALL SELECT v FROM dup_b
+----
+1
+2
+3
+3
+NULL
+
+query I nosort
+SELECT count(*) FROM (SELECT v FROM dup_a UNION ALL SELECT v FROM dup_b UNION SELECT v FROM dup_a)
+----
+4
+
+query TI rowsort
+SELECT id, name FROM t1 UNION ALL SELECT id, name FROM t2 UNION SELECT id, name FROM t1
+----
+16 values hashing to 9058fde4bf7cbc0a60f1dd6c300c9e83
+
+query I rowsort
+SELECT 1 UNION SELECT 2 UNION SELECT 3 INTERSECT SELECT 2
+----
+2
+
+query I rowsort
+SELECT 1 UNION SELECT 2 EXCEPT SELECT 2 ORDER BY 1
+----
+1
+
+query I rowsort
+SELECT 5 UNION ALL SELECT 5 EXCEPT SELECT 5
+----
+
+query I rowsort
+SELECT 7 INTERSECT SELECT 7 UNION ALL SELECT 7
+----
+7
+7
+
+query I rowsort
+SELECT 1 UNION SELECT NULL
+----
+1
+NULL
+
+query I rowsort
+SELECT 1 EXCEPT SELECT NULL
+----
+1
+
+query I rowsort
+SELECT NULL INTERSECT SELECT NULL
+----
+NULL
+
+query I rowsort
+SELECT 1 UNION ALL SELECT NULL UNION SELECT NULL
+----
+1
+NULL
+
+# collations in compounds
+query T rowsort
+SELECT name FROM ci UNION SELECT name FROM bin
+----
+GAMMA
+alpha
+beta
+delta
+
+query T rowsort
+SELECT name FROM bin UNION SELECT name FROM ci
+----
+Alpha
+BETA
+GAMMA
+Gamma
+alpha
+beta
+delta
+gamma
+
+query T rowsort
+SELECT name FROM ci INTERSECT SELECT name FROM bin
+----
+Alpha
+BETA
+gamma
+
+query T rowsort
+SELECT name FROM bin INTERSECT SELECT name FROM ci
+----
+
+query T rowsort
+SELECT name FROM ci EXCEPT SELECT name FROM bin
+----
+
+query T rowsort
+SELECT name FROM bin EXCEPT SELECT name FROM ci
+----
+GAMMA
+alpha
+beta
+delta
+
+query T rowsort
+SELECT name FROM ci UNION SELECT 'ALPHA'
+----
+ALPHA
+BETA
+gamma
+
+query T rowsort
+SELECT name FROM bin UNION SELECT 'ALPHA'
+----
+ALPHA
+GAMMA
+alpha
+beta
+delta
+
+query T rowsort
+SELECT name FROM ci INTERSECT SELECT 'alpha'
+----
+Alpha
+
+query T rowsort
+SELECT name FROM bin INTERSECT SELECT 'alpha'
+----
+alpha
+
+query T rowsort
+SELECT 'ALPHA' UNION SELECT name FROM ci
+----
+Alpha
+BETA
+gamma
+
+query T rowsort
+SELECT name COLLATE NOCASE FROM bin UNION SELECT name FROM ci
+----
+Alpha
+BETA
+delta
+gamma
+
+query T rowsort
+SELECT name FROM ci UNION ALL SELECT name FROM bin ORDER BY name
+----
+Alpha
+BETA
+GAMMA
+Gamma
+alpha
+beta
+delta
+gamma
+
+query T rowsort
+SELECT name FROM ci EXCEPT SELECT name FROM bin ORDER BY name COLLATE NOCASE
+----
+
+query T rowsort
+SELECT name FROM ci WHERE name = 'alpha' UNION SELECT name FROM bin WHERE name = 'alpha'
+----
+alpha
+
+# NULLs, empty sets, mixed storage classes and large integers
+query I rowsort
+SELECT id FROM t1 UNION SELECT id FROM t2 WHERE id IS NOT NULL
+----
+1
+2
+3
+4
+5
+NULL
+
+query I rowsort
+SELECT id FROM t1 EXCEPT SELECT id FROM t2 WHERE id IS NOT NULL
+----
+1
+NULL
+
+query TI rowsort
+SELECT v, typeof(v) FROM dup_a UNION SELECT v, typeof(v) FROM dup_b
+----
+1
+0
+2
+0
+3
+0
+NULL
+0
+
+query TI rowsort
+SELECT v, typeof(v) FROM dup_a UNION ALL SELECT v, typeof(v) FROM dup_b ORDER BY typeof(v), v
+----
+20 values hashing to 61a5c58213e5e49b24d6103a643ee084
+
+query TI rowsort
+SELECT k, typeof(k) FROM big UNION SELECT k, typeof(k) FROM big
+----
+-9223372036854775808
+0
+0
+0
+9223372036854775807
+0
+NULL
+0
+
+query TI rowsort
+SELECT k, typeof(k) FROM big EXCEPT SELECT 0, 'integer'
+----
+-9223372036854775808
+0
+9223372036854775807
+0
+NULL
+0
+
+query TI rowsort
+SELECT k, typeof(k) FROM big INTERSECT SELECT -9223372036854775808, 'integer'
+----
+-9223372036854775808
+0
+
+query TT rowsort
+SELECT quote(x), typeof(x) FROM mixed UNION SELECT quote(x), typeof(x) FROM mixed2
+----
+14 values hashing to e142a47e25d3a9028a674e5a278a5ba9
+
+query TT rowsort
+SELECT quote(x), typeof(x) FROM mixed INTERSECT SELECT quote(x), typeof(x) FROM mixed2
+----
+'1'
+text
+1
+integer
+1.0
+real
+NULL
+null
+
+query TT rowsort
+SELECT quote(x), typeof(x) FROM mixed EXCEPT SELECT quote(x), typeof(x) FROM mixed2
+----
+2
+integer
+X'01'
+blob
+
+query T rowsort
+SELECT quote(x) FROM mixed UNION SELECT quote(x) FROM mixed2
+----
+'1'
+1
+1.0
+2
+3
+NULL
+X'01'
+
+query I nosort
+SELECT count(*) FROM (SELECT quote(x) FROM mixed UNION SELECT quote(x) FROM mixed2)
+----
+7
+
+query I rowsort
+SELECT a FROM ord_t UNION SELECT a FROM ord_t ORDER BY a
+----
+1
+2
+3
+
+query TI rowsort
+SELECT a, b FROM ord_t EXCEPT SELECT 1, 'a' ORDER BY a, b
+----
+1
+0
+2
+0
+3
+0
+
+query TI nosort
+SELECT a, b FROM ord_t ORDER BY a, b LIMIT 2
+----
+1
+0
+1
+0
+
+# errors
+statement error
+SELECT id FROM t1 UNION SELECT id, name FROM t2
+
+statement error
+SELECT id, name FROM t1 INTERSECT SELECT id FROM t2
+
+statement error
+SELECT id FROM t1 EXCEPT SELECT id, name FROM t2
+
+statement error
+SELECT id FROM t1 UNION ALL SELECT count(*) FROM t2 GROUP BY name ORDER BY nonexistent
+
+statement error
+SELECT * FROM (SELECT 1 UNION SELECT 1, 2)
+
+statement error
+SELECT id FROM t1 UNION SELECT id FROM t2 ORDER BY missing
+
+statement error
+SELECT id FROM t1 UNION SELECT id FROM t2 ORDER BY 3
