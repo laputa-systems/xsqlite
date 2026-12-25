@@ -438,6 +438,32 @@ proc record_outcome(outcomes: Map[Int], key: Int) -> Map[Int] {
   }
 }
 
+proc check_big_endian_wal(stats: Stats, dir: Path, live: LiveWal, page_size: Int) -> Result[Stats] {
+  var s = stats
+  let header = live.header
+  let big_header_bytes = wal_format.encode_header(header.page_size, header.checkpoint_sequence, header.salt, true)?
+  let big_header = wal_format.decode_header(big_header_bytes)?
+  s = check_bool(s, "big-endian header flag", big_header.big_endian_checksums)
+  s = check_int(s, "big-endian header magic", 931071619, big_header.magic)
+  var previous = big_header.checksum
+  var rebuilt = big_header_bytes
+  for frame in live.scan.frames {
+    let encoded = wal_format.encode_frame(big_header, frame.page_number, frame.database_size, frame.page, previous)?
+    rebuilt = bytes.concat([rebuilt, encoded.bytes])
+    previous = encoded.checksum
+  }
+  s = check_bool(s, "big-endian WAL differs from little-endian WAL", !same_bytes(rebuilt, live.wal))
+  let scan = wal_format.recover(rebuilt)?
+  s = check_int(s, "big-endian recovered frames", live.scan.frames.len(), scan.frames.len())
+  s = check_int(s, "big-endian last commit frame", live.scan.last_commit_frame, scan.last_commit_frame)
+  s = check_int(s, "big-endian database size", live.scan.database_size, scan.database_size)
+  let expected = reconstruct(live.base, scan, page_size)?
+  s = check_bytes(s, "big-endian reconstruction", live.final_db, expected)
+  let actual = recover_via_sqlite(dir, live.base, rebuilt)?
+  s = check_bytes(s, "big-endian SQLite recovery", expected, actual)
+  Ok(s)
+}
+
 proc check_truncations(stats: Stats, dir: Path, live: LiveWal, page_size: Int) -> Result[Stats] {
   var s = stats
   let wal = live.wal
@@ -914,6 +940,7 @@ proc main() {
   stats = check_live_wal(stats, dir, "compact_again", 512, true)?
   stats = check_damage_cases(stats, dir, compact, 512)?
   stats = check_attached_frames(stats, dir, compact, 512)?
+  stats = check_big_endian_wal(stats, dir, compact, 512)?
   stats = check_truncations(stats, dir, compact, 512)?
   stats = check_mutations(stats, dir, compact, 512)?
   let negative_expected = reconstruct(compact.base, compact.scan, 512)?
