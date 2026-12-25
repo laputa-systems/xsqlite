@@ -30,7 +30,7 @@ integrity	C	catalog	landed	src/storage/integrity.xsh,tests/storage/integrity_ref
 expr	B	parser,values	landed	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
 fn-scalar	B	values	landed	src/rel/functions/scalar.xsh,tests/rel/functions/scalar_reference.xsh	xsh tests/rel/functions/scalar_reference.xsh
 fn-date	B	values	landed	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
-fn-json	B	values	pending	src/rel/functions/json.xsh,tests/rel/functions/json_reference.xsh	xsh tests/rel/functions/json_reference.xsh
+fn-json	B	values	active	src/rel/functions/json.xsh,tests/rel/functions/json_reference.xsh	xsh tests/rel/functions/json_reference.xsh
 fn-aggregate	B	values	landed	src/rel/functions/aggregate.xsh,tests/rel/functions/aggregate_reference.xsh	xsh tests/rel/functions/aggregate_reference.xsh
 op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_reference.xsh	xsh tests/rel/operators/sort_reference.xsh
 op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
@@ -43,21 +43,21 @@ select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
 ddl-create	E	catalog,table-write,index-write	landed	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
-ddl-change	E	ddl-create	pending	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
+ddl-change	E	ddl-create	active	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
-driver	E	expr	active	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
+driver	E	expr	landed	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
 engine	E	driver,insert	pending	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
 update-delete	B	insert	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
 foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
 triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
 pragma	E	engine,integrity	pending	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
-fts-tokenizer	B	values	pending	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
+fts-tokenizer	B	values	active	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	pending	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
 fts-write	B	fts-read,engine	pending	src/fts/,tests/fts/	sh dev/conformance/pack.sh both fts_match fts_write
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
-wal-format	D	codec	active	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
-fault-model	D	contracts	active	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
+wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
+fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
 vfs	D	file-handle,fault-model	pending	src/io/file.xsh,src/contracts/session.xsh,tests/io/file_reference.xsh	xsh tests/io/file_reference.xsh
 locks	D	vfs	pending	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
 pager	D	locks,space	pending	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
