@@ -17,6 +17,7 @@ type Stats = {cases: Int, comparisons: Int, mismatches: Int, reported: Int, refu
 type StepResult = {ok: Bool, code: Int, message: Str, columns: List[Str], rows: List[List[Str]], changes: Int, last_rowid: Int, total_changes: Int}
 type NativeStep = {result: StepResult, connection: conn.Connection}
 type SqlCase = {sql: Str, params: List[value.Value]}
+type RefusalCase = {sql: Str, feature: Str}
 type PairOutcome = {stats: Stats, connection: conn.Connection}
 
 pure limits() -> transaction.Limits {
@@ -526,10 +527,11 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   var stats = stats_in
   let before = snapshot_pages(connection.snapshot)?
   let cases = [
-    SqlCase(sql: "UPDATE t SET v = 'x'", params: []),
-    SqlCase(sql: "DELETE FROM t", params: []),
-    SqlCase(sql: "PRAGMA table_info(t)", params: []),
-    SqlCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", params: []),
+    RefusalCase(sql: "UPDATE t SET v = 'x'", feature: "UPDATE"),
+    RefusalCase(sql: "DELETE FROM t", feature: "DELETE"),
+    RefusalCase(sql: "PRAGMA table_info(t)", feature: "PRAGMA"),
+    RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", feature: "virtual table"),
+    RefusalCase(sql: "VACUUM", feature: "VACUUM"),
   ]
   var index = 0
   for item in cases {
@@ -539,7 +541,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
       return Err(failure.DbError.Sql(message: "refusal statement did not parse"))
     }
     let parsed = maybe ?? ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
-    let attempted = engine.execute(connection, parsed, item.params)
+    let attempted = engine.execute(connection, parsed, [])
     var detail = "no error"
     var refused = false
     match attempted {
@@ -552,9 +554,8 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
       },
       Ok(_) => {}
     }
-    let expected_feature = if index == 0 { "UPDATE" } else if index == 1 { "DELETE" } else if index == 2 { "PRAGMA" } else { "virtual table" }
     stats = note_bool(stats, f"refusal.{index} refused", refused, "error", "no error")
-    stats = check_text(stats, f"refusal.{index} feature", expected_feature, detail)
+    stats = check_text(stats, f"refusal.{index} feature", item.feature, detail)
     stats.refusals += 1
     index += 1
   }
