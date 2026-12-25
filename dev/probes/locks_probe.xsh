@@ -162,15 +162,17 @@ for i in range(300) {
   time.sleep(20ms)?
 }
 assert py_seen, "python fcntl holder ready"
-let xsh_sh_under_fcntl_sh = fs.lock(fc, shared: true, nonblocking: true)
 let xsh_ex_under_fcntl_sh = fs.lock(fc, nonblocking: true)
 if is_darwin {
-  assert xsh_sh_under_fcntl_sh is Ok(_), "macOS fcntl shared pending allows flock shared"
   assert xsh_ex_under_fcntl_sh is Err(_), "macOS fcntl shared pending blocks flock exclusive"
 } else {
-  assert xsh_sh_under_fcntl_sh is Ok(_), "Linux fcntl shared allows flock shared"
   assert xsh_ex_under_fcntl_sh is Ok(_), "Linux fcntl shared independent of flock exclusive"
 }
+if let Ok(hand) = xsh_ex_under_fcntl_sh {
+  fs.unlock(hand)?
+}
+let xsh_sh_under_fcntl_sh = fs.lock(fc, shared: true, nonblocking: true)
+assert xsh_sh_under_fcntl_sh is Ok(_), "fcntl shared allows flock shared"
 if let Ok(hand) = xsh_sh_under_fcntl_sh {
   fs.unlock(hand)?
 }
