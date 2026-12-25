@@ -35,7 +35,9 @@ Work in laputa-systems/xsh on branch feat/fs-range-locks. XSH needs one open-fil
 
 ## shared-map
 
-Blocked until the owner approves this XSH addition. SQLite orders its -shm updates with memory barriers inside a shared mapping. dev/shm/README.md shows positioned reads and writes working on macOS arm64 in bounded tests, but no system documents the ordering they would need. XSH needs a generic scoped shared mapping of an open file: bounded byte reads and writes, aligned 32-bit atomic loads and stores, a memory barrier, and an unmap that cannot leave a dangling region. Truncation by another process must become a typed error, not a killed interpreter. Then pin the new pair as in file-handle and rerun dev/shm/run.sh on macOS and Linux.
+The owner approved this XSH addition on 2026-12-25: a generic scoped shared-memory mapping in XSH, with no SQLite-specific machinery. Bring it upstream to xsh as a branch and pull request for the owner's go (never merge xsh without that go), then pin the new pair as in file-handle and rerun dev/shm/run.sh on macOS and Linux.
+
+The XSH primitive maps a length of an open writable file shared across processes. It offers bounded byte reads and writes, aligned 32-bit atomic loads and stores with an explicit memory ordering, a memory barrier, and deterministic lifetime: closing or dropping the map unmaps it, and later use fails typed instead of touching an unmapped region. Accesses and alignment are checked against the mapped length and fail typed, never fault. Mapping past the file's current size fails typed, and truncating the file through the same process below a live map fails typed. Truncation by another process is an explicit safety contract, not something bounds checks can catch: a raced access kills the process with SIGBUS, so the contract says the caller holds the lock that serializes truncation (SQLite's -shm dead-man switch and read locks) and a test records the fault as evidence.
 
 ## linux
 

@@ -1,4 +1,9 @@
 # id	passed	total
+pack:fts_match	0	192
+pack:fts_write	0	144
+pack:function_date	0	63
+pack:function_json	0	141
+pack:function_scalar	0	225
 pack:query_aggregate	0	103
 pack:query_compound	0	112
 pack:query_cte	0	100
@@ -6,6 +11,10 @@ pack:query_join	0	120
 pack:query_select	0	100
 pack:query_subquery	0	100
 pack:query_window	0	145
+pack:schema_alter_drop	0	211
+pack:schema_create	0	220
+pack:schema_pragma	0	127
+pack:schema_transaction	0	206
 pack:write_conflict	0	214
 pack:write_constraints	0	206
 pack:write_foreign_key	0	239

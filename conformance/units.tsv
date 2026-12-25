@@ -10,30 +10,30 @@ read-tree	C	codec	landed	src/storage/tree/table.xsh,src/storage/tree/index.xsh,s
 catalog	E	read-tree,parser,values	landed	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
 shm	D	-	landed	dev/shm/	sh dev/shm/run.sh
 census-traces	E	-	landed	dev/inventory/	sh dev/inventory/fetch.sh
-census-run	E	census-traces	pending	dev/inventory/	sh dev/inventory/fetch.sh
+census-run	E	census-traces	active	dev/inventory/	sh dev/inventory/fetch.sh
 census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts,census-run	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
-file-handle	coordinator	toolchain	active	tools.toml,dev/probes/	make probes
-shared-map	coordinator	file-handle,shm	blocked	tools.toml,dev/probes/	make probes
-linux	F	harness	pending	dev/linux/	sh dev/linux/run.sh
+file-handle	coordinator	toolchain	landed	tools.toml,dev/probes/	make probes
+shared-map	coordinator	file-handle,shm	active	tools.toml,dev/probes/	make probes && sh dev/shm/run.sh
+linux	F	harness	landed	dev/linux/	sh dev/linux/run.sh
 packs-query	F	harness	landed	tests/packs/query_	sh dev/conformance/pack.sh reference query_select query_join query_aggregate query_subquery query_compound query_cte query_window
 packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
-packs-schema	F	harness	pending	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
-packs-functions	F	harness	pending	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
-packs-fts	F	harness	pending	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
+packs-schema	F	harness	landed	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
+packs-functions	F	harness	landed	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
+packs-fts	F	harness	landed	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
 grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
 ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
 table-write	C	space,read-tree	landed	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
-index-write	C	space,read-tree	active	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
+index-write	C	space,read-tree	landed	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
 integrity	C	catalog	active	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
 expr	B	parser,values	active	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
 fn-scalar	B	values	active	src/rel/functions/scalar.xsh,tests/rel/functions/scalar_reference.xsh	xsh tests/rel/functions/scalar_reference.xsh
-fn-date	B	values	active	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
+fn-date	B	values	landed	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
 fn-json	B	values	pending	src/rel/functions/json.xsh,tests/rel/functions/json_reference.xsh	xsh tests/rel/functions/json_reference.xsh
 fn-aggregate	B	values	active	src/rel/functions/aggregate.xsh,tests/rel/functions/aggregate_reference.xsh	xsh tests/rel/functions/aggregate_reference.xsh
 op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_reference.xsh	xsh tests/rel/operators/sort_reference.xsh
-op-compound	B	values	active	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
+op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
 op-window	B	fn-aggregate,op-sort	pending	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
 select-join	B	select-core	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
@@ -42,7 +42,7 @@ select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
-ddl-create	E	catalog,table-write,index-write	pending	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
+ddl-create	E	catalog,table-write,index-write	active	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
 ddl-change	E	ddl-create	pending	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
 driver	E	expr	pending	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh

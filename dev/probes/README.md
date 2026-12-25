@@ -13,8 +13,9 @@ sh dev/probes/run.sh
 `run.sh` verifies both binaries report the pinned revision, prints their sha256, checks every probe and helper
 with `xsht check`, runs every probe with `xsh`, checks each negative reproducer exits 2 with its expected
 diagnostic, and records the capability evidence. Scratch files live under `.work/tmp/probes/`. The probes
-were executed on macOS arm64 (Darwin 27.3.0, Python 3.15.1); Linux amd64/arm64 musl behavior is recorded as
-unverified where the probe branches on platform. `python3` with `fcntl` is required only by `locks_probe.xsh` and
+were executed on macOS arm64 (Darwin 27.3.0, Python 3.15.1) and Linux arm64 musl (Alpine 3.20.10 arm64
+container, kernel 7.3.7 aarch64, image `sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc`,
+Python 3.12.13); Linux amd64 musl has not been run. `python3` with `fcntl` is required only by `locks_probe.xsh` and
 `handle_probe.xsh` as a byte-range fcntl oracle shim (`helpers/fcntl_ops.py`), not by the engine API surface.
 
 ## Capability matrix
@@ -47,7 +48,7 @@ unverified where the probe branches on platform. `python3` with `fcntl` is requi
 | Locks | Whole-object exclusive/shared lock | supported | `fs.lock(path, shared, nonblocking, mode)` -> `FsLock`, `fs.unlock`, `fs.lock_identity`; uses `rustix::fs::flock` at `src/modules/fs.rs:2920` | `locks_probe.xsh` | Single-writer coordination, directory locks, symlink refusal, creates missing file, WouldBlock facet; no lock upgrades |
 | Locks | Two-process exclusion and SIGKILL release | supported | same; `run`/`spawn` child + `process.kill` | `locks_probe.xsh`, `helpers/lock_try.xsh`, `helpers/lock_hold.xsh` | Crash recovery assumes kernel releases flock on process death; kill -9 is not power-loss proof |
 | Locks | Byte-range fcntl/OFD locks (SQLite lock protocol) | supported | `fs.set_range(file, offset, length, .Shared/.Exclusive/.Unlocked)` with `WouldBlock` facet; `fs.range_blocked(file, offset, length, mode)` probe; `F_OFD_SETLK`/`F_OFD_GETLK` on the handle descriptor (source `fs.rs:3180-3270`); length 0 reaches EOF | `handle_probe.xsh`, `helpers/handle_try.xsh`, `helpers/handle_hold.xsh` | SQLite PENDING/RESERVED/SHARED/EXCLUSIVE byte ranges, shared readers, upgrade/downgrade by calling again; the lock belongs to the open file description, so another process or our second handle conflicts and close/process death releases it |
-| Locks | Interaction with SQLite fcntl byte-range locks | supported for FsFile ranges, flock still a hazard | an `FsFile` OFD range conflicts with another process's POSIX fcntl records in both directions, and SIGKILL of the holder releases it; whole-object `fs.lock` (flock) on macOS still interacts with fcntl at whole-file granularity (flock exclusive blocks fcntl exclusive at PENDING_BYTE 1073741824, fcntl shared blocks flock exclusive) | `handle_probe.xsh`, `locks_probe.xsh`, `helpers/fcntl_ops.py` | Use `FsFile` + `fs.set_range` for the SQLite lock protocol, never `fs.lock`; the Linux branches were not run on this macOS host |
+| Locks | Interaction with SQLite fcntl byte-range locks | supported for FsFile ranges, flock still a hazard | an `FsFile` OFD range conflicts with another process's POSIX fcntl records in both directions, and SIGKILL of the holder releases it; whole-object `fs.lock` (flock) on macOS still interacts with fcntl at whole-file granularity (flock exclusive blocks fcntl exclusive at PENDING_BYTE 1073741824, fcntl shared blocks flock exclusive); on Linux arm64 musl flock and fcntl are independent in both directions | `handle_probe.xsh`, `locks_probe.xsh`, `helpers/fcntl_ops.py` | Use `FsFile` + `fs.set_range` for the SQLite lock protocol, never `fs.lock`; macOS flock is a hazard, Linux arm64 musl passed its independent branches in an Alpine 3.20 container |
 | Shared memory | mmap / MAP_SHARED shared memory for WAL -shm | missing | none; `xsht api search:mmap` is missing and only the internal allocator calls `mmap` (`crates/xsh-allocator/os/unix.rs:157,215`) | `repro/repro_mmap_shm.xsh` | SQLite -shm needs a mapped shared region plus byte-range locks; see closing API |
 | Shared memory | File-backed shared region workaround | workaround | `bytes.resize`/`bytes.read_at`/`bytes.write_at` plus `unix.*_fd` and `fs.lock` whole-object lock | `shm_probe.xsh`, `helpers/shm_child.xsh` | Cross-process visibility on a synthetic file works for an xsqlite-only format, but not SQLite's -shm layout/protocol and without lock-free atomics |
 | Memory/DS | Bytes immutable value semantics, copy per edit | supported (semantics) | see mutable-buffer row | `memory_ds_probe.xsh` | Predictable sharing but O(page) copy per field edit; no mutable buffer |
@@ -107,8 +108,10 @@ Revision `375bafb2724aec366a0239b931fe727b291d627f`:
   probe uses `for i in range(1000000000)` inside `within`, which checks and times out correctly.
 - `-9223372036854775808` is rejected at check time (`check.int-literal`); use `-9223372036854775807 - 1`
   or parse decimal text.
-- `fs.lock` on macOS was observed to interact with fcntl byte-range locks at whole-file granularity; the
-  Linux branch of `locks_probe.xsh` asserts the documented independent flock/fcntl behavior but was not
-  executed on this macOS host. Missing host evidence is unqualified per the qualification contract.
+- `fs.lock` on macOS was observed to interact with fcntl byte-range locks at whole-file granularity. On
+  Linux arm64 musl (Alpine 3.20 arm64 container) `locks_probe.xsh` passed the independent flock/fcntl
+  branches in both directions. On Linux a second `flock` in the same process conflicts with a shared
+  `flock` held on another open file description, so the probe releases the shared lock before trying an
+  exclusive one. Linux amd64 musl is unqualified per the qualification contract.
 - `bytes.read_at` doesn't return short reads; `unix.read_fd` does. `unix.open_fd` cannot create files.
 - No XSH source comments were added; file contents are assertions and documented public contracts.

@@ -1,0 +1,790 @@
+hash-threshold 8
+
+# schema_transaction: BEGIN, COMMIT, ROLLBACK, savepoints, rolled-back DDL and errors inside a transaction.
+
+# BEGIN and COMMIT.
+
+statement ok
+CREATE TABLE tx_t(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO tx_t VALUES(1, 'base')
+
+query IT nosort
+SELECT id, v FROM tx_t
+----
+1
+base
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_t VALUES(2, 'inside')
+
+query I nosort
+SELECT count(*) FROM tx_t
+----
+2
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, v FROM tx_t ORDER BY id
+----
+1
+base
+2
+inside
+
+statement ok
+BEGIN IMMEDIATE
+
+statement ok
+INSERT INTO tx_t VALUES(3, 'immediate')
+
+query I nosort
+SELECT count(*) FROM tx_t
+----
+3
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM tx_t
+----
+3
+
+statement ok
+BEGIN DEFERRED
+
+statement ok
+DELETE FROM tx_t WHERE id = 1
+
+query I nosort
+SELECT count(*) FROM tx_t
+----
+2
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT count(*) FROM tx_t
+----
+3
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id = 1
+----
+1
+base
+
+statement ok
+BEGIN TRANSACTION
+
+statement ok
+INSERT INTO tx_t VALUES(4, 'end')
+
+statement ok
+END TRANSACTION
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id = 4
+----
+4
+end
+
+statement ok
+BEGIN
+
+statement ok
+COMMIT
+
+# Transaction state errors.
+
+statement ok
+BEGIN
+
+statement error
+BEGIN
+
+statement ok
+ROLLBACK
+
+statement error
+COMMIT
+
+statement error
+ROLLBACK
+
+statement error
+END
+
+statement error
+ROLLBACK TO nope
+
+statement error
+RELEASE nope
+
+# Savepoints nest and roll back partially.
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_t VALUES(5, 'outer')
+
+statement ok
+SAVEPOINT sp1
+
+statement ok
+INSERT INTO tx_t VALUES(6, 'inner')
+
+query I nosort
+SELECT count(*) FROM tx_t WHERE id >= 5
+----
+2
+
+statement ok
+ROLLBACK TO sp1
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id >= 5
+----
+5
+outer
+
+statement ok
+RELEASE sp1
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id >= 5
+----
+5
+outer
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_t VALUES(6, 'p0')
+
+statement ok
+SAVEPOINT sa
+
+statement ok
+INSERT INTO tx_t VALUES(7, 'a')
+
+statement ok
+SAVEPOINT sb
+
+statement ok
+INSERT INTO tx_t VALUES(8, 'b')
+
+statement ok
+ROLLBACK TO sb
+
+query I nosort
+SELECT count(*) FROM tx_t WHERE id >= 6
+----
+2
+
+statement ok
+INSERT INTO tx_t VALUES(9, 'b2')
+
+statement ok
+ROLLBACK TO sa
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id >= 6
+----
+6
+p0
+
+statement error
+RELEASE sb
+
+statement ok
+INSERT INTO tx_t VALUES(10, 'a2')
+
+statement ok
+RELEASE sa
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT count(*) FROM tx_t WHERE id >= 6
+----
+0
+
+# Releasing the outermost savepoint commits its changes.
+
+statement ok
+SAVEPOINT solo
+
+statement ok
+INSERT INTO tx_t VALUES(11, 'solo')
+
+statement ok
+RELEASE solo
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id = 11
+----
+11
+solo
+
+statement error
+COMMIT
+
+statement ok
+SAVEPOINT solo2
+
+statement ok
+INSERT INTO tx_t VALUES(12, 's1')
+
+statement ok
+SAVEPOINT inner2
+
+statement ok
+INSERT INTO tx_t VALUES(13, 's2')
+
+statement ok
+ROLLBACK TO solo2
+
+query IT nosort
+SELECT id, v FROM tx_t WHERE id >= 12
+----
+
+statement ok
+RELEASE solo2
+
+# Savepoint names may repeat; rollback and release use the newest.
+
+statement ok
+BEGIN
+
+statement ok
+SAVEPOINT dup
+
+statement ok
+INSERT INTO tx_t VALUES(14, 'd1')
+
+statement ok
+SAVEPOINT dup
+
+statement ok
+INSERT INTO tx_t VALUES(15, 'd2')
+
+statement ok
+ROLLBACK TO dup
+
+query II nosort
+SELECT id, v FROM tx_t WHERE id >= 14
+----
+14
+0
+
+statement ok
+RELEASE dup
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM tx_t WHERE id >= 14
+----
+1
+
+# Errors inside a transaction roll back only the failing statement.
+
+statement ok
+CREATE TABLE tx_u(id INTEGER PRIMARY KEY, k TEXT UNIQUE CHECK (id > 0))
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_u VALUES(1, 'a')
+
+statement error
+INSERT INTO tx_u VALUES(1, 'b')
+
+statement error
+INSERT INTO tx_u VALUES(2, 'a')
+
+statement error
+INSERT INTO tx_u VALUES(0, 'c')
+
+query IT nosort
+SELECT id, k FROM tx_u
+----
+1
+a
+
+statement ok
+INSERT INTO tx_u VALUES(2, 'b')
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, k FROM tx_u ORDER BY id
+----
+1
+a
+2
+b
+
+# OR ROLLBACK aborts the whole transaction.
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_u VALUES(3, 'c')
+
+statement error
+INSERT OR ROLLBACK INTO tx_u VALUES(1, 'd')
+
+query I nosort
+SELECT count(*) FROM tx_u WHERE id = 3
+----
+0
+
+statement error
+COMMIT
+
+query II nosort
+SELECT id, k FROM tx_u ORDER BY id
+----
+1
+0
+2
+0
+
+# Errors inside a savepoint are discarded by rolling back to it.
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_u VALUES(4, 'd')
+
+statement ok
+SAVEPOINT s_err
+
+statement ok
+INSERT INTO tx_u VALUES(5, 'e')
+
+statement error
+INSERT INTO tx_u VALUES(1, 'dup')
+
+query I nosort
+SELECT count(*) FROM tx_u WHERE id >= 4
+----
+2
+
+statement ok
+ROLLBACK TO s_err
+
+query I nosort
+SELECT count(*) FROM tx_u WHERE id >= 4
+----
+1
+
+statement ok
+RELEASE s_err
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM tx_u WHERE id >= 4
+----
+1
+
+# Rolled-back DDL disappears from sqlite_schema.
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_created(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO tx_created VALUES(1, 'x')
+
+statement ok
+CREATE INDEX tx_created_index ON tx_created(v)
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name IN ('tx_created', 'tx_created_index')
+----
+2
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name IN ('tx_created', 'tx_created_index')
+----
+0
+
+statement error
+SELECT * FROM tx_created
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_kept(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+CREATE VIEW tx_kept_view AS SELECT id FROM tx_kept
+
+statement ok
+INSERT INTO tx_kept VALUES(1, 'k')
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name IN ('tx_kept', 'tx_kept_view')
+----
+2
+
+query I nosort
+SELECT id FROM tx_kept_view
+----
+1
+
+statement ok
+CREATE TABLE tx_restore(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO tx_restore VALUES(1, 'keep')
+
+statement ok
+BEGIN
+
+statement ok
+DROP TABLE tx_restore
+
+statement error
+SELECT * FROM tx_restore
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT id, v FROM tx_restore
+----
+1
+keep
+
+statement ok
+BEGIN
+
+statement ok
+ALTER TABLE tx_restore ADD COLUMN extra TEXT DEFAULT 'e'
+
+query ITT nosort
+SELECT id, v, extra FROM tx_restore
+----
+1
+keep
+e
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('tx_restore')
+----
+0
+id
+1
+v
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_sp(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+SAVEPOINT sp_ddl
+
+statement ok
+INSERT INTO tx_sp VALUES(1, 'a')
+
+statement ok
+DROP TABLE tx_sp
+
+statement ok
+ROLLBACK TO sp_ddl
+
+query IT nosort
+SELECT id, v FROM tx_sp
+----
+
+statement ok
+INSERT INTO tx_sp VALUES(2, 'b')
+
+statement ok
+RELEASE sp_ddl
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, v FROM tx_sp ORDER BY id
+----
+2
+b
+
+statement ok
+BEGIN
+
+statement ok
+CREATE TABLE tx_dup(a INTEGER)
+
+statement error
+CREATE TABLE tx_dup(a INTEGER)
+
+statement error
+CREATE INDEX tx_dup_i ON tx_missing(a)
+
+statement ok
+INSERT INTO tx_dup VALUES(1)
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('tx_dup')
+----
+0
+a
+
+# DML rollback restores prior values and rowids.
+
+statement ok
+CREATE TABLE tx_dml(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO tx_dml VALUES(1, 'one'), (2, 'two')
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE tx_dml SET v = 'changed' WHERE id = 1
+
+statement ok
+DELETE FROM tx_dml WHERE id = 2
+
+statement ok
+INSERT INTO tx_dml(id, v) VALUES(5, 'five')
+
+query IT nosort
+SELECT id, v FROM tx_dml ORDER BY id
+----
+1
+changed
+5
+five
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT id, v FROM tx_dml ORDER BY id
+----
+1
+one
+2
+two
+
+query II nosort
+SELECT id, rowid FROM tx_dml ORDER BY id
+----
+1
+1
+2
+2
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_dml VALUES(3, 'three')
+
+statement ok
+ROLLBACK
+
+query II nosort
+SELECT id, rowid FROM tx_dml ORDER BY id
+----
+1
+1
+2
+2
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE tx_dml SET v = 'two2' WHERE id = 2
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, v FROM tx_dml ORDER BY id
+----
+1
+one
+2
+two2
+
+statement ok
+BEGIN
+
+statement ok
+SAVEPOINT sd
+
+statement ok
+DELETE FROM tx_dml
+
+query I nosort
+SELECT count(*) FROM tx_dml
+----
+0
+
+statement ok
+ROLLBACK TO sd
+
+query I nosort
+SELECT count(*) FROM tx_dml
+----
+2
+
+statement ok
+RELEASE sd
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM tx_dml
+----
+2
+
+# A savepoint without BEGIN starts and ends an implicit transaction.
+
+statement ok
+SAVEPOINT implicit
+
+statement ok
+INSERT INTO tx_dml VALUES(6, 'imp')
+
+query IT nosort
+SELECT id, v FROM tx_dml WHERE id = 6
+----
+6
+imp
+
+statement ok
+ROLLBACK TO implicit
+
+query I nosort
+SELECT count(*) FROM tx_dml WHERE id = 6
+----
+0
+
+statement ok
+RELEASE implicit
+
+query I nosort
+SELECT count(*) FROM tx_dml WHERE id = 6
+----
+0
+
+# Releasing an inner savepoint keeps its changes until an outer rollback.
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_dml VALUES(7, 'seven')
+
+statement ok
+SAVEPOINT outer_s
+
+statement ok
+INSERT INTO tx_dml VALUES(8, 'eight')
+
+statement ok
+SAVEPOINT inner_s
+
+statement ok
+INSERT INTO tx_dml VALUES(9, 'nine')
+
+statement ok
+RELEASE inner_s
+
+statement ok
+ROLLBACK TO outer_s
+
+query IT nosort
+SELECT id, v FROM tx_dml WHERE id >= 7
+----
+7
+seven
+
+statement ok
+RELEASE outer_s
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM tx_dml WHERE id >= 7
+----
+1
+
+# Trigger side effects roll back with their transaction.
+
+statement ok
+CREATE TABLE tx_log(msg TEXT)
+
+statement ok
+CREATE TRIGGER tx_trg AFTER INSERT ON tx_dml BEGIN INSERT INTO tx_log VALUES('ins:' || NEW.id); END
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO tx_dml VALUES(10, 'ten')
+
+query T nosort
+SELECT msg FROM tx_log
+----
+ins:10
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT count(*) FROM tx_log
+----
+0
