@@ -1,4 +1,4 @@
-##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table and nested joins as a pulled connection.Cursor, with lazy source scans, an equality rowid seek, static expression validation, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET and inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging. Later units' subqueries, windows, compound selects, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates fail with SQLite's messages.
+##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table, nested joins and scalar, EXISTS, IN, row-value and FROM subqueries as a pulled connection.Cursor. Compilation rewrites subqueries into plan entries, precomputes uncorrelated subqueries once per statement, and enforces limits.expression_depth and limits.sort_rows. Runtime covers lazy source scans, an equality rowid seek, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET, inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging, and executes nested plans through relation.QueryRunner. Later units' windows, compound selects, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates fail with SQLite's messages.
 
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -10,11 +10,13 @@ use src.contracts.transaction
 use src.contracts.value
 use src.catalog.catalog
 use src.rel.expr as rel_expr
+use src.rel.functions.aggregate
 use src.rel.functions.json as fn_json
 use src.rel.operators.sort
 use src.rel.query.functions as function_dispatch
 use src.rel.query.group as grouping
 use src.rel.query.join as join_layout
+use src.rel.query.subquery as subquery
 use src.rel.value.affinity
 use src.rel.value.arithmetic
 use src.rel.value.compare as value_compare
@@ -26,7 +28,8 @@ use src.storage.tree.types as tree
 type ColumnMeta = {name: Str, affinity: value.Affinity, collation: value.Collation}
 enum OutputSource { OutputColumn(Int), OutputCompute(ast.Expr), OutputGroupKey(Int) }
 type OutputItem = {source: OutputSource}
-type AliasBinding = {name: Str, output_index: Int, affinity: value.Affinity, collation: value.Collation}
+type AliasBinding = {name: Str, output_index: Int, affinity: value.Affinity, collation: value.Collation, raw: ast.Expr?}
+type AliasValue = {name: Str, expr: ast.Expr}
 enum OrderSource { OrderOutput(Int), OrderExpression(ast.Expr) }
 type OrderKeyPlan = {source: OrderSource, collation: value.Collation, direction: sort.Direction, nulls: sort.NullsOrder}
 type EnvSplit = {scopes: List[relation.Scope], groups: List[List[Int]], identity: Bool}
@@ -45,13 +48,24 @@ type JoinPlan = {
   using_expr: ast.Expr?,
   right_correlated: Bool,
 }
-type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits}
+type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]}
+type BufferedRow = {keys: List[value.Value], args: List[value.Value]}
+type Runner = {plan: grouping.AggregatePlan, state: aggregate.AggregateState, seen: List[List[value.Value]], pending: List[BufferedRow], best: value.Value, has_best: Bool}
+type GroupAccum = {keys: List[value.Value], source_row: List[value.Value], row_count: Int, reg_hit: Bool, runners: List[Runner]}
+type StepResult = {group: GroupAccum, buffered: Int}
 type TableSourcePlan = {table: schema.Table, seek_rowid: Int?}
-enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan) }
+enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan) }
 type BaseTableData = {table: schema.Table}
 type BaseViewData = {inner: QueryPlan}
-enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseFunction(FunctionPlan), BaseJoin(JoinPlan) }
-type CompiledSource = {scope: relation.Scope, display_names: List[Str], needs_unique: List[Bool], has_right_full: Bool, source_name: Str?, base: SourceBase, star_all: List[join_layout.StarEntry], star_sources: List[join_layout.StarSource]}
+enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan) }
+type CompiledSource = {scope: relation.Scope, display_names: List[Str], needs_unique: List[Bool], has_right_full: Bool, source_name: Str?, base: SourceBase, star_all: List[join_layout.StarEntry], star_sources: List[join_layout.StarSource], subs: List[SubqueryEntry]}
+enum SubqueryKind { SubqueryScalar, SubqueryExists, SubqueryIn }
+enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan) }
+type SubqueryEntry = {columns: List[ColumnMeta], body: SubqueryBody}
+type SubqueryCall = {entry: SubqueryEntry}
+type SubqueryCallEnvelope = {subquery_call: SubqueryCall}
+type SubqueryCallEnv = {scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subquery_call: SubqueryCall}
+type RewrittenExpr = {expr: ast.Expr, subs: List[SubqueryEntry]}
 type QueryPlan = {
   columns: List[ColumnMeta],
   output: List[OutputItem],
@@ -74,10 +88,11 @@ type QueryPlan = {
   limits: transaction.Limits,
   max_payload: Int,
   snapshot: cpage.Snapshot,
+  subqueries: List[SubqueryEntry],
 }
-type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int}
-type CompiledOutput = {columns: List[ColumnMeta], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding]}
-type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey]}
+type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue]}
+type CompiledOutput = {columns: List[ColumnMeta], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
+type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
 type LimitsCompiled = {limit: Int, offset: Int}
 type StarPart = {columns: List[ColumnMeta], items: List[OutputItem]}
 type CollInfo = {kind: value.Collation, explicit: Bool, has: Bool}
@@ -127,8 +142,7 @@ pure column_qualifies(column: relation.ScopeColumn, reference: ast.ColumnRef) ->
 }
 
 pure parse_collation(name: Str) -> Result[value.Collation, failure.DbError] {
-  let folded = ascii_fold(name)
-  if folded == "binary" { Ok(value.Binary) } else if folded == "nocase" { Ok(value.NoCase) } else if folded == "rtrim" { Ok(value.RTrim) } else { Err(failure.DbError.Sql(message: "no such collation sequence: " + name)) }
+  subquery.parse_collation(name)
 }
 
 pure empty_scope() -> relation.Scope {
@@ -264,148 +278,437 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
   Ok(ColumnMissing)
 }
 
-proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[Unit, failure.DbError] {
+pure binary_allows_row(op: ast.BinaryOp) -> Bool {
+  match op {
+    ast.Less => true,
+    ast.LessEqual => true,
+    ast.Greater => true,
+    ast.GreaterEqual => true,
+    ast.Equal => true,
+    ast.NotEqual => true,
+    ast.Is => true,
+    ast.IsNot => true,
+    else => false,
+  }
+}
+
+pure compiled_row_width(expr: ast.Expr) -> Int {
   match expr {
-    ast.Literal(_) => Ok(()),
-    ast.Boolean(_) => Ok(()),
-    ast.Parameter(_) => Ok(()),
+    ast.RowValue(items) => items.len(),
+    else => {
+      let marker = subquery.scalar_marker(expr)
+      if marker != null { return (marker ?? subquery.ScalarMarker(index: 0, affinity: value.NoAffinity, width: 1)).width }
+      1
+    },
+  }
+}
+
+pure in_table_select(table: ast.TableName) -> ast.Select {
+  let source: ast.Source = ast.FromTable(ast.TableSource(table: table, alias: null, hint: ast.AnyIndex))
+  let columns: List[ast.OutputColumn] = [ast.AllColumns]
+  let core = ast.SelectCore(distinct: false, columns: columns, source: source, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: null, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+pure find_alias_value(items: List[AliasValue], name: Str) -> AliasValue? {
+  for item in items {
+    if ident_eq(item.name, name) {
+      let out: AliasValue? = item
+      return out
+    }
+  }
+  null
+}
+
+pure merge_alias_values(inner: List[AliasValue], outer: List[AliasValue]) -> List[AliasValue] {
+  var out = inner
+  for item in outer {
+    if find_alias_value(out, item.name) == null {
+      out += [item]
+    }
+  }
+  out
+}
+
+pure qualify_alias_column(reference: ast.ColumnRef, scopes: List[relation.Scope]) -> ast.Expr {
+  match resolve_column_ref(reference, scopes) {
+    Ok(found) => match found {
+      ColumnFound(depth, position, _) => {
+        let column = scopes[depth].columns[position]
+        if column.source != null and reference.table == null {
+          ast.Column(ast.ColumnRef(schema: null, table: column.source, name: reference.name, double_quoted: reference.double_quoted))
+        } else {
+          ast.Column(reference)
+        }
+      },
+      else => ast.Column(reference),
+    },
+    Err(_) => ast.Column(reference),
+  }
+}
+
+pure qualify_alias_expr(expr: ast.Expr, scopes: List[relation.Scope]) -> ast.Expr {
+  match expr {
+    ast.Column(reference) => qualify_alias_column(reference, scopes),
+    ast.Unary(op, inner) => ast.Unary(op, qualify_alias_expr(inner, scopes)),
+    ast.Binary(op, left, right) => ast.Binary(op, qualify_alias_expr(left, scopes), qualify_alias_expr(right, scopes)),
+    ast.Pattern(test) => {
+      var escape_expr: ast.Expr? = null
+      if test.escape != null { escape_expr = qualify_alias_expr(test.escape ?? ast.Literal(value.SqlNull), scopes) }
+      ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: qualify_alias_expr(test.subject, scopes), pattern: qualify_alias_expr(test.pattern, scopes), escape: escape_expr))
+    },
+    ast.Between(range) => ast.Between(ast.RangeTest(negated: range.negated, subject: qualify_alias_expr(range.subject, scopes), low: qualify_alias_expr(range.low, scopes), high: qualify_alias_expr(range.high, scopes))),
+    ast.In(test) => {
+      let subject = qualify_alias_expr(test.subject, scopes)
+      match test.source {
+        ast.InList(items) => {
+          var out: List[ast.Expr] = []
+          for item in items { out += [qualify_alias_expr(item, scopes)] }
+          ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InList(out)))
+        },
+        ast.InSelect(select) => ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InSelect(select))),
+        ast.InTable(table) => ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InTable(table))),
+      }
+    },
+    ast.Collate(inner, name) => ast.Collate(qualify_alias_expr(inner, scopes), name),
+    ast.Cast(inner, name) => ast.Cast(qualify_alias_expr(inner, scopes), name),
+    ast.Case(node) => {
+      var subject: ast.Expr? = null
+      if node.subject != null { subject = qualify_alias_expr(node.subject ?? ast.Literal(value.SqlNull), scopes) }
+      var arms: List[ast.CaseArm] = []
+      for arm in node.arms {
+        arms += [ast.CaseArm(condition: qualify_alias_expr(arm.condition, scopes), result: qualify_alias_expr(arm.result, scopes))]
+      }
+      var otherwise: ast.Expr? = null
+      if node.otherwise != null { otherwise = qualify_alias_expr(node.otherwise ?? ast.Literal(value.SqlNull), scopes) }
+      ast.Case(ast.CaseExpr(subject: subject, arms: arms, otherwise: otherwise))
+    },
+    ast.Function(call) => {
+      var args: List[ast.Expr] = []
+      for arg in call.args { args += [qualify_alias_expr(arg, scopes)] }
+      var order_by: List[ast.OrderTerm] = []
+      for term in call.order_by { order_by += [ast.OrderTerm(expr: qualify_alias_expr(term.expr, scopes), descending: term.descending, nulls_first: term.nulls_first)] }
+      var filter_expr: ast.Expr? = null
+      if call.filter != null { filter_expr = qualify_alias_expr(call.filter ?? ast.Literal(value.SqlNull), scopes) }
+      ast.Function(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: order_by, filter: filter_expr, over: call.over))
+    },
+    ast.RowValue(items) => {
+      var out: List[ast.Expr] = []
+      for item in items { out += [qualify_alias_expr(item, scopes)] }
+      ast.RowValue(out)
+    },
+    ast.Raise(action, payload) => {
+      var new_payload: ast.Expr? = null
+      if payload != null { new_payload = qualify_alias_expr(payload ?? ast.Literal(value.SqlNull), scopes) }
+      ast.Raise(action, new_payload)
+    },
+    else => expr,
+  }
+}
+
+pure alias_values(bindings: List[AliasBinding], items: List[OutputItem], source_scope: relation.Scope, outer_scopes: List[relation.Scope]) -> List[AliasValue] {
+  var out: List[AliasValue] = []
+  let scopes = [source_scope] + outer_scopes
+  for binding in bindings {
+    var expr = alias_value_expr(binding, items, source_scope)
+    if binding.raw != null { expr = binding.raw ?? expr }
+    let qualified = qualify_alias_expr(expr, scopes)
+    if find_alias_value(out, binding.name) == null {
+      out += [AliasValue(name: binding.name, expr: qualified)]
+    }
+  }
+  out
+}
+
+pure is_null_literal(expr: ast.Expr) -> Bool {
+  match expr {
+    ast.Literal(value.SqlNull) => true,
+    else => false,
+  }
+}
+
+proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[relation.Scope], allow_aggregate: Bool, allow_row: Bool) -> Result[RewrittenExpr, failure.DbError] {
+  if subquery.is_marker(expr) {
+    return Ok(RewrittenExpr(expr: expr, subs: []))
+  }
+  let full = scopes + ctx.outer_scopes
+  match expr {
+    ast.Literal(_) => Ok(RewrittenExpr(expr: expr, subs: [])),
+    ast.Boolean(_) => Ok(RewrittenExpr(expr: expr, subs: [])),
+    ast.Parameter(_) => Ok(RewrittenExpr(expr: expr, subs: [])),
     ast.Column(reference) => {
-      let resolved = resolve_column_ref(reference, scopes)?
+      let resolved = resolve_column_ref(reference, full)?
       match resolved {
-        ColumnFound(_, _, _) => Ok(()),
-        ColumnString => Ok(()),
-        ColumnMissing => {
-          if reference.double_quoted and reference.table == null and reference.schema == null {
-            return Ok(())
+        ColumnFound(_, _, _) => Ok(RewrittenExpr(expr: expr, subs: [])),
+        else => {
+          if reference.schema == null and reference.table == null {
+            let alias = find_alias_value(ctx.aliases, reference.name)
+            if alias != null {
+              let chosen = alias ?? AliasValue(name: "", expr: ast.Literal(value.SqlNull))
+              let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [])
+              return compile_expr(alias_ctx, base, chosen.expr, [], allow_aggregate, allow_row)
+            }
           }
-          Err(failure.DbError.Sql(message: "no such column: " + column_display(reference)))
+          match resolved {
+            ColumnString => Ok(RewrittenExpr(expr: expr, subs: [])),
+            else => Err(failure.DbError.Sql(message: "no such column: " + column_display(reference))),
+          }
         },
       }
     },
-    ast.Unary(_, inner) => validate_expr(inner, scopes, allow_aggregate),
+    ast.Unary(op, inner) => {
+      let compiled = compile_expr(ctx, base, inner, scopes, allow_aggregate, false)?
+      Ok(RewrittenExpr(expr: ast.Unary(op, compiled.expr), subs: compiled.subs))
+    },
     ast.Binary(op, left, right) => {
+      let scalar_is_test = (op == ast.Is or op == ast.IsNot) and (is_null_literal(left) or is_null_literal(right) or subquery.truth_literal(right) != null)
+      let row_context = binary_allows_row(op) and !scalar_is_test
+      let left_compiled = compile_expr(ctx, base, left, scopes, allow_aggregate, row_context)?
+      let right_compiled = compile_expr(ctx, base + left_compiled.subs.len(), right, scopes, allow_aggregate, row_context)?
+      let subs = left_compiled.subs + right_compiled.subs
       match op {
         ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
         ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        else => {
-          validate_expr(left, scopes, allow_aggregate)?
-          validate_expr(right, scopes, allow_aggregate)
-        },
+        else => Ok(RewrittenExpr(expr: ast.Binary(op, left_compiled.expr, right_compiled.expr), subs: subs)),
       }
     },
     ast.Pattern(test) => {
-      validate_expr(test.subject, scopes, allow_aggregate)?
-      validate_expr(test.pattern, scopes, allow_aggregate)?
+      let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, false)?
+      let pattern = compile_expr(ctx, base + subject.subs.len(), test.pattern, scopes, allow_aggregate, false)?
+      var subs = subject.subs + pattern.subs
+      var escape_expr: ast.Expr? = null
       if test.escape != null {
-        validate_expr(test.escape ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
+        let escape_compiled = compile_expr(ctx, base + subs.len(), test.escape ?? ast.Literal(value.SqlNull), scopes, allow_aggregate, false)?
+        subs = subs + escape_compiled.subs
+        escape_expr = escape_compiled.expr
       }
-      Ok(())
+      let rebuilt = ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject.expr, pattern: pattern.expr, escape: escape_expr))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
     ast.Between(range) => {
-      validate_expr(range.subject, scopes, allow_aggregate)?
-      validate_expr(range.low, scopes, allow_aggregate)?
-      validate_expr(range.high, scopes, allow_aggregate)
+      let subject = compile_expr(ctx, base, range.subject, scopes, allow_aggregate, true)?
+      let low = compile_expr(ctx, base + subject.subs.len(), range.low, scopes, allow_aggregate, true)?
+      let high = compile_expr(ctx, base + subject.subs.len() + low.subs.len(), range.high, scopes, allow_aggregate, true)?
+      let subs = subject.subs + low.subs + high.subs
+      let rebuilt = ast.Between(ast.RangeTest(negated: range.negated, subject: subject.expr, low: low.expr, high: high.expr))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
     ast.In(test) => {
-      validate_expr(test.subject, scopes, allow_aggregate)?
       match test.source {
         ast.InList(items) => {
+          let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, false)?
+          var subs = subject.subs
+          var rebuilt_items: List[ast.Expr] = []
           for item in items {
-            validate_expr(item, scopes, allow_aggregate)?
+            let compiled = compile_expr(ctx, base + subs.len(), item, scopes, allow_aggregate, false)?
+            subs = subs + compiled.subs
+            rebuilt_items += [compiled.expr]
           }
-          Ok(())
+          let rebuilt = ast.In(ast.InTest(negated: test.negated, subject: subject.expr, source: ast.InList(rebuilt_items)))
+          Ok(RewrittenExpr(expr: rebuilt, subs: subs))
         },
-        ast.InSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-        ast.InTable(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+        ast.InSelect(select) => {
+          let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
+          if ctx.probe {
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+            if child_ctx.depth > ctx.limits.expression_depth {
+              return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
+            }
+            let _ = compile_select_with(child_ctx, select)?
+            let rebuilt = ast.In(ast.InTest(negated: test.negated, subject: subject.expr, source: ast.InSelect(select)))
+            return Ok(RewrittenExpr(expr: rebuilt, subs: []))
+          }
+          let entry = build_subquery_entry(ctx, select, full, SubqueryIn)?
+          let expected = compiled_row_width(subject.expr)
+          let actual = entry.columns.len()
+          if actual != expected {
+            return Err(failure.DbError.Sql(message: f"sub-select returns {actual} columns - expected {expected}"))
+          }
+          let index = base + subject.subs.len()
+          let meta = subquery.syntactic_collation(expr)
+          let marker = subquery.make_in_marker(subject.expr, index, test.negated, meta)
+          Ok(RewrittenExpr(expr: marker, subs: subject.subs + [entry]))
+        },
+        ast.InTable(table) => {
+          let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
+          let select_ast = in_table_select(table)
+          if ctx.probe {
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+            if child_ctx.depth > ctx.limits.expression_depth {
+              return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
+            }
+            let _ = compile_select_with(child_ctx, select_ast)?
+            let rebuilt = ast.In(ast.InTest(negated: test.negated, subject: subject.expr, source: ast.InTable(table)))
+            return Ok(RewrittenExpr(expr: rebuilt, subs: []))
+          }
+          let entry = build_subquery_entry(ctx, select_ast, full, SubqueryIn)?
+          let expected = compiled_row_width(subject.expr)
+          let actual = entry.columns.len()
+          if actual != expected {
+            return Err(failure.DbError.Sql(message: f"sub-select returns {actual} columns - expected {expected}"))
+          }
+          let index = base + subject.subs.len()
+          let meta = subquery.syntactic_collation(expr)
+          let marker = subquery.make_in_marker(subject.expr, index, test.negated, meta)
+          Ok(RewrittenExpr(expr: marker, subs: subject.subs + [entry]))
+        },
       }
     },
     ast.Collate(inner, name) => {
       let _ = parse_collation(name)?
-      validate_expr(inner, scopes, allow_aggregate)
+      let compiled = compile_expr(ctx, base, inner, scopes, allow_aggregate, allow_row)?
+      Ok(RewrittenExpr(expr: ast.Collate(compiled.expr, name), subs: compiled.subs))
     },
-    ast.Cast(inner, _) => validate_expr(inner, scopes, allow_aggregate),
+    ast.Cast(inner, declared) => {
+      let compiled = compile_expr(ctx, base, inner, scopes, allow_aggregate, false)?
+      Ok(RewrittenExpr(expr: ast.Cast(compiled.expr, declared), subs: compiled.subs))
+    },
     ast.Case(node) => {
+      var subs: List[SubqueryEntry] = []
+      var subject_expr: ast.Expr? = null
+      let subject_allowed = node.subject != null
       if node.subject != null {
-        validate_expr(node.subject ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
+        let compiled = compile_expr(ctx, base, node.subject ?? ast.Literal(value.SqlNull), scopes, allow_aggregate, true)?
+        subs = subs + compiled.subs
+        subject_expr = compiled.expr
       }
+      var arms: List[ast.CaseArm] = []
       for arm in node.arms {
-        validate_expr(arm.condition, scopes, allow_aggregate)?
-        validate_expr(arm.result, scopes, allow_aggregate)?
+        let condition = compile_expr(ctx, base + subs.len(), arm.condition, scopes, allow_aggregate, subject_allowed)?
+        subs = subs + condition.subs
+        let result = compile_expr(ctx, base + subs.len(), arm.result, scopes, allow_aggregate, false)?
+        subs = subs + result.subs
+        arms += [ast.CaseArm(condition: condition.expr, result: result.expr)]
       }
+      var otherwise_expr: ast.Expr? = null
       if node.otherwise != null {
-        validate_expr(node.otherwise ?? ast.Literal(value.SqlNull), scopes, allow_aggregate)?
+        let compiled = compile_expr(ctx, base + subs.len(), node.otherwise ?? ast.Literal(value.SqlNull), scopes, allow_aggregate, false)?
+        subs = subs + compiled.subs
+        otherwise_expr = compiled.expr
       }
-      Ok(())
+      let rebuilt = ast.Case(ast.CaseExpr(subject: subject_expr, arms: arms, otherwise: otherwise_expr))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
-    ast.Function(call) => {
-      if call.over != null {
-        return Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+    ast.Function(call) => compile_function_expr(ctx, base, call, scopes, allow_aggregate),
+    ast.Exists(select) => {
+      if ctx.probe {
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+        if child_ctx.depth > ctx.limits.expression_depth {
+          return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
+        }
+        let _ = compile_select_with(child_ctx, select)?
+        return Ok(RewrittenExpr(expr: expr, subs: []))
       }
-      let kind = function_dispatch.classify_call(call.name, call.args.len())
-      match kind {
-        function_dispatch.CallJson => {
-          for arg in call.args {
-            validate_expr(arg, scopes, allow_aggregate)?
-          }
-          Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported"))
-        },
-        function_dispatch.CallWindow => {
-          for arg in call.args {
-            validate_expr(arg, scopes, allow_aggregate)?
-          }
-          Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
-        },
-        function_dispatch.CallWrongArgs => Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()")),
-        function_dispatch.CallUnknown => {
-          for arg in call.args {
-            validate_expr(arg, scopes, allow_aggregate)?
-          }
-          Err(failure.DbError.Sql(message: "no such function: " + call.name))
-        },
-        function_dispatch.CallAggregate => {
-          if !allow_aggregate {
-            for arg in call.args {
-              validate_expr(arg, scopes, false)?
-            }
-            return Err(failure.DbError.Sql(message: f"misuse of aggregate function {call.name}()"))
-          }
-          for arg in call.args {
-            validate_expr(arg, scopes, false)?
-          }
-          for term in call.order_by {
-            validate_expr(term.expr, scopes, false)?
-          }
-          if call.filter != null {
-            validate_expr(call.filter ?? ast.Literal(value.SqlNull), scopes, false)?
-          }
-          if call.distinct and call.args.len() != 1 {
-            return Err(failure.DbError.Sql(message: "DISTINCT aggregates must have exactly one argument"))
-          }
-          Ok(())
-        },
-        function_dispatch.CallScalar => {
-          for arg in call.args {
-            validate_expr(arg, scopes, allow_aggregate)?
-          }
-          if call.filter != null {
-            return Err(failure.DbError.Sql(message: f"FILTER may not be used with non-aggregate {call.name}()"))
-          }
-          if call.order_by.len() > 0 {
-            return Err(failure.DbError.Sql(message: f"ORDER BY may not be used with non-aggregate {call.name}()"))
-          }
-          Ok(())
-        },
-      }
+      let entry = build_subquery_entry(ctx, select, full, SubqueryExists)?
+      let marker = subquery.make_exists_marker(base)
+      Ok(RewrittenExpr(expr: marker, subs: [entry]))
     },
-    ast.Exists(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-    ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+    ast.Scalar(select) => {
+      if ctx.probe {
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+        if child_ctx.depth > ctx.limits.expression_depth {
+          return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
+        }
+        let _ = compile_select_with(child_ctx, select)?
+        return Ok(RewrittenExpr(expr: expr, subs: []))
+      }
+      let entry = build_subquery_entry(ctx, select, full, SubqueryScalar)?
+      let width = entry.columns.len()
+      if width != 1 and !allow_row {
+        return Err(failure.DbError.Sql(message: f"sub-select returns {width} columns - expected 1"))
+      }
+      let result_affinity = if width == 1 { entry.columns[0].affinity } else { value.NoAffinity }
+      let marker = subquery.make_scalar_marker(base, result_affinity, width)
+      Ok(RewrittenExpr(expr: marker, subs: [entry]))
+    },
     ast.RowValue(items) => {
+      var subs: List[SubqueryEntry] = []
+      var rebuilt: List[ast.Expr] = []
       for item in items {
-        validate_expr(item, scopes, allow_aggregate)?
+        let compiled = compile_expr(ctx, base + subs.len(), item, scopes, allow_aggregate, false)?
+        subs = subs + compiled.subs
+        rebuilt += [compiled.expr]
       }
-      Ok(())
+      Ok(RewrittenExpr(expr: ast.RowValue(rebuilt), subs: subs))
     },
     ast.Raise(_, _) => Err(failure.DbError.Sql(message: "RAISE() may only be used within a trigger-program")),
+  }
+}
+
+proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCall, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[RewrittenExpr, failure.DbError] {
+  if call.over != null {
+    return Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+  }
+  let kind = function_dispatch.classify_call(call.name, call.args.len())
+  match kind {
+    function_dispatch.CallJson => {
+      for arg in call.args {
+        let _ = compile_expr(ctx, base, arg, scopes, allow_aggregate, false)?
+      }
+      Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported"))
+    },
+    function_dispatch.CallWindow => {
+      for arg in call.args {
+        let _ = compile_expr(ctx, base, arg, scopes, allow_aggregate, false)?
+      }
+      Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+    },
+    function_dispatch.CallWrongArgs => Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()")),
+    function_dispatch.CallUnknown => {
+      for arg in call.args {
+        let _ = compile_expr(ctx, base, arg, scopes, allow_aggregate, false)?
+      }
+      Err(failure.DbError.Sql(message: "no such function: " + call.name))
+    },
+    function_dispatch.CallAggregate => {
+      if !allow_aggregate {
+        for arg in call.args {
+          let _ = compile_expr(ctx, base, arg, scopes, false, false)?
+        }
+        return Err(failure.DbError.Sql(message: f"misuse of aggregate function {call.name}()"))
+      }
+      var subs: List[SubqueryEntry] = []
+      var args: List[ast.Expr] = []
+      for arg in call.args {
+        let compiled = compile_expr(ctx, base + subs.len(), arg, scopes, false, false)?
+        subs = subs + compiled.subs
+        args += [compiled.expr]
+      }
+      var order_by: List[ast.OrderTerm] = []
+      for term in call.order_by {
+        let compiled = compile_expr(ctx, base + subs.len(), term.expr, scopes, false, false)?
+        subs = subs + compiled.subs
+        order_by += [ast.OrderTerm(expr: compiled.expr, descending: term.descending, nulls_first: term.nulls_first)]
+      }
+      var filter_expr: ast.Expr? = null
+      if call.filter != null {
+        let compiled = compile_expr(ctx, base + subs.len(), call.filter ?? ast.Literal(value.SqlNull), scopes, false, false)?
+        subs = subs + compiled.subs
+        filter_expr = compiled.expr
+      }
+      if call.distinct and call.args.len() != 1 {
+        return Err(failure.DbError.Sql(message: "DISTINCT aggregates must have exactly one argument"))
+      }
+      let rebuilt = ast.Function(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: order_by, filter: filter_expr, over: call.over))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
+    },
+    function_dispatch.CallScalar => {
+      var subs: List[SubqueryEntry] = []
+      var args: List[ast.Expr] = []
+      for arg in call.args {
+        let compiled = compile_expr(ctx, base + subs.len(), arg, scopes, allow_aggregate, false)?
+        subs = subs + compiled.subs
+        args += [compiled.expr]
+      }
+      if call.filter != null {
+        return Err(failure.DbError.Sql(message: f"FILTER may not be used with non-aggregate {call.name}()"))
+      }
+      if call.order_by.len() > 0 {
+        return Err(failure.DbError.Sql(message: f"ORDER BY may not be used with non-aggregate {call.name}()"))
+      }
+      let rebuilt = ast.Function(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: [], filter: null, over: call.over))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
+    },
   }
 }
 
@@ -423,6 +726,13 @@ pure expr_affinity(expr: ast.Expr, scopes: List[relation.Scope]) -> Result[value
     },
     ast.Collate(inner, _) => expr_affinity(inner, scopes),
     ast.Cast(_, declared) => Ok(affinity.affinity_from_declared_type(bytes.from_text(declared))),
+    ast.Function(_) => {
+      let marker = subquery.scalar_marker(expr)
+      if marker != null {
+        return Ok((marker ?? subquery.ScalarMarker(index: 0, affinity: value.NoAffinity, width: 1)).affinity)
+      }
+      Ok(value.NoAffinity)
+    },
     else => Ok(value.NoAffinity),
   }
 }
@@ -431,68 +741,8 @@ pure no_coll_info() -> CollInfo {
   CollInfo(kind: value.Binary, explicit: false, has: false)
 }
 
-pure first_explicit_list(exprs: List[ast.Expr]) -> Str? {
-  for item in exprs {
-    let name = syntactic_explicit(item)
-    if name != null { return name }
-  }
-  null
-}
-
 pure syntactic_explicit(expr: ast.Expr) -> Str? {
-  match expr {
-    ast.Collate(_, name) => name,
-    ast.Cast(inner, _) => syntactic_explicit(inner),
-    ast.Unary(_, inner) => syntactic_explicit(inner),
-    ast.Binary(_, left, right) => {
-      let left_name = syntactic_explicit(left)
-      if left_name != null { return left_name }
-      syntactic_explicit(right)
-    },
-    ast.Pattern(test) => {
-      let first = syntactic_explicit(test.pattern)
-      if first != null { return first }
-      let second = syntactic_explicit(test.subject)
-      if second != null { return second }
-      if test.escape != null {
-        return syntactic_explicit(test.escape ?? ast.Literal(value.SqlNull))
-      }
-      null
-    },
-    ast.Between(range) => {
-      let first = syntactic_explicit(range.subject)
-      if first != null { return first }
-      let second = syntactic_explicit(range.low)
-      if second != null { return second }
-      syntactic_explicit(range.high)
-    },
-    ast.In(test) => {
-      let subject_name = syntactic_explicit(test.subject)
-      if subject_name != null { return subject_name }
-      match test.source {
-        ast.InList(items) => first_explicit_list(items),
-        else => null,
-      }
-    },
-    ast.Case(node) => {
-      if node.subject != null {
-        let subject_name = syntactic_explicit(node.subject ?? ast.Literal(value.SqlNull))
-        if subject_name != null { return subject_name }
-      }
-      for arm in node.arms {
-        let condition_name = syntactic_explicit(arm.condition)
-        if condition_name != null { return condition_name }
-        let result_name = syntactic_explicit(arm.result)
-        if result_name != null { return result_name }
-      }
-      if node.otherwise != null {
-        return syntactic_explicit(node.otherwise ?? ast.Literal(value.SqlNull))
-      }
-      null
-    },
-    ast.Function(call) => first_explicit_list(call.args),
-    else => null,
-  }
+  subquery.syntactic_collation(expr)
 }
 
 pure explicit_only_info(expr: ast.Expr) -> Result[CollInfo, failure.DbError] {
@@ -617,18 +867,20 @@ proc add_named_outputs(named: List[AliasBinding], columns: List[ColumnMeta], bas
   while index < columns.len() {
     let column = columns[index]
     if !has_binding(out, column.name) {
-      out += [AliasBinding(name: column.name, output_index: base_index + index, affinity: column.affinity, collation: column.collation)]
+      out += [AliasBinding(name: column.name, output_index: base_index + index, affinity: column.affinity, collation: column.collation, raw: null)]
     }
     index += 1
   }
   out
 }
 
-proc compile_output(ctx: CompileContext, source: CompiledSource, output_columns: List[ast.OutputColumn]) -> Result[CompiledOutput, failure.DbError] {
+proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, output_columns: List[ast.OutputColumn]) -> Result[CompiledOutput, failure.DbError] {
   var metas: List[ColumnMeta] = []
   var items: List[OutputItem] = []
   var aliases: List[AliasBinding] = []
   var named_outputs: List[AliasBinding] = []
+  var subs: List[SubqueryEntry] = []
+  var base = base_in
   for output_column in output_columns {
     match output_column {
       ast.AllColumns => {
@@ -652,24 +904,27 @@ proc compile_output(ctx: CompileContext, source: CompiledSource, output_columns:
       },
       ast.Output(out) => {
         let scopes: List[relation.Scope] = [source.scope]
-        validate_expr(out.expr, scopes, true)?
+        let compiled = compile_expr(ctx, base, out.expr, scopes, true, false)?
+        base += compiled.subs.len()
+        subs = subs + compiled.subs
         let name = if out.alias != null {
           out.alias ?? out.source_text
         } else {
           default_output_name(out.expr, source.scope, source.display_names, out.source_text)?
         }
-        let column_affinity = expr_affinity(out.expr, scopes)?
-        let column_collation = result_collation(out.expr, scopes)?
+        let full = scopes + ctx.outer_scopes
+        let column_affinity = expr_affinity(compiled.expr, full)?
+        let column_collation = result_collation(compiled.expr, full)?
         let output_index = metas.len()
         metas += [ColumnMeta(name: name, affinity: column_affinity, collation: column_collation)]
-        items += [OutputItem(source: OutputCompute(out.expr))]
+        items += [OutputItem(source: OutputCompute(compiled.expr))]
         if out.alias != null {
           let alias_name = out.alias ?? ""
           if !has_binding(aliases, alias_name) {
-            aliases += [AliasBinding(name: alias_name, output_index: output_index, affinity: column_affinity, collation: column_collation)]
+            aliases += [AliasBinding(name: alias_name, output_index: output_index, affinity: column_affinity, collation: column_collation, raw: out.expr)]
           }
           if !has_binding(named_outputs, alias_name) {
-            named_outputs += [AliasBinding(name: alias_name, output_index: output_index, affinity: column_affinity, collation: column_collation)]
+            named_outputs += [AliasBinding(name: alias_name, output_index: output_index, affinity: column_affinity, collation: column_collation, raw: out.expr)]
           }
         }
       },
@@ -678,7 +933,7 @@ proc compile_output(ctx: CompileContext, source: CompiledSource, output_columns:
   if metas.len() > ctx.limits.columns {
     return Err(failure.DbError.ResourceLimit(limit: "columns", message: "too many columns"))
   }
-  Ok(CompiledOutput(columns: metas, items: items, aliases: aliases, named_outputs: named_outputs))
+  Ok(CompiledOutput(columns: metas, items: items, aliases: aliases, named_outputs: named_outputs, subs: subs))
 }
 
 pure peel_collates(expr: ast.Expr) -> PeeledOrdinal {
@@ -784,7 +1039,7 @@ pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, alias
           let binding = find_named_output(aliases, reference.name)
           match binding {
             null => Ok(expr),
-            else => Ok(alias_value_expr(binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary), items, source_scope)),
+            else => Ok(alias_value_expr(binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary, raw: null), items, source_scope)),
           }
         },
       }
@@ -847,9 +1102,11 @@ pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, alias
   }
 }
 
-proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, columns: List[ColumnMeta], aliases: List[AliasBinding], named_outputs: List[AliasBinding], items: List[OutputItem]) -> Result[OrderCompiled, failure.DbError] {
+proc compile_order(ctx: CompileContext, base_in: Int, terms: List[ast.OrderTerm], source_scope: relation.Scope, columns: List[ColumnMeta], aliases: List[AliasBinding], named_outputs: List[AliasBinding], items: List[OutputItem]) -> Result[OrderCompiled, failure.DbError] {
   var keys: List[OrderKeyPlan] = []
   var sort_keys: List[sort.SortKey] = []
+  var subs: List[SubqueryEntry] = []
+  var base = base_in
   var term_index = 0
   for term in terms {
     let direction = if term.descending { sort.Descending } else { sort.Ascending }
@@ -882,7 +1139,7 @@ proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, col
         named = find_named_output(named_outputs, simple_name ?? "")
       }
       if named != null {
-        let binding = named ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary)
+        let binding = named ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary, raw: null)
         let coll = if peeled.has_collate {
           parse_collation(peeled.collation ?? "")?
         } else {
@@ -891,17 +1148,20 @@ proc compile_order(terms: List[ast.OrderTerm], source_scope: relation.Scope, col
         key_plan = OrderKeyPlan(source: OrderOutput(binding.output_index), collation: coll, direction: direction, nulls: nulls)
       } else {
         let substituted = substitute_aliases_expr(term.expr, source_scope, aliases, items)?
-        validate_expr(substituted, [source_scope], true)?
-        let info = expr_collation_info(substituted, [source_scope])?
+        let compiled = compile_expr(ctx, base, substituted, [source_scope], true, false)?
+        base += compiled.subs.len()
+        subs = subs + compiled.subs
+        let full = [source_scope] + ctx.outer_scopes
+        let info = expr_collation_info(compiled.expr, full)?
         let coll = if info.has { info.kind } else { value.Binary }
-        key_plan = OrderKeyPlan(source: OrderExpression(substituted), collation: coll, direction: direction, nulls: nulls)
+        key_plan = OrderKeyPlan(source: OrderExpression(compiled.expr), collation: coll, direction: direction, nulls: nulls)
       }
     }
     keys += [key_plan]
     sort_keys += [sort.SortKey(column: columns.len() + term_index, collation: key_plan.collation, direction: direction, nulls: nulls)]
     term_index += 1
   }
-  Ok(OrderCompiled(keys: keys, sort_keys: sort_keys))
+  Ok(OrderCompiled(keys: keys, sort_keys: sort_keys, subs: subs))
 }
 
 pure float_exact_integer(real_value: Float) -> Int? {
@@ -950,27 +1210,21 @@ proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Res
   Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported"))
 }
 
-proc evaluate_constant(expr: ast.Expr, ctx: CompileContext) -> Result[value.Value, failure.DbError] {
-  let scope = empty_scope()
-  let env = relation.Env(scopes: [scope], rows: [[]], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
-  let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-  Ok(operand.value)
-}
-
 proc compile_limits(ctx: CompileContext, select: ast.Select) -> Result[LimitsCompiled, failure.DbError] {
+  if ctx.probe { return Ok(LimitsCompiled(limit: -1, offset: 0)) }
   var limit_value = -1
   var offset_value = 0
   if select.limit != null {
     let limit_expr = select.limit ?? ast.Literal(value.SqlNull)
-    validate_expr(limit_expr, [empty_scope()], false)?
-    let limit_raw = evaluate_constant(limit_expr, ctx)?
+    let compiled = compile_expr(ctx, 0, limit_expr, [empty_scope()], false, false)?
+    let limit_raw = evaluate_compiled_constant(ctx, compiled.expr, compiled.subs)?
     let limit_number = limit_integer(limit_raw)?
     if limit_number >= 0 { limit_value = limit_number } else { limit_value = -1 }
   }
   if select.offset != null {
     let offset_expr = select.offset ?? ast.Literal(value.SqlNull)
-    validate_expr(offset_expr, [empty_scope()], false)?
-    let offset_raw = evaluate_constant(offset_expr, ctx)?
+    let compiled = compile_expr(ctx, 0, offset_expr, [empty_scope()], false, false)?
+    let offset_raw = evaluate_compiled_constant(ctx, compiled.expr, compiled.subs)?
     let offset_number = limit_integer(offset_raw)?
     if offset_number > 0 { offset_value = offset_number } else { offset_value = 0 }
   }
@@ -991,10 +1245,16 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     return Err(failure.DbError.ResourceLimit(limit: "columns", message: "too many columns"))
   }
   let scopes: List[relation.Scope] = [empty_scope()]
+  var subs: List[SubqueryEntry] = []
+  var compiled_rows: List[List[ast.Expr]] = []
   for row in rows {
+    var compiled_row: List[ast.Expr] = []
     for expr in row {
-      validate_expr(expr, scopes, false)?
+      let compiled = compile_expr(ctx, subs.len(), expr, scopes, false, false)?
+      subs = subs + compiled.subs
+      compiled_row += [compiled.expr]
     }
+    compiled_rows += [compiled_row]
   }
   var columns: List[ColumnMeta] = []
   var index = 0
@@ -1009,7 +1269,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     source: PlanNone,
     source_scope: empty_scope(),
     source_env: make_env_split(empty_scope()),
-    values_rows: rows,
+    values_rows: compiled_rows,
     filter: null,
     having: null,
     group: null,
@@ -1025,6 +1285,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     limits: ctx.limits,
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
+    subqueries: subs,
   ))
 }
 
@@ -1106,15 +1367,16 @@ proc check_view_hint(hint: ast.IndexHint) -> Result[Unit, failure.DbError] {
   }
 }
 
-proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?, view_stack: List[Str]) -> Result[CompiledSource, failure.DbError] {
+proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?) -> Result[CompiledSource, failure.DbError] {
   let key = ascii_fold(view.name)
-  if contains_str(view_stack, key) {
+  if contains_str(ctx.view_stack, key) {
     return Err(failure.DbError.Sql(message: "view " + view.name + " is circularly defined"))
   }
-  if view_stack.len() >= ctx.limits.expression_depth {
+  if ctx.view_stack.len() >= ctx.limits.expression_depth {
     return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "view nesting exceeds the expression depth limit"))
   }
-  let inner = compile_select_with(ctx, view.definition.select, view_stack + [key])?
+  let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack + [key], aliases: [])
+  let inner = compile_select_with(child_ctx, view.definition.select)?
   var base_names: List[Str] = []
   if view.definition.columns.len() > 0 {
     if view.definition.columns.len() != inner.columns.len() {
@@ -1143,11 +1405,11 @@ proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?, vi
   }
   let scope = relation.Scope(columns: scope_columns)
   let entries = scope_star_entries(scope, source_name)
-  let compiled = CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseView(BaseViewData(inner: inner)), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)])
+  let compiled = CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseView(BaseViewData(inner: inner)), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: [])
   Ok(compiled)
 }
 
-proc compile_table_source(ctx: CompileContext, ts: ast.TableSource, view_stack: List[Str]) -> Result[CompiledSource, failure.DbError] {
+proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[CompiledSource, failure.DbError] {
   let reference = ts.table
   let schema_name = reference.schema
   let display = if schema_name != null {
@@ -1196,18 +1458,18 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource, view_stack: 
       let source_name = if ts.alias != null { ts.alias ?? table.name } else { table.name }
       let scope = table_scope(table, source_name)
       let entries = scope_star_entries(scope, source_name)
-      Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseTable(BaseTableData(table: table)), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)]))
+      Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseTable(BaseTableData(table: table)), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: []))
     },
     ChoiceView(view) => {
       check_view_hint(ts.hint)?
-      compile_view_source(ctx, view, ts.alias, view_stack)
+      compile_view_source(ctx, view, ts.alias)
     },
     ChoiceSystem => {
       check_view_hint(ts.hint)?
       let source_name = if ts.alias != null { ts.alias ?? reference.name } else { reference.name }
       let scope = system_scope(source_name)
       let entries = scope_star_entries(scope, source_name)
-      Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseSystem, star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)]))
+      Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseSystem, star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: []))
     },
     ChoiceNone => Err(failure.DbError.Sql(message: "no such table: " + display)),
   }
@@ -1292,16 +1554,19 @@ pure starts_with(text: Str, prefix: Str) -> Bool {
 pure is_known_unsupported_tvf(key: Str) -> Bool {
   key == "json_tree" or key == "jsonb_each" or key == "jsonb_tree" or key == "fts5vocab" or key == "generate_series" or starts_with(key, "pragma_")
 }
-
-proc compile_function_source(ctx: CompileContext, fs: ast.FunctionSource, left_scope: relation.Scope?) -> Result[CompiledSource, failure.DbError] {
+proc compile_function_source(ctx: CompileContext, base: Int, fs: ast.FunctionSource, left_scope: relation.Scope?) -> Result[CompiledSource, failure.DbError] {
   let key = ascii_fold(fs.name.name)
   if key == "json_each" {
     if fs.args.len() > 2 {
       return Err(failure.DbError.Sql(message: "too many arguments on json_each() - max 2"))
     }
     let arg_scopes: List[relation.Scope] = if left_scope != null { [left_scope ?? empty_scope()] } else { [] }
+    var subs: List[SubqueryEntry] = []
+    var compiled_args: List[ast.Expr] = []
     for arg in fs.args {
-      validate_expr(arg, arg_scopes, true)?
+      let compiled = compile_expr(ctx, base + subs.len(), arg, arg_scopes, true, false)?
+      subs = subs + compiled.subs
+      compiled_args += [compiled.expr]
     }
     let source_name = if fs.alias != null { fs.alias ?? fs.name.name } else { fs.name.name }
     let names = ["key", "value", "type", "atom", "id", "parent", "fullkey", "path"]
@@ -1316,8 +1581,8 @@ proc compile_function_source(ctx: CompileContext, fs: ast.FunctionSource, left_s
     if left_scope != null {
       correlated = exprs_use_scope(fs.args, left_scope ?? empty_scope())
     }
-    let info = FunctionPlan(name: "json_each", args: fs.args, source_name: source_name, correlated: correlated)
-    return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)]))
+    let info = FunctionPlan(name: "json_each", args: compiled_args, source_name: source_name, correlated: correlated)
+    return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: subs))
   }
   if is_known_unsupported_tvf(key) {
     return Err(failure.DbError.Unsupported(feature: "table-valued function", message: "table-valued function " + fs.name.name + " is not supported"))
@@ -1332,20 +1597,21 @@ pure plan_of(base: SourceBase) -> SourcePlan {
     BaseTable(info) => PlanTable(TableSourcePlan(table: info.table, seek_rowid: null)),
     BaseSystem => PlanSystem,
     BaseView(info) => PlanView(info.inner),
+    BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
     BaseJoin(info) => PlanJoin(info),
   }
 }
 
-proc compile_join_source(ctx: CompileContext, join: ast.JoinSource, view_stack: List[Str], as_right_operand: Bool) -> Result[CompiledSource, failure.DbError] {
+proc compile_join_source(ctx: CompileContext, base: Int, join: ast.JoinSource, as_right_operand: Bool) -> Result[CompiledSource, failure.DbError] {
   if join.alias != null {
     return Err(failure.DbError.Unsupported(feature: "aliased parenthesized join", message: "an alias on a parenthesized join is not supported"))
   }
   if join.natural and (join.on != null or join.using_columns.len() > 0) {
     return Err(failure.DbError.Sql(message: "a NATURAL join may not have an ON or USING clause"))
   }
-  let left = compile_source(ctx, join.left, view_stack, null)?
-  let right = compile_source(ctx, join.right, view_stack, left.scope)?
+  let left = compile_source(ctx, base, join.left, null)?
+  let right = compile_source(ctx, base + left.subs.len(), join.right, left.scope)?
   let prefer_right = match join.kind {
     ast.RightJoin => true,
     else => false,
@@ -1357,9 +1623,13 @@ proc compile_join_source(ctx: CompileContext, join: ast.JoinSource, view_stack: 
   }
   let ambiguous_left = current_right_full or left.has_right_full
   let layout = join_layout.layout_join(left.scope, right.scope, left.display_names, right.display_names, left.needs_unique, right.needs_unique, left.star_sources, right.star_sources, join.natural, join.using_columns, prefer_right, ambiguous_left, as_right_operand, current_right_full)?
+  var on_subs: List[SubqueryEntry] = []
+  var on_expr: ast.Expr? = null
   if join.on != null {
-    let on_expr = join.on ?? ast.Literal(value.SqlNull)
-    validate_expr(on_expr, [layout.scope], true)?
+    let raw_on = join.on ?? ast.Literal(value.SqlNull)
+    let compiled = compile_expr(ctx, base + left.subs.len() + right.subs.len(), raw_on, [layout.scope], true, false)?
+    on_subs = compiled.subs
+    on_expr = compiled.expr
   }
   let using_plan = join_layout.using_test(layout, left.scope, right.scope)
   var right_correlated = false
@@ -1377,19 +1647,45 @@ proc compile_join_source(ctx: CompileContext, join: ast.JoinSource, view_stack: 
   }
   let left_plan = plan_of(left.base)
   let right_plan = plan_of(right.base)
-  let plan = JoinPlan(kind: join.kind, layout: layout, left: left_plan, right: right_plan, left_scope: left.scope, right_scope: right.scope, left_env: make_env_split(left.scope), on_env: make_env_split(layout.scope), on: join.on, using_scope: using_plan.scope, using_expr: using_plan.expr, right_correlated: right_correlated)
-  Ok(CompiledSource(scope: layout.scope, display_names: layout.display_names, needs_unique: layout.needs_unique, has_right_full: current_right_full or left.has_right_full or right.has_right_full, source_name: null, base: BaseJoin(plan), star_all: layout.star_all, star_sources: layout.star_sources))
+  let plan = JoinPlan(kind: join.kind, layout: layout, left: left_plan, right: right_plan, left_scope: left.scope, right_scope: right.scope, left_env: make_env_split(left.scope), on_env: make_env_split(layout.scope), on: on_expr, using_scope: using_plan.scope, using_expr: using_plan.expr, right_correlated: right_correlated)
+  let compiled_subs = left.subs + right.subs + on_subs
+  Ok(CompiledSource(scope: layout.scope, display_names: layout.display_names, needs_unique: layout.needs_unique, has_right_full: current_right_full or left.has_right_full or right.has_right_full, source_name: null, base: BaseJoin(plan), star_all: layout.star_all, star_sources: layout.star_sources, subs: compiled_subs))
 }
 
-proc compile_source(ctx: CompileContext, source: ast.Source?, view_stack: List[Str], left_scope: relation.Scope?) -> Result[CompiledSource, failure.DbError] {
+proc compile_from_select_source(ctx: CompileContext, ss: ast.SelectSource) -> Result[CompiledSource, failure.DbError] {
+  let plan = compile_nested_plan(ctx, ss.select, ctx.outer_scopes)?
+  var base_names: List[Str] = []
+  for column in plan.columns {
+    base_names += [column.name]
+  }
+  let names = disambiguate_names(base_names)
+  let source_name: Str? = ss.alias
+  var scope_columns: List[relation.ScopeColumn] = []
+  var index = 0
+  while index < plan.columns.len() {
+    let meta = plan.columns[index]
+    let name = names[index]
+    scope_columns += [relation.ScopeColumn(source: source_name, name: name, affinity: meta.affinity, collation: meta.collation, hidden: false, rowid: false)]
+    index += 1
+  }
+  let scope = relation.Scope(columns: scope_columns)
+  var entries: List[join_layout.StarEntry] = []
+  for column in scope.columns {
+    entries += [join_layout.StarEntry(name: column.name, key_name: column.name, source: source_name, affinity: column.affinity, collation: column.collation, value_index: entries.len(), needs_unique: false)]
+  }
+  let star_source_name = source_name ?? ""
+  Ok(CompiledSource(scope: scope, display_names: names, needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseSubquery(plan), star_all: entries, star_sources: [join_layout.StarSource(source: star_source_name, entries: entries)], subs: []))
+}
+
+proc compile_source(ctx: CompileContext, base: Int, source: ast.Source?, left_scope: relation.Scope?) -> Result[CompiledSource, failure.DbError] {
   if source == null {
-    return Ok(CompiledSource(scope: empty_scope(), display_names: [], needs_unique: [], has_right_full: false, source_name: null, base: BaseNone, star_all: [], star_sources: []))
+    return Ok(CompiledSource(scope: empty_scope(), display_names: [], needs_unique: [], has_right_full: false, source_name: null, base: BaseNone, star_all: [], star_sources: [], subs: []))
   }
   match source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex)) {
-    ast.FromTable(ts) => compile_table_source(ctx, ts, view_stack),
-    ast.FromSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries in FROM are not supported")),
-    ast.FromFunction(fs) => compile_function_source(ctx, fs, left_scope),
-    ast.FromJoin(join) => compile_join_source(ctx, join, view_stack, left_scope != null),
+    ast.FromTable(ts) => compile_table_source(ctx, ts),
+    ast.FromSelect(ss) => compile_from_select_source(ctx, ss),
+    ast.FromFunction(fs) => compile_function_source(ctx, base, fs, left_scope),
+    ast.FromJoin(join) => compile_join_source(ctx, base, join, left_scope != null),
   }
 }
 
@@ -1493,12 +1789,16 @@ pure source_plan_first_aggregate(plan: SourcePlan) -> Str? {
   }
 }
 
-proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore, view_stack: List[Str]) -> Result[QueryPlan, failure.DbError] {
+proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
   if core.windows.len() > 0 {
     return Err(failure.DbError.Unsupported(feature: "named window", message: "WINDOW clause is not supported"))
   }
-  let source = compile_source(ctx, core.source, view_stack, null)?
-  let output = compile_output(ctx, source, core.columns)?
+  let source = compile_source(ctx, 0, core.source, null)?
+  let base_source = source.subs.len()
+  let output = compile_output(ctx, base_source, source, core.columns)?
+  var total_subs = source.subs + output.subs
+  var base = total_subs.len()
+  let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases))
   var sf_aggregate = core.group_by.len() > 0
   for item in output.items {
     match item.source {
@@ -1512,23 +1812,25 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
       return Err(failure.DbError.Sql(message: "HAVING clause on a non-aggregate query"))
     }
     let substituted = substitute_aliases_expr(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
-    validate_expr(substituted, [source.scope], true)?
-    having_expr = substituted
+    let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
+    base += compiled.subs.len()
+    total_subs = total_subs + compiled.subs
+    having_expr = compiled.expr
   }
   var filter_expr: ast.Expr? = null
   if core.filter != null {
     let substituted = substitute_aliases_expr(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
+    let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], sf_aggregate, false)?
+    base += compiled.subs.len()
+    total_subs = total_subs + compiled.subs
     if sf_aggregate {
-      validate_expr(substituted, [source.scope], true)?
-      let found_name = grouping.first_aggregate_name(substituted)
+      let found_name = grouping.first_aggregate_name(compiled.expr)
       if found_name != null {
         let term = found_name ?? ""
         return Err(failure.DbError.Sql(message: f"misuse of aggregate: {term}()"))
       }
-    } else {
-      validate_expr(substituted, [source.scope], false)?
     }
-    filter_expr = substituted
+    filter_expr = compiled.expr
   }
   let source_aggregate = source_plan_first_aggregate(plan_of(source.base))
   if source_aggregate != null {
@@ -1538,7 +1840,9 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
     }
     return Err(failure.DbError.Sql(message: f"misuse of aggregate function {term}()"))
   }
-  let order = compile_order(select.order_by, source.scope, output.columns, output.aliases, output.named_outputs, output.items)?
+  let order = compile_order(alias_ctx, base, select.order_by, source.scope, output.columns, output.aliases, output.named_outputs, output.items)?
+  base += order.subs.len()
+  total_subs = total_subs + order.subs
   if !sf_aggregate {
     for key in order.keys {
       match key.source {
@@ -1583,11 +1887,14 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
         }
       } else {
         let substituted = substitute_aliases_expr(term, source.scope, output.aliases, output.items)?
-        validate_expr(substituted, [source.scope], true)?
-        let info = expr_collation_info(substituted, [source.scope])?
+        let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
+        base += compiled.subs.len()
+        total_subs = total_subs + compiled.subs
+        let full = [source.scope] + ctx.outer_scopes
+        let info = expr_collation_info(compiled.expr, full)?
         let coll = if info.has { info.kind } else { value.Binary }
-        if grouping.expr_has_aggregate(substituted) { group_has_aggregate = true }
-        group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyExpr(substituted), collation: coll)]
+        if grouping.expr_has_aggregate(compiled.expr) { group_has_aggregate = true }
+        group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyExpr(compiled.expr), collation: coll)]
       }
       term_index += 1
     }
@@ -1632,7 +1939,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
       let is_max = lower == "max" and is_minmax
       var distinct_collations: List[value.Collation] = []
       if call.distinct and call.args.len() > 0 {
-        distinct_collations += [result_collation(call.args[0], [source.scope])?]
+        distinct_collations += [result_collation(call.args[0], [source.scope] + ctx.outer_scopes)?]
       }
       var order_specs: List[grouping.OrderSpec] = []
       if !is_minmax {
@@ -1643,7 +1950,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
           } else {
             sort.default_nulls(direction)
           }
-          let info = expr_collation_info(term.expr, [source.scope])?
+          let info = expr_collation_info(term.expr, [source.scope] + ctx.outer_scopes)?
           let coll = if info.has { info.kind } else { value.Binary }
           order_specs += [grouping.OrderSpec(expr: term.expr, collation: coll, direction: direction, nulls: nulls)]
         }
@@ -1733,6 +2040,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
     },
     BaseSystem => PlanSystem,
     BaseView(info) => PlanView(info.inner),
+    BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
     BaseJoin(info) => PlanJoin(info),
   }
@@ -1758,16 +2066,17 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore,
     limits: ctx.limits,
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
+    subqueries: total_subs,
   ))
 }
 
-proc compile_select_with(ctx: CompileContext, select: ast.Select, view_stack: List[Str]) -> Result[QueryPlan, failure.DbError] {
+proc compile_select_with(ctx: CompileContext, select: ast.Select) -> Result[QueryPlan, failure.DbError] {
   let normalized = grouping.strip_select_scalar_distinct(select)
   if normalized.with_clause != null {
     return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
   }
   match normalized.body {
-    ast.Core(core) => compile_core(ctx, normalized, core, view_stack),
+    ast.Core(core) => compile_core(ctx, normalized, core),
     ast.Values(rows) => compile_values(ctx, normalized, rows),
     ast.Compound(_, _, _) => Err(failure.DbError.Unsupported(feature: "compound select", message: "compound SELECT is not supported")),
   }
@@ -1860,8 +2169,855 @@ proc map_table_row(table: schema.Table, raw: List[value.Value], rowid: Int?) -> 
   Ok(out)
 }
 
-pure runtime_of(plan: QueryPlan) -> SourceRuntime {
-  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
+
+pure to_db_error(error: Error) -> failure.DbError {
+  match error {
+    failure.DbError.Sql {message} => failure.DbError.Sql(message: message),
+    failure.DbError.Unsupported {feature, message} => failure.DbError.Unsupported(feature: feature, message: message),
+    failure.DbError.Constraint {kind, message} => failure.DbError.Constraint(kind: kind, message: message),
+    failure.DbError.Mismatch {message} => failure.DbError.Mismatch(message: message),
+    failure.DbError.TooBig {message} => failure.DbError.TooBig(message: message),
+    failure.DbError.Range {message} => failure.DbError.Range(message: message),
+    failure.DbError.Misuse {message} => failure.DbError.Misuse(message: message),
+    failure.DbError.Busy {message} => failure.DbError.Busy(message: message),
+    failure.DbError.BusyRecovery {message} => failure.DbError.BusyRecovery(message: message),
+    failure.DbError.BusySnapshot {message} => failure.DbError.BusySnapshot(message: message),
+    failure.DbError.Locked {message} => failure.DbError.Locked(message: message),
+    failure.DbError.ReadOnly {message} => failure.DbError.ReadOnly(message: message),
+    failure.DbError.Interrupted {message} => failure.DbError.Interrupted(message: message),
+    failure.DbError.SchemaChanged {message} => failure.DbError.SchemaChanged(message: message),
+    failure.DbError.CantOpen {message} => failure.DbError.CantOpen(message: message),
+    failure.DbError.NotADatabase {message} => failure.DbError.NotADatabase(message: message),
+    failure.DbError.Corrupt {page, message} => failure.DbError.Corrupt(page: page, message: message),
+    failure.DbError.Full {message} => failure.DbError.Full(message: message),
+    failure.DbError.Io {operation, message} => failure.DbError.Io(operation: operation, message: message),
+    failure.DbError.ResourceLimit {limit, message} => failure.DbError.ResourceLimit(limit: limit, message: message),
+    else => failure.DbError.Misuse(message: "unclassified stream error"),
+  }
+}
+
+pure truth_to_value(truth: value.Truth) -> value.Value {
+  match truth {
+    value.IsTrue => value.SqlInt(1),
+    value.IsFalse => value.SqlInt(0),
+    value.IsUnknown => value.SqlNull,
+  }
+}
+
+pure comparison_truth(item: value.Value) -> value.Truth {
+  match item {
+    value.SqlInt(1) => value.IsTrue,
+    value.SqlInt(0) => value.IsFalse,
+    else => arithmetic.truth_of(item),
+  }
+}
+
+pure operand_to_qfield(operand: relation.Operand) -> subquery.QField {
+  let name: Str? = if operand.collation != null { subquery.collation_name(operand.collation ?? value.Binary) } else { null }
+  subquery.QField(value: operand.value, affinity: operand.affinity, collation: name, explicit: operand.explicit)
+}
+
+pure qfield_operand(field: subquery.QField) -> Result[relation.Operand, failure.DbError] {
+  let parsed: value.Collation? = if field.collation != null {
+    let kind = parse_collation(field.collation ?? "")?
+    let named: value.Collation? = kind
+    named
+  } else {
+    null
+  }
+  Ok(relation.Operand(value: field.value, affinity: field.affinity, collation: parsed, explicit: field.explicit))
+}
+
+pure plain_field(item: value.Value, affinity: value.Affinity) -> subquery.QField {
+  subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)
+}
+
+pure single_eval(field: subquery.QField) -> subquery.QEval {
+  subquery.QEval(single: true, fields: [field])
+}
+
+pure multi_eval(fields: List[subquery.QField]) -> subquery.QEval {
+  subquery.QEval(single: false, fields: fields)
+}
+
+type SynthState = {columns: List[relation.ScopeColumn], values: List[value.Value], next: Int}
+type SynthExpr = {state: SynthState, expr: ast.Expr}
+type SynthPair = {state: SynthState, left: ast.Expr, right: ast.Expr}
+
+pure synth_name(index: Int) -> Str {
+  f"__xsqlite_synth_{index}__"
+}
+
+pure synth_empty() -> SynthState {
+  SynthState(columns: [], values: [], next: 0)
+}
+
+pure synth_add_field(state: SynthState, field: subquery.QField) -> Result[SynthState, failure.DbError] {
+  let name = synth_name(state.next)
+  if field.collation == null {
+    let column = relation.ScopeColumn(source: null, name: name, affinity: field.affinity, collation: value.Binary, hidden: true, rowid: true)
+    Ok(SynthState(columns: state.columns + [column], values: state.values + [field.value], next: state.next + 1))
+  } else {
+    let parsed = parse_collation(field.collation ?? "")?
+    let column = relation.ScopeColumn(source: null, name: name, affinity: field.affinity, collation: parsed, hidden: true, rowid: false)
+    Ok(SynthState(columns: state.columns + [column], values: state.values + [field.value], next: state.next + 1))
+  }
+}
+
+pure synth_field_ref(field: subquery.QField, index: Int) -> ast.Expr {
+  let base: ast.Expr = ast.Column(ast.ColumnRef(schema: null, table: null, name: synth_name(index), double_quoted: false))
+  if field.explicit and field.collation != null {
+    ast.Collate(base, field.collation ?? "")
+  } else {
+    base
+  }
+}
+
+proc synth_add_eval(state_in: SynthState, evaluated: subquery.QEval, require_single: Bool) -> Result[SynthExpr, failure.DbError] {
+  var state = state_in
+  if evaluated.single or (require_single and evaluated.fields.len() == 1) {
+    let field = if evaluated.fields.len() > 0 { evaluated.fields[0] } else { plain_field(value.SqlNull, value.NoAffinity) }
+    let index = state.next
+    state = synth_add_field(state, field)?
+    Ok(SynthExpr(state: state, expr: synth_field_ref(field, index)))
+  } else {
+    var refs: List[ast.Expr] = []
+    var index = 0
+    while index < evaluated.fields.len() {
+      let field = evaluated.fields[index]
+      let position = state.next
+      state = synth_add_field(state, field)?
+      refs += [synth_field_ref(field, position)]
+      index += 1
+    }
+    Ok(SynthExpr(state: state, expr: ast.RowValue(refs)))
+  }
+}
+
+proc synth_require_single(state_in: SynthState, evaluated: subquery.QEval) -> Result[SynthExpr, failure.DbError] {
+  if !evaluated.single {
+    return Err(failure.DbError.Sql(message: "row value misused"))
+  }
+  let field = if evaluated.fields.len() > 0 { evaluated.fields[0] } else { plain_field(value.SqlNull, value.NoAffinity) }
+  let index = state_in.next
+  let state = synth_add_field(state_in, field)?
+  Ok(SynthExpr(state: state, expr: synth_field_ref(field, index)))
+}
+
+proc synth_add_pair(left_state: SynthState, left: subquery.QEval, right: subquery.QEval, require_left_single: Bool, require_right_single: Bool) -> Result[SynthPair, failure.DbError] {
+  let left_added = if require_left_single { synth_require_single(left_state, left)? } else {
+    var state = left_state
+    if left.single or left.fields.len() == 1 {
+      let field = if left.fields.len() > 0 { left.fields[0] } else { plain_field(value.SqlNull, value.NoAffinity) }
+      let index = state.next
+      state = synth_add_field(state, field)?
+      SynthExpr(state: state, expr: synth_field_ref(field, index))
+    } else {
+      var refs: List[ast.Expr] = []
+      var idx = 0
+      while idx < left.fields.len() {
+        let field = left.fields[idx]
+        let position = state.next
+        state = synth_add_field(state, field)?
+        refs += [synth_field_ref(field, position)]
+        idx += 1
+      }
+      SynthExpr(state: state, expr: ast.RowValue(refs))
+    }
+  }
+  let right_added = if require_right_single { synth_require_single(left_added.state, right)? } else { synth_add_eval(left_added.state, right, false)? }
+  Ok(SynthPair(state: right_added.state, left: left_added.expr, right: right_added.expr))
+}
+
+pure synth_env(state: SynthState, base: relation.Env) -> relation.Env {
+  let scope = relation.Scope(columns: state.columns)
+  relation.Env(scopes: [scope] + base.scopes, rows: [state.values] + base.rows, parameters: base.parameters, facts: base.facts, limits: base.limits)
+}
+
+proc delegate_operand(expr: ast.Expr, base: relation.Env, state: SynthState) -> Result[relation.Operand, failure.DbError] {
+  rel_expr.evaluate(expr, synth_env(state, base), dispatch_function, no_subquery)
+}
+
+proc evaluate_delegated(expr: ast.Expr, base: relation.Env, state: SynthState) -> Result[subquery.QField, failure.DbError] {
+  let operand = delegate_operand(expr, base, state)?
+  Ok(operand_to_qfield(operand))
+}
+
+pure subquery_mode_select(mode: Int) -> ast.Select {
+  let cell: ast.Expr = ast.Literal(value.SqlInt(mode))
+  let rows: List[List[ast.Expr]] = [[cell]]
+  ast.Select(with_clause: null, body: ast.Values(rows), order_by: [], limit: ast.Literal(value.SqlInt(mode)), offset: null)
+}
+
+proc invoke_subquery(entry: SubqueryEntry, mode: Int, environment: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
+  let call_env = SubqueryCallEnv(scopes: environment.scopes, rows: environment.rows, parameters: environment.parameters, facts: environment.facts, limits: environment.limits, subquery_call: SubqueryCall(entry: entry))
+  let runner: relation.QueryRunner = run_subquery
+  runner(subquery_mode_select(mode), call_env, row_limit)
+}
+
+proc subquery_rows(entry: SubqueryEntry, mode: Int, environment: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
+  match entry.body {
+    Precompute(ok, stored_rows, error) => {
+      if !ok {
+        let stored = error ?? failure.DbError.Mismatch(message: "subquery failed")
+        return Err(stored)
+      }
+      Ok(stored_rows)
+    },
+    Live(_) => invoke_subquery(entry, mode, environment, row_limit),
+  }
+}
+
+proc run_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
+  var mode = 0
+  if select.limit != null {
+    match select.limit ?? ast.Literal(value.SqlNull) {
+      ast.Literal(value.SqlInt(code)) => { mode = code },
+      else => {},
+    }
+  }
+  let any_outer: Any = outer
+  let parsed = any_outer.require(SubqueryCallEnvelope)
+  let call = match parsed {
+    Ok(found) => found,
+    Err(_) => { return Err(failure.DbError.Mismatch(message: "invalid subquery call context")) },
+  }
+  match call.subquery_call.entry.body {
+    Precompute(ok, stored_rows, error) => {
+      if !ok {
+        let stored = error ?? failure.DbError.Mismatch(message: "subquery failed")
+        return Err(stored)
+      }
+      Ok(stored_rows)
+    },
+    Live(plan) => {
+      if mode == 0 {
+        collect_scalar_rows(plan, outer.scopes, outer.rows)
+      } else if mode == 1 {
+        let existed = execute_exists_plan(plan, outer.scopes, outer.rows)?
+        var rows: List[List[value.Value]] = []
+        if existed { rows += [[]] }
+        Ok(rows)
+      } else if mode == 2 {
+        collect_in_rows(plan, outer.scopes, outer.rows, row_limit)
+      } else {
+        Err(failure.DbError.Mismatch(message: "unknown subquery mode"))
+      }
+    },
+  }
+}
+
+proc evaluate_marker_scalar(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let marker = subquery.scalar_marker(expr)
+  if marker == null { return Err(failure.DbError.Mismatch(message: "invalid scalar subquery marker")) }
+  let info = marker ?? subquery.ScalarMarker(index: 0, affinity: value.NoAffinity, width: 1)
+  let entry = lookup_subquery_entry(runtime.subqueries, info.index)?
+  let rows = subquery_rows(entry, 0, environment, 1)?
+  let width = entry.columns.len()
+  if width == 1 {
+    var item = value.SqlNull
+    if rows.len() > 0 and rows[0].len() > 0 { item = rows[0][0] }
+    let affinity = if entry.columns.len() > 0 { entry.columns[0].affinity } else { value.NoAffinity }
+    return Ok(single_eval(subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)))
+  }
+  var fields: List[subquery.QField] = []
+  var index = 0
+  while index < width {
+    var item = value.SqlNull
+    if rows.len() > 0 and index < rows[0].len() { item = rows[0][index] }
+    let affinity = if index < entry.columns.len() { entry.columns[index].affinity } else { value.NoAffinity }
+    fields += [subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)]
+    index += 1
+  }
+  Ok(subquery.QEval(single: false, fields: fields))
+}
+
+proc evaluate_marker_exists(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let index = subquery.exists_marker(expr)
+  if index == null { return Err(failure.DbError.Mismatch(message: "invalid exists subquery marker")) }
+  let entry = lookup_subquery_entry(runtime.subqueries, index ?? 0)?
+  let rows = subquery_rows(entry, 1, environment, 1)?
+  let result = if rows.len() > 0 { value.SqlInt(1) } else { value.SqlInt(0) }
+  Ok(single_eval(plain_field(result, value.NoAffinity)))
+}
+
+proc compare_in_row(subject: subquery.QEval, row: List[value.Value], columns: List[ColumnMeta], base_env: relation.Env) -> Result[value.Truth, failure.DbError] {
+  var state = synth_empty()
+  let left_added = synth_add_eval(state, subject, false)?
+  state = left_added.state
+  var right_fields: List[subquery.QField] = []
+  var index = 0
+  while index < row.len() {
+    let affinity = if index < columns.len() { columns[index].affinity } else { value.NoAffinity }
+    let collation_name = if index < columns.len() { subquery.collation_name(columns[index].collation) } else { "BINARY" }
+    right_fields += [subquery.QField(value: row[index], affinity: affinity, collation: collation_name, explicit: false)]
+    index += 1
+  }
+  let right_eval = if subject.single {
+    if right_fields.len() > 0 { single_eval(right_fields[0]) } else { single_eval(plain_field(value.SqlNull, value.NoAffinity)) }
+  } else {
+    multi_eval(right_fields)
+  }
+  let right_added = synth_add_eval(state, right_eval, false)?
+  state = right_added.state
+  let comparison = ast.Binary(ast.Equal, left_added.expr, right_added.expr)
+  let operand = delegate_operand(comparison, base_env, state)?
+  Ok(comparison_truth(operand.value))
+}
+
+proc evaluate_marker_in(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let marker = subquery.in_marker(expr)
+  if marker == null { return Err(failure.DbError.Mismatch(message: "invalid IN subquery marker")) }
+  let info = marker ?? subquery.InMarker(subject: ast.Literal(value.SqlNull), index: 0, negated: false, collation: null)
+  let entry = lookup_subquery_entry(runtime.subqueries, info.index)?
+  let subject = eval_query_expr(info.subject, environment, runtime)?
+  let rows = subquery_rows(entry, 2, environment, runtime.limits.sort_rows)?
+  let expected = if subject.single { 1 } else { subject.fields.len() }
+  var index = 0
+  while index < rows.len() {
+    if rows[index].len() != expected {
+      return Err(failure.DbError.Sql(message: f"sub-select returns {rows[index].len()} columns - expected {expected}"))
+    }
+    index += 1
+  }
+  var matched = false
+  var saw_unknown = false
+  index = 0
+  while index < rows.len() {
+    let truth = compare_in_row(subject, rows[index], entry.columns, environment)?
+    if truth == value.IsTrue {
+      matched = true
+      break
+    }
+    if truth == value.IsUnknown { saw_unknown = true }
+    index += 1
+  }
+  var base_truth = value.IsFalse
+  if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
+  let final_truth = if info.negated { arithmetic.not_truth(base_truth) } else { base_truth }
+  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: info.collation, explicit: info.collation != null)))
+}
+
+pure logical_literal_leaf(expr: ast.Expr) -> Bool {
+  match expr {
+    ast.Unary(ast.Negate, inner) => logical_literal_leaf(inner),
+    ast.Unary(ast.Identity, inner) => logical_literal_leaf(inner),
+    ast.Literal(item) => match item {
+      value.SqlInt(_) => true,
+      value.SqlReal(_) => true,
+      value.SqlText(_) => true,
+      value.SqlBlob(_) => true,
+      else => false,
+    },
+    else => false,
+  }
+}
+
+pure logical_always_truth(expr: ast.Expr) -> Int? {
+  match expr {
+    ast.Boolean(flag) => if flag { 1 } else { 0 },
+    ast.Literal(item) => match item {
+      value.SqlInt(integer) => if integer >= -2147483648 and integer <= 2147483647 {
+        if integer != 0 { 1 } else { 0 }
+      } else {
+        null
+      },
+      else => null,
+    },
+    ast.Unary(ast.IsNullTest, inner) => if logical_literal_leaf(inner) { 0 } else { null },
+    ast.Unary(ast.NotNullTest, inner) => if logical_literal_leaf(inner) { 1 } else { null },
+    ast.Binary(ast.Is, left, right) => match right {
+      ast.Literal(value.SqlNull) => if logical_literal_leaf(left) { 0 } else { null },
+      else => null,
+    },
+    ast.Binary(ast.IsNot, left, right) => match right {
+      ast.Literal(value.SqlNull) => if logical_literal_leaf(left) { 1 } else { null },
+      else => null,
+    },
+    else => null,
+  }
+}
+
+pure logical_simplify_pair(is_and: Bool, left: ast.Expr, right: ast.Expr) -> ast.Expr {
+  let left_truth = logical_always_truth(left)
+  let right_truth = logical_always_truth(right)
+  if left_truth == 1 or right_truth == 0 {
+    if is_and { right } else { left }
+  } else if right_truth == 1 or left_truth == 0 {
+    if is_and { left } else { right }
+  } else if is_and {
+    ast.Binary(ast.LogicalAnd, left, right)
+  } else {
+    ast.Binary(ast.LogicalOr, left, right)
+  }
+}
+
+pure logical_simplify(expr: ast.Expr) -> ast.Expr {
+  match expr {
+    ast.Binary(op, left, right) => match op {
+      ast.LogicalAnd => logical_simplify_pair(true, logical_simplify(left), logical_simplify(right)),
+      ast.LogicalOr => logical_simplify_pair(false, logical_simplify(left), logical_simplify(right)),
+      else => expr,
+    },
+    else => expr,
+  }
+}
+
+proc evaluate_logical_expr(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let is_and = match op { ast.LogicalAnd => true, else => false }
+  let original = ast.Binary(op, left, right)
+  let meta = subquery.syntactic_collation(original)
+  let simplified = logical_simplify(original)
+  match simplified {
+    ast.Binary(op2, left2, right2) => {
+      let is_and2 = match op2 { ast.LogicalAnd => true, else => false }
+      let left_has = subquery.contains_marker(left2)
+      let right_has = subquery.contains_marker(right2)
+      var left_truth = value.IsUnknown
+      var right_truth = value.IsUnknown
+      var left_value = value.SqlNull
+      var right_value = value.SqlNull
+      if left_has and !right_has {
+        let right_eval = eval_query_expr(right2, environment, runtime)?
+        let right_item = synth_require_single(synth_empty(), right_eval)?
+        right_truth = arithmetic.truth_of(right_item.state.values[0])
+        if is_and2 and right_truth == value.IsFalse {
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        }
+        if !is_and2 and right_truth == value.IsTrue {
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        }
+        let left_eval = eval_query_expr(left2, environment, runtime)?
+        let left_item = synth_require_single(synth_empty(), left_eval)?
+        left_truth = arithmetic.truth_of(left_item.state.values[0])
+      } else {
+        let left_eval = eval_query_expr(left2, environment, runtime)?
+        let left_item = synth_require_single(synth_empty(), left_eval)?
+        left_value = left_item.state.values[0]
+        left_truth = arithmetic.truth_of(left_value)
+        if is_and2 and left_truth == value.IsFalse {
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        }
+        if !is_and2 and left_truth == value.IsTrue {
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        }
+        let right_eval = eval_query_expr(right2, environment, runtime)?
+        let right_item = synth_require_single(synth_empty(), right_eval)?
+        right_value = right_item.state.values[0]
+        right_truth = arithmetic.truth_of(right_value)
+        let _ = right_value
+      }
+      let combined = if is_and2 { arithmetic.and_truth(left_truth, right_truth) } else { arithmetic.or_truth(left_truth, right_truth) }
+      return Ok(single_eval(subquery.QField(value: truth_to_value(combined), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    },
+    else => {
+      let evaluated = eval_query_expr(simplified, environment, runtime)?
+      let item = synth_require_single(synth_empty(), evaluated)?
+      let raw = item.state.values[0]
+      let truth = arithmetic.truth_of(raw)
+      return Ok(single_eval(subquery.QField(value: truth_to_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    },
+  }
+}
+
+proc eval_binary_q(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  match op {
+    ast.LogicalAnd => return evaluate_logical_expr(op, left, right, environment, runtime),
+    ast.LogicalOr => return evaluate_logical_expr(op, left, right, environment, runtime),
+    else => {},
+  }
+  if op == ast.Is or op == ast.IsNot {
+    let truth_flag = subquery.truth_literal(right)
+    if truth_flag != null {
+      let left_eval = eval_query_expr(left, environment, runtime)?
+      let left_item = synth_require_single(synth_empty(), left_eval)?
+      let left_field = left_eval.fields[0]
+      let expected_true = truth_flag ?? false
+      let left_truth = arithmetic.truth_of(left_field.value)
+      let matched = if expected_true { left_truth == value.IsTrue } else { left_truth == value.IsFalse }
+      let answer = if op == ast.IsNot { !matched } else { matched }
+      let meta: Str? = if left_field.explicit { left_field.collation } else { null }
+      let result = if answer { value.SqlInt(1) } else { value.SqlInt(0) }
+      return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    }
+  }
+  let left_eval = eval_query_expr(left, environment, runtime)?
+  let right_eval = eval_query_expr(right, environment, runtime)?
+  let pair = synth_add_pair(synth_empty(), left_eval, right_eval, false, false)?
+  let field = evaluate_delegated(ast.Binary(op, pair.left, pair.right), environment, pair.state)?
+  Ok(single_eval(field))
+}
+
+proc eval_pattern_q(test: ast.PatternTest, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  var state = synth_empty()
+  let pattern_eval = eval_query_expr(test.pattern, environment, runtime)?
+  let pattern_added = synth_require_single(state, pattern_eval)?
+  state = pattern_added.state
+  let subject_eval = eval_query_expr(test.subject, environment, runtime)?
+  let subject_added = synth_require_single(state, subject_eval)?
+  state = subject_added.state
+  var escape_expr: ast.Expr? = null
+  if test.escape != null {
+    let escape_eval = eval_query_expr(test.escape ?? ast.Literal(value.SqlNull), environment, runtime)?
+    let escape_added = synth_require_single(state, escape_eval)?
+    state = escape_added.state
+    escape_expr = escape_added.expr
+  }
+  let rebuilt = ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject_added.expr, pattern: pattern_added.expr, escape: escape_expr))
+  let field = evaluate_delegated(rebuilt, environment, state)?
+  Ok(single_eval(field))
+}
+
+proc eval_between_q(range: ast.RangeTest, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let subject_eval = eval_query_expr(range.subject, environment, runtime)?
+  let low_eval = eval_query_expr(range.low, environment, runtime)?
+  let high_eval = eval_query_expr(range.high, environment, runtime)?
+  var state = synth_empty()
+  let subject_added = synth_add_eval(state, subject_eval, false)?
+  state = subject_added.state
+  let low_added = synth_add_eval(state, low_eval, false)?
+  state = low_added.state
+  let high_added = synth_add_eval(state, high_eval, false)?
+  state = high_added.state
+  let rebuilt = ast.Between(ast.RangeTest(negated: range.negated, subject: subject_added.expr, low: low_added.expr, high: high_added.expr))
+  let field = evaluate_delegated(rebuilt, environment, state)?
+  Ok(single_eval(field))
+}
+
+proc eval_in_list_q(test: ast.InTest, items: List[ast.Expr], original: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let meta = subquery.syntactic_collation(original)
+  if items.len() == 0 {
+    let result = if test.negated { value.SqlInt(1) } else { value.SqlInt(0) }
+    return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  }
+  let subject_eval = eval_query_expr(test.subject, environment, runtime)?
+  var matched = false
+  var saw_unknown = false
+  var index = 0
+  while index < items.len() {
+    let item_eval = eval_query_expr(items[index], environment, runtime)?
+    var state = synth_empty()
+    let subject_added = synth_add_eval(state, subject_eval, false)?
+    state = subject_added.state
+    let item_added = synth_add_eval(state, item_eval, false)?
+    state = item_added.state
+    let rebuilt = ast.In(ast.InTest(negated: false, subject: subject_added.expr, source: ast.InList([item_added.expr])))
+    let operand = delegate_operand(rebuilt, environment, state)?
+    let truth = comparison_truth(operand.value)
+    if truth == value.IsTrue {
+      matched = true
+      break
+    }
+    if truth == value.IsUnknown { saw_unknown = true }
+    index += 1
+  }
+  var base_truth = value.IsFalse
+  if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
+  let final_truth = if test.negated { arithmetic.not_truth(base_truth) } else { base_truth }
+  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+}
+
+proc eval_case_q(node: ast.CaseExpr, original: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let meta = subquery.syntactic_collation(original)
+  var subject_eval = single_eval(plain_field(value.SqlNull, value.NoAffinity))
+  var has_subject = false
+  if node.subject != null {
+    subject_eval = eval_query_expr(node.subject ?? ast.Literal(value.SqlNull), environment, runtime)?
+    has_subject = true
+  }
+  var arm_index = 0
+  while arm_index < node.arms.len() {
+    let arm = node.arms[arm_index]
+    let condition_eval = eval_query_expr(arm.condition, environment, runtime)?
+    var matched = false
+    if has_subject {
+      let pair = synth_add_pair(synth_empty(), subject_eval, condition_eval, false, false)?
+      let comparison = ast.Binary(ast.Equal, pair.left, pair.right)
+      let operand = delegate_operand(comparison, environment, pair.state)?
+      matched = comparison_truth(operand.value) == value.IsTrue
+    } else {
+      let item = synth_require_single(synth_empty(), condition_eval)?
+      matched = arithmetic.truth_of(item.state.values[0]) == value.IsTrue
+    }
+    if matched {
+      let chosen = eval_query_expr(arm.result, environment, runtime)?
+      let chosen_item = synth_require_single(synth_empty(), chosen)?
+      let value_in = chosen_item.state.values[0]
+      return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    }
+    arm_index += 1
+  }
+  if node.otherwise != null {
+    let chosen = eval_query_expr(node.otherwise ?? ast.Literal(value.SqlNull), environment, runtime)?
+    let chosen_item = synth_require_single(synth_empty(), chosen)?
+    let value_in = chosen_item.state.values[0]
+    return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  }
+  Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+}
+
+proc eval_lazy_function_q(lowered: Str, call: ast.FunctionCall, meta: Str?, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  if lowered == "coalesce" {
+    if call.args.len() < 2 {
+      return Err(failure.DbError.Sql(message: "wrong number of arguments to function " + call.name + "()"))
+    }
+    var index = 0
+    while index < call.args.len() {
+      let item = eval_query_expr(call.args[index], environment, runtime)?
+      let single = synth_require_single(synth_empty(), item)?
+      let value_in = single.state.values[0]
+      let is_null = match value_in {
+        value.SqlNull => true,
+        value.SqlReal(real_value) => number.real_is_nan(real_value),
+        else => false,
+      }
+      if !is_null {
+        return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      }
+      index += 1
+    }
+    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  }
+  if lowered == "ifnull" {
+    if call.args.len() != 2 {
+      return Err(failure.DbError.Sql(message: "wrong number of arguments to function " + call.name + "()"))
+    }
+    let first = eval_query_expr(call.args[0], environment, runtime)?
+    let first_item = synth_require_single(synth_empty(), first)?
+    let first_value = first_item.state.values[0]
+    let first_null = match first_value {
+      value.SqlNull => true,
+      value.SqlReal(real_value) => number.real_is_nan(real_value),
+      else => false,
+    }
+    if !first_null {
+      return Ok(single_eval(subquery.QField(value: first_value, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    }
+    let second = eval_query_expr(call.args[1], environment, runtime)?
+    let second_item = synth_require_single(synth_empty(), second)?
+    return Ok(single_eval(subquery.QField(value: second_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  }
+  if lowered == "iif" or lowered == "if" {
+    if call.args.len() < 2 {
+      return Err(failure.DbError.Sql(message: "wrong number of arguments to function " + call.name + "()"))
+    }
+    var index = 0
+    while index + 1 < call.args.len() {
+      let condition = eval_query_expr(call.args[index], environment, runtime)?
+      let condition_item = synth_require_single(synth_empty(), condition)?
+      if arithmetic.truth_of(condition_item.state.values[0]) == value.IsTrue {
+        let chosen = eval_query_expr(call.args[index + 1], environment, runtime)?
+        let chosen_item = synth_require_single(synth_empty(), chosen)?
+        return Ok(single_eval(subquery.QField(value: chosen_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      }
+      index += 2
+    }
+    if index < call.args.len() {
+      let fallback = eval_query_expr(call.args[index], environment, runtime)?
+      let fallback_item = synth_require_single(synth_empty(), fallback)?
+      return Ok(single_eval(subquery.QField(value: fallback_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    }
+    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  }
+  Err(failure.DbError.Mismatch(message: "not a lazy function"))
+}
+
+proc eval_function_q(call: ast.FunctionCall, original: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  if subquery.scalar_marker(original) != null { return evaluate_marker_scalar(original, environment, runtime) }
+  if subquery.exists_marker(original) != null { return evaluate_marker_exists(original, environment, runtime) }
+  if subquery.in_marker(original) != null { return evaluate_marker_in(original, environment, runtime) }
+  if call.distinct or call.star or call.order_by.len() > 0 or call.filter != null or call.over != null {
+    return Err(failure.DbError.Unsupported(feature: "aggregate or window function", message: "function call is not a scalar expression"))
+  }
+  let lowered = ascii_fold(call.name)
+  let meta = subquery.first_explicit(call.args)
+  if lowered == "coalesce" or lowered == "ifnull" or lowered == "iif" or lowered == "if" {
+    return eval_lazy_function_q(lowered, call, meta, environment, runtime)
+  }
+  var operands: List[relation.Operand] = []
+  var arg_index = 0
+  while arg_index < call.args.len() {
+    let evaluated = eval_query_expr(call.args[arg_index], environment, runtime)?
+    let item = synth_require_single(synth_empty(), evaluated)?
+    let field = evaluated.fields[0]
+    let _ = item
+    operands += [qfield_operand(field)?]
+    arg_index += 1
+  }
+  match dispatch_function(lowered, operands, environment.facts) {
+    Ok(result_opt) => {
+      if result_opt == null {
+        return Err(failure.DbError.Sql(message: "no such function: " + call.name))
+      }
+      return Ok(single_eval(subquery.QField(value: result_opt ?? value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    },
+    Err(error_value) => return Err(error_value),
+  }
+}
+
+proc eval_query_expr(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  match expr {
+    ast.RowValue(items) => {
+      var fields: List[subquery.QField] = []
+      var index = 0
+      while index < items.len() {
+        let evaluated = eval_query_expr(items[index], environment, runtime)?
+        if !evaluated.single or evaluated.fields.len() != 1 {
+          return Err(failure.DbError.Sql(message: "row value misused"))
+        }
+        fields += [evaluated.fields[0]]
+        index += 1
+      }
+      return Ok(subquery.QEval(single: false, fields: fields))
+    },
+    else => {},
+  }
+  if !subquery.contains_marker(expr) {
+    let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
+    return Ok(single_eval(operand_to_qfield(operand)))
+  }
+  match expr {
+    ast.Unary(op, inner) => {
+      let evaluated = eval_query_expr(inner, environment, runtime)?
+      let item = synth_require_single(synth_empty(), evaluated)?
+      let field = evaluate_delegated(ast.Unary(op, item.expr), environment, item.state)?
+      Ok(single_eval(field))
+    },
+    ast.Binary(op, left, right) => eval_binary_q(op, left, right, environment, runtime),
+    ast.Pattern(test) => eval_pattern_q(test, environment, runtime),
+    ast.Between(range) => eval_between_q(range, environment, runtime),
+    ast.In(test) => {
+      match test.source {
+        ast.InList(items) => eval_in_list_q(test, items, expr, environment, runtime),
+        ast.InSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subquery was not compiled")),
+        ast.InTable(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subquery was not compiled")),
+      }
+    },
+    ast.Collate(inner, name) => {
+      let evaluated = eval_query_expr(inner, environment, runtime)?
+      let item = synth_require_single(synth_empty(), evaluated)?
+      let _ = item
+      let field = evaluated.fields[0]
+      Ok(single_eval(subquery.QField(value: field.value, affinity: field.affinity, collation: name, explicit: true)))
+    },
+    ast.Cast(inner, declared) => {
+      let evaluated = eval_query_expr(inner, environment, runtime)?
+      let item = synth_require_single(synth_empty(), evaluated)?
+      let field = evaluate_delegated(ast.Cast(item.expr, declared), environment, item.state)?
+      Ok(single_eval(field))
+    },
+    ast.Case(node) => eval_case_q(node, expr, environment, runtime),
+    ast.Function(call) => eval_function_q(call, expr, environment, runtime),
+    ast.Exists(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subquery was not compiled")),
+    ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subquery was not compiled")),
+    ast.Raise(_, _) => Err(failure.DbError.Sql(message: "RAISE() may only be used within a trigger-program")),
+    else => Err(failure.DbError.Unsupported(feature: "subquery", message: "unexpected expression")),
+  }
+}
+
+proc evaluate_expr_scalar(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
+  let evaluated = eval_query_expr(expr, environment, runtime)?
+  if !evaluated.single {
+    return Err(failure.DbError.Sql(message: "row value misused"))
+  }
+  if evaluated.fields.len() == 0 { return Ok(value.SqlNull) }
+  Ok(evaluated.fields[0].value)
+}
+
+proc lookup_subquery_entry(entries: List[SubqueryEntry], index: Int) -> Result[SubqueryEntry, failure.DbError] {
+  if index < 0 or index >= entries.len() {
+    return Err(failure.DbError.Mismatch(message: "subquery plan index out of range"))
+  }
+  Ok(entries[index])
+}
+
+proc collect_scalar_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[List[List[value.Value]], failure.DbError] {
+  var rows: List[List[value.Value]] = []
+  let attempt = try {
+    for row in execute_plan(plan, outer_scopes, outer_rows) {
+      rows += [row]
+      break
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => Ok(rows),
+    Err(error) => Err(to_db_error(error)),
+  }
+}
+
+proc collect_in_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
+  var rows: List[List[value.Value]] = []
+  let attempt = try {
+    for row in execute_plan(plan, outer_scopes, outer_rows) {
+      if rows.len() >= limit {
+        return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"subquery would hold {limit + 1} rows, exceeding the limit of {limit}"))
+      }
+      rows += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => Ok(rows),
+    Err(error) => Err(to_db_error(error)),
+  }
+}
+
+proc compile_nested_plan(ctx: CompileContext, select: ast.Select, outer_scopes: List[relation.Scope]) -> Result[QueryPlan, failure.DbError] {
+  let child_depth = ctx.depth + 1
+  if child_depth > ctx.limits.expression_depth {
+    return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
+  }
+  let child = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: outer_scopes, depth: child_depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases)
+  compile_select_with(child, select)
+}
+
+proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes: List[relation.Scope], kind: SubqueryKind) -> Result[SubqueryEntry, failure.DbError] {
+  let plan = compile_nested_plan(ctx, select, outer_scopes)?
+  if ctx.probe {
+    return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null)))
+  }
+  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [])
+  let probe_ok = match compile_select_with(probe_ctx, select) {
+    Ok(_) => true,
+    Err(_) => false,
+  }
+  if !probe_ok {
+    return Ok(SubqueryEntry(columns: plan.columns, body: Live(plan)))
+  }
+  let live_entry = SubqueryEntry(columns: plan.columns, body: Live(plan))
+  let compile_env = relation.Env(scopes: [], rows: [], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
+  let mode = match kind {
+    SubqueryScalar => 0,
+    SubqueryExists => 1,
+    SubqueryIn => 2,
+  }
+  let limit = if kind == SubqueryIn { ctx.limits.sort_rows } else { 1 }
+  match invoke_subquery(live_entry, mode, compile_env, limit) {
+    Ok(rows) => {
+      var stored_rows = rows
+      if kind == SubqueryExists {
+        stored_rows = []
+        if rows.len() > 0 { stored_rows += [[]] }
+      }
+      Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, stored_rows, null)))
+    },
+    Err(error) => Ok(SubqueryEntry(columns: plan.columns, body: Precompute(false, [], error))),
+  }
+}
+
+proc evaluate_compiled_constant(ctx: CompileContext, expr: ast.Expr, subs_in: List[SubqueryEntry]) -> Result[value.Value, failure.DbError] {
+  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [])
+  let env = relation.Env(scopes: [empty_scope()], rows: [[]], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
+  evaluate_expr_scalar(expr, env, runtime)
+}
+
+pure runtime_of(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> SourceRuntime {
+  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows)
+}
+
+pure plan_env(scopes: List[relation.Scope], split_rows: List[List[value.Value]], parameters: List[value.Value], runtime: SourceRuntime) -> relation.Env {
+  relation.Env(scopes: scopes + runtime.outer_scopes, rows: split_rows + runtime.outer_rows, parameters: parameters, facts: runtime.facts, limits: runtime.limits)
 }
 
 pure null_values(count: Int) -> List[value.Value] {
@@ -1884,17 +3040,17 @@ pure check_join_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, 
 proc join_candidate_matches(plan: JoinPlan, runtime: SourceRuntime, left_row: List[value.Value], right_row: List[value.Value], combined_row: List[value.Value]) -> Result[Bool, failure.DbError] {
   if plan.using_expr != null {
     let values = join_layout.using_values(plan.layout, left_row, right_row)
-    let env = relation.Env(scopes: [plan.using_scope], rows: [values], parameters: runtime.parameters, facts: runtime.facts, limits: runtime.limits)
-    let operand = rel_expr.evaluate(plan.using_expr ?? ast.Literal(value.SqlNull), env, dispatch_function, no_subquery)?
-    if arithmetic.truth_of(operand.value) != value.IsTrue {
+    let env = plan_env([plan.using_scope], [values], runtime.parameters, runtime)
+    let result = evaluate_expr_scalar(plan.using_expr ?? ast.Literal(value.SqlNull), env, runtime)?
+    if arithmetic.truth_of(result) != value.IsTrue {
       return Ok(false)
     }
   }
   if plan.on != null {
     let env_rows = env_split_rows(plan.on_env, combined_row)
-    let env = relation.Env(scopes: plan.on_env.scopes, rows: env_rows, parameters: runtime.parameters, facts: runtime.facts, limits: runtime.limits)
-    let operand = rel_expr.evaluate(plan.on ?? ast.Literal(value.SqlNull), env, dispatch_function, no_subquery)?
-    if arithmetic.truth_of(operand.value) != value.IsTrue {
+    let env = plan_env(plan.on_env.scopes, env_rows, runtime.parameters, runtime)
+    let result = evaluate_expr_scalar(plan.on ?? ast.Literal(value.SqlNull), env, runtime)?
+    if arithmetic.truth_of(result) != value.IsTrue {
       return Ok(false)
     }
   }
@@ -1903,15 +3059,15 @@ proc join_candidate_matches(plan: JoinPlan, runtime: SourceRuntime, left_row: Li
 
 stream function_rows(info: FunctionPlan, runtime: SourceRuntime, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   if info.name == "json_each" and info.args.len() > 0 {
-    let env = relation.Env(scopes: outer_scopes, rows: outer_rows, parameters: runtime.parameters, facts: runtime.facts, limits: runtime.limits)
-    let input = rel_expr.evaluate(info.args[0], env, dispatch_function, no_subquery)?
+    let env = plan_env(outer_scopes, outer_rows, runtime.parameters, runtime)
+    let input = evaluate_expr_scalar(info.args[0], env, runtime)?
     var path_value: value.Value = value.SqlText(bytes.from_text("$"))
     if info.args.len() == 2 {
-      let path_operand = rel_expr.evaluate(info.args[1], env, dispatch_function, no_subquery)?
-      path_value = path_operand.value
+      let path_value_in = evaluate_expr_scalar(info.args[1], env, runtime)?
+      path_value = path_value_in
     }
     var rowid = 0
-    for row in fn_json.each(input.value, path_value) {
+    for row in fn_json.each(input, path_value) {
       var values = row
       values += [value.SqlInt(rowid)]
       yield values
@@ -2064,7 +3220,12 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
       }
     },
     PlanView(inner) => {
-      for row in execute_plan(inner) {
+      for row in execute_plan(inner, [], []) {
+        yield row
+      }
+    },
+    PlanSubquery(inner) => {
+      for row in execute_plan(inner, runtime.outer_scopes, runtime.outer_rows) {
         yield row
       }
     },
@@ -2081,13 +3242,13 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
   }
 }
 
-stream source_rows(plan: QueryPlan) -> Stream[List[value.Value]] {
-  for row in source_plan_rows(plan.source, runtime_of(plan), [], []) {
+stream source_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  for row in source_plan_rows(plan.source, runtime, [], []) {
     yield row
   }
 }
 
-stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[List[value.Value]] {
+stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   if plan.filter == null {
     for row in rows {
       yield row
@@ -2096,59 +3257,57 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[L
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
     for row in rows {
       let split_rows = env_split_rows(plan.source_env, row)
-      let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-      let operand = rel_expr.evaluate(filter_expr, env, dispatch_function, no_subquery)?
-      if arithmetic.truth_of(operand.value) == value.IsTrue {
+      let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+      let result = evaluate_expr_scalar(filter_expr, env, runtime)?
+      if arithmetic.truth_of(result) == value.IsTrue {
         yield row
       }
     }
   }
 }
 
-proc evaluate_output(item: OutputItem, source_row: List[value.Value], plan: QueryPlan) -> Result[value.Value, failure.DbError] {
+proc evaluate_output(item: OutputItem, source_row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
   match item.source {
     OutputColumn(index) => Ok(source_row[index]),
     OutputCompute(expr) => {
       let env_rows = env_split_rows(plan.source_env, source_row)
-      let env = relation.Env(scopes: plan.source_env.scopes, rows: env_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-      let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-      Ok(operand.value)
+      let env = plan_env(plan.source_env.scopes, env_rows, plan.parameters, runtime)
+      evaluate_expr_scalar(expr, env, runtime)
     },
     OutputGroupKey(_) => Err(failure.DbError.Mismatch(message: "group key outside a grouped query")),
   }
 }
 
-stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[List[value.Value]] {
+stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   for row in rows {
     var output: List[value.Value] = []
     for item in plan.output {
-      output += [evaluate_output(item, row, plan)?]
+      output += [evaluate_output(item, row, plan, runtime)?]
     }
     yield output
   }
 }
 
-proc evaluate_order_key(key: OrderKeyPlan, output: List[value.Value], source_row: List[value.Value], plan: QueryPlan) -> Result[value.Value, failure.DbError] {
+proc evaluate_order_key(key: OrderKeyPlan, output: List[value.Value], source_row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
   match key.source {
     OrderOutput(index) => Ok(output[index]),
     OrderExpression(expr) => {
       let split_rows = env_split_rows(plan.source_env, source_row)
-      let env = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-      let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-      Ok(operand.value)
+      let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+      evaluate_expr_scalar(expr, env, runtime)
     },
   }
 }
 
-stream extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[List[value.Value]] {
+stream extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   for row in rows {
     var output: List[value.Value] = []
     for item in plan.output {
-      output += [evaluate_output(item, row, plan)?]
+      output += [evaluate_output(item, row, plan, runtime)?]
     }
     var extended = output
     for key in plan.order_keys {
-      extended += [evaluate_order_key(key, output, row, plan)?]
+      extended += [evaluate_order_key(key, output, row, plan, runtime)?]
     }
     yield extended
   }
@@ -2237,16 +3396,372 @@ pure extended_parameters(plan: QueryPlan, values: List[value.Value]) -> List[val
   out
 }
 
-stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -> Stream[List[value.Value]] {
+pure keys_equal(left: List[value.Value], right: List[value.Value], keys: List[grouping.GroupKeyPlan]) -> Bool {
+  var index = 0
+  while index < keys.len() {
+    if value_compare.compare_values(left[index], right[index], keys[index].collation) != 0 { return false }
+    index += 1
+  }
+  true
+}
+
+pure tuple_seen(seen: List[List[value.Value]], values: List[value.Value], collations: List[value.Collation]) -> Bool {
+  for previous in seen {
+    if previous.len() == values.len() {
+      var equal = true
+      var index = 0
+      while index < values.len() {
+        let collation = if index < collations.len() { collations[index] } else { value.Binary }
+        if value_compare.compare_values(previous[index], values[index], collation) != 0 {
+          equal = false
+        }
+        index += 1
+      }
+      if equal { return true }
+    }
+  }
+  false
+}
+
+pure is_null_item(item: value.Value) -> Bool {
+  match item {
+    value.SqlNull => true,
+    value.SqlReal(real_value) => number.real_is_nan(real_value),
+    else => false,
+  }
+}
+
+pure compare_order_value(left: value.Value, right: value.Value, spec: grouping.OrderSpec) -> Int {
+  let left_null = is_null_item(left)
+  let right_null = is_null_item(right)
+  if left_null or right_null {
+    if left_null and right_null { return 0 }
+    let nulls_first = match spec.nulls {
+      sort.NullsFirst => true,
+      sort.NullsLast => false,
+    }
+    if left_null { if nulls_first { return -1 } else { return 1 } }
+    if nulls_first { return 1 } else { return -1 }
+  }
+  let order = value_compare.compare_values(left, right, spec.collation)
+  if order == 0 { return 0 }
+  let signed = if order < 0 { -1 } else { 1 }
+  match spec.direction {
+    sort.Ascending => signed,
+    sort.Descending => 0 - signed,
+  }
+}
+
+pure compare_order_rows(left: List[value.Value], right: List[value.Value], specs: List[grouping.OrderSpec]) -> Int {
+  var index = 0
+  while index < specs.len() {
+    let order = compare_order_value(left[index], right[index], specs[index])
+    if order != 0 { return order }
+    index += 1
+  }
+  0
+}
+
+pure merge_order_rows(left: List[List[value.Value]], right: List[List[value.Value]], specs: List[grouping.OrderSpec]) -> List[List[value.Value]] {
+  var merged: List[List[value.Value]] = []
+  var left_index = 0
+  var right_index = 0
+  while left_index < left.len() and right_index < right.len() {
+    if compare_order_rows(left[left_index], right[right_index], specs) <= 0 {
+      merged += [left[left_index]]
+      left_index += 1
+    } else {
+      merged += [right[right_index]]
+      right_index += 1
+    }
+  }
+  while left_index < left.len() { merged += [left[left_index]]; left_index += 1 }
+  while right_index < right.len() { merged += [right[right_index]]; right_index += 1 }
+  merged
+}
+
+pure order_rows_stable(rows: List[List[value.Value]], specs: List[grouping.OrderSpec]) -> List[List[value.Value]] {
+  if rows.len() <= 1 { return rows }
+  let middle = rows.len() / 2
+  let left = order_rows_stable(rows[..middle], specs)
+  let right = order_rows_stable(rows[middle..], specs)
+  merge_order_rows(left, right, specs)
+}
+
+pure plan_has_needcoll(plan: grouping.GroupPlan) -> Bool {
+  for item in plan.aggregates {
+    if item.is_minmax { return true }
+  }
+  false
+}
+
+pure plan_has_unfiltered_minmax(plan: grouping.GroupPlan) -> Bool {
+  for item in plan.aggregates {
+    if item.is_minmax and item.filter == null { return true }
+  }
+  false
+}
+
+pure check_group_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
+  if held >= limits.sort_rows {
+    return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"group by would hold {held + 1} rows, exceeding the limit of {limits.sort_rows}"))
+  }
+  Ok(())
+}
+
+pure check_buffer_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
+  if held >= limits.sort_rows {
+    return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"aggregate would hold {held + 1} rows, exceeding the limit of {limits.sort_rows}"))
+  }
+  Ok(())
+}
+
+proc start_runners(plan: grouping.GroupPlan) -> Result[List[Runner], failure.DbError] {
+  var runners: List[Runner] = []
+  for ap in plan.aggregates {
+    match aggregate.start(ap.call.name, ap.call.args.len()) {
+      Err(error_value) => return Err(error_value),
+      Ok(state_value) => {
+        if state_value != null {
+          runners += [Runner(plan: ap, state: state_value, seen: [], pending: [], best: value.SqlNull, has_best: false)]
+        } else {
+          return Err(failure.DbError.Mismatch(message: "aggregate lookup returned no state"))
+        }
+      },
+    }
+  }
+  Ok(runners)
+}
+
+proc step_group_row(group_in: GroupAccum, source_row: List[value.Value], environment: relation.Env, use_first_row_flag: Bool, plan: grouping.GroupPlan, runtime: SourceRuntime, buffered_in: Int) -> Result[StepResult, failure.DbError] {
+  let first_row = group_in.row_count == 0
+  let reg_acc = if first_row { false } else { true }
+  var reg_hit = group_in.reg_hit
+  var buffered = buffered_in
+  var next_runners: List[Runner] = []
+  var index = 0
+  while index < group_in.runners.len() {
+    let runner = group_in.runners[index]
+    let ap = plan.aggregates[index]
+    var state_now = runner.state
+    var seen = runner.seen
+    var pending = runner.pending
+    var best = runner.best
+    var has_best = runner.has_best
+    var should_step = true
+    if ap.filter != null {
+      if ap.is_minmax and use_first_row_flag {
+        reg_hit = reg_acc
+      }
+      let filter_value = evaluate_expr_scalar(ap.filter ?? ast.Literal(value.SqlNull), environment, runtime)?
+      let passes = match arithmetic.truth_of(filter_value) { value.IsTrue => true, else => false }
+      if !passes { should_step = false }
+    }
+    if should_step {
+      var arg_operands: List[relation.Operand] = []
+      var arg_values: List[value.Value] = []
+      for arg in ap.args {
+        let evaluated = eval_query_expr(arg, environment, runtime)?
+        if !evaluated.single {
+          return Err(failure.DbError.Sql(message: "row value misused"))
+        }
+        let field = if evaluated.fields.len() > 0 { evaluated.fields[0] } else { plain_field(value.SqlNull, value.NoAffinity) }
+        let operand = qfield_operand(field)?
+        arg_operands += [operand]
+        arg_values += [operand.value]
+      }
+      if ap.distinct {
+        if tuple_seen(seen, arg_values, ap.distinct_collations) {
+          should_step = false
+        } else {
+          let _ = check_buffer_capacity(buffered, runtime.limits)?
+          buffered += 1
+          seen = seen + [arg_values]
+        }
+      }
+      if should_step {
+        if ap.is_minmax {
+          reg_hit = false
+          let operand = arg_operands[0]
+          let effective_collation = operand.collation ?? value.Binary
+          let candidate = normalized_value(operand.value)
+          var skip = false
+          match candidate {
+            value.SqlNull => {
+              if has_best { skip = true } else { skip = false }
+            },
+            else => {
+              if !has_best {
+                has_best = true
+                best = candidate
+                skip = false
+              } else {
+                let order = value_compare.compare_values(best, candidate, effective_collation)
+                let better = if ap.is_max { order < 0 } else { order > 0 }
+                if better {
+                  best = candidate
+                  skip = false
+                } else {
+                  skip = true
+                }
+              }
+            },
+          }
+          if skip { reg_hit = true }
+          state_now = aggregate.step(state_now, arg_operands)?
+        } else if ap.order_by.len() > 0 {
+          var keys: List[value.Value] = []
+          for spec in ap.order_by {
+            let key_value = evaluate_expr_scalar(spec.expr, environment, runtime)?
+            keys += [key_value]
+          }
+          let _ = check_buffer_capacity(buffered, runtime.limits)?
+          buffered += 1
+          pending = pending + [BufferedRow(keys: keys, args: arg_values)]
+        } else {
+          state_now = aggregate.step(state_now, arg_operands)?
+        }
+      }
+    }
+    next_runners += [Runner(plan: ap, state: state_now, seen: seen, pending: pending, best: best, has_best: has_best)]
+    index += 1
+  }
+  let has_needcoll = plan_has_needcoll(plan)
+  var assign = false
+  if has_needcoll {
+    assign = !reg_hit
+  } else {
+    assign = first_row
+  }
+  var new_source = group_in.source_row
+  if assign { new_source = source_row }
+  let updated = GroupAccum(keys: group_in.keys, source_row: new_source, row_count: group_in.row_count + 1, reg_hit: reg_hit, runners: next_runners)
+  Ok(StepResult(group: updated, buffered: buffered))
+}
+
+proc finalize_group(group: GroupAccum, plan: grouping.GroupPlan, limits: transaction.Limits) -> Result[grouping.GroupResult, failure.DbError] {
+  var values: List[value.Value] = []
+  var index = 0
+  while index < group.runners.len() {
+    let runner = group.runners[index]
+    let ap = plan.aggregates[index]
+    var state = runner.state
+    if ap.order_by.len() > 0 and runner.pending.len() > 0 {
+      var flat_rows: List[List[value.Value]] = []
+      for item in runner.pending {
+        var flat = item.keys
+        for arg_value in item.args { flat += [arg_value] }
+        flat_rows += [flat]
+      }
+      let sorted = order_rows_stable(flat_rows, ap.order_by)
+      let key_count = ap.order_by.len()
+      for flat in sorted {
+        var operands: List[relation.Operand] = []
+        var position = key_count
+        while position < flat.len() {
+          operands += [relation.Operand(value: flat[position], affinity: value.NoAffinity, collation: null, explicit: false)]
+          position += 1
+        }
+        state = aggregate.step(state, operands)?
+      }
+    }
+    let finished = aggregate.finish(state)?
+    values += [finished]
+    index += 1
+  }
+  Ok(grouping.GroupResult(source_row: group.source_row, keys: group.keys, values: values))
+}
+
+pure shape_width(shape: grouping.EnvShape) -> Int {
+  var width = 0
+  for scope in shape.scopes { width += scope.columns.len() }
+  width
+}
+
+pure split_row(shape: grouping.EnvShape, row: List[value.Value]) -> List[List[value.Value]] {
+  if shape.identity {
+    let rows: List[List[value.Value]] = [row]
+    rows
+  } else {
+    var rows: List[List[value.Value]] = []
+    for group in shape.groups {
+      var values: List[value.Value] = []
+      for position in group { values += [row[position]] }
+      rows += [values]
+    }
+    rows
+  }
+}
+
+stream group_rows(rows: Stream[List[value.Value]], plan: grouping.GroupPlan, shape: grouping.EnvShape, runtime: SourceRuntime) -> Stream[grouping.GroupResult] {
+  var group_list: List[GroupAccum] = []
+  var buffered = 0
+  let source_width = shape_width(shape)
+  let use_first_row_flag = if plan.keys.len() > 0 { true } else { !plan_has_unfiltered_minmax(plan) }
+  for row in rows {
+    let split = split_row(shape, row)
+    let environment = plan_env(shape.scopes, split, runtime.parameters, runtime)
+    var key_values: List[value.Value] = []
+    for key in plan.keys {
+      match key.source {
+        grouping.GroupKeyColumn(index) => { key_values += [row[index]] },
+        grouping.GroupKeyExpr(expr) => {
+          let item = evaluate_expr_scalar(expr, environment, runtime)?
+          key_values += [item]
+        },
+      }
+    }
+    var found = -1
+    if plan.keys.len() == 0 {
+      if group_list.len() > 0 { found = 0 }
+    } else {
+      var group_index = 0
+      while group_index < group_list.len() and found < 0 {
+        if keys_equal(group_list[group_index].keys, key_values, plan.keys) { found = group_index }
+        group_index += 1
+      }
+    }
+    if found < 0 {
+      let _ = check_group_capacity(group_list.len(), runtime.limits)?
+      let started = start_runners(plan)?
+      let fresh = GroupAccum(keys: key_values, source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)
+      let stepped = step_group_row(fresh, row, environment, use_first_row_flag, plan, runtime, buffered)?
+      group_list += [stepped.group]
+      buffered = stepped.buffered
+    } else {
+      let current = group_list[found]
+      let stepped = step_group_row(current, row, environment, use_first_row_flag, plan, runtime, buffered)?
+      group_list = group_list[..found] + [stepped.group] + group_list[found+1..]
+      buffered = stepped.buffered
+    }
+  }
+  if group_list.len() == 0 and plan.keys.len() == 0 {
+    let started = start_runners(plan)?
+    group_list += [GroupAccum(keys: [], source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)]
+  }
+  for group in group_list {
+    let finished = finalize_group(group, plan, runtime.limits)?
+    yield finished
+  }
+}
+
+pure normalized_value(item: value.Value) -> value.Value {
+  match item {
+    value.SqlReal(real_value) => if number.real_is_nan(real_value) { value.SqlNull } else { item },
+    else => item,
+  }
+}
+
+stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   let group_plan = plan.group ?? grouping.GroupPlan(keys: [], aggregates: [])
   let shape = grouping.EnvShape(scopes: plan.source_env.scopes, groups: plan.source_env.groups, identity: plan.source_env.identity)
-  for result in grouping.groups(rows, group_plan, shape, plan.parameters, plan.facts, plan.limits, dispatch_function, no_subquery) {
+  for result in group_rows(rows, group_plan, shape, runtime) {
     let group_parameters = extended_parameters(plan, result.values)
     let split_rows = env_split_rows(plan.source_env, result.source_row)
-    let environment = relation.Env(scopes: plan.source_env.scopes, rows: split_rows, parameters: group_parameters, facts: plan.facts, limits: plan.limits)
+    let environment = plan_env(plan.source_env.scopes, split_rows, group_parameters, runtime)
     if plan.having != null {
-      let having_operand = rel_expr.evaluate(plan.having ?? ast.Literal(value.SqlNull), environment, dispatch_function, no_subquery)?
-      if arithmetic.truth_of(having_operand.value) != value.IsTrue {
+      let having_operand = evaluate_expr_scalar(plan.having ?? ast.Literal(value.SqlNull), environment, runtime)?
+      if arithmetic.truth_of(having_operand) != value.IsTrue {
         continue
       }
     }
@@ -2255,8 +3770,8 @@ stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -
       match item.source {
         OutputColumn(index) => output_values += [result.source_row[index]],
         OutputCompute(expr) => {
-          let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
-          output_values += [operand.value]
+          let operand = evaluate_expr_scalar(expr, environment, runtime)?
+          output_values += [operand]
         },
         OutputGroupKey(index) => output_values += [result.keys[index]],
       }
@@ -2266,8 +3781,8 @@ stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -
       match key.source {
         OrderOutput(index) => extended += [output_values[index]],
         OrderExpression(expr) => {
-          let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
-          extended += [operand.value]
+          let operand = evaluate_expr_scalar(expr, environment, runtime)?
+          extended += [operand]
         },
       }
     }
@@ -2275,28 +3790,95 @@ stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan) -
   }
 }
 
-stream execute_values(plan: QueryPlan) -> Stream[List[value.Value]] {
+stream execute_values(plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   let rows = plan.values_rows ?? []
   let scope = empty_scope()
   for expr_row in rows {
     var values: List[value.Value] = []
     for expr in expr_row {
-      let env = relation.Env(scopes: [scope], rows: [[]], parameters: plan.parameters, facts: plan.facts, limits: plan.limits)
-      let operand = rel_expr.evaluate(expr, env, dispatch_function, no_subquery)?
-      values += [operand.value]
+      let env = plan_env([scope], [[]], plan.parameters, runtime)
+      let operand = evaluate_expr_scalar(expr, env, runtime)?
+      values += [operand]
     }
     yield values
   }
 }
 
-stream execute_plan(plan: QueryPlan) -> Stream[List[value.Value]] {
+proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[Bool, failure.DbError] {
+  if plan.limit == 0 { return Ok(false) }
   if plan.values_rows != null {
-    yield @execute_values(plan)
+    let rows = plan.values_rows ?? []
+    var count = 0
+    for row in rows {
+      if count < plan.offset {
+        count += 1
+        continue
+      }
+      return Ok(true)
+    }
+    return Ok(false)
+  }
+  let runtime = runtime_of(plan, outer_scopes, outer_rows)
+  let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
+  var skip = plan.offset
+  var found = false
+  if plan.group != null {
+    let group_plan = plan.group ?? grouping.GroupPlan(keys: [], aggregates: [])
+    let shape = grouping.EnvShape(scopes: plan.source_env.scopes, groups: plan.source_env.groups, identity: plan.source_env.identity)
+    let sink: Stream[List[value.Value]] = filtered
+    let attempt = try {
+      for result in group_rows(sink, group_plan, shape, runtime) {
+        var pass = true
+        if plan.having != null {
+          let group_parameters = extended_parameters(plan, result.values)
+          let split_rows = env_split_rows(plan.source_env, result.source_row)
+          let environment = plan_env(plan.source_env.scopes, split_rows, group_parameters, runtime)
+          let having_operand = evaluate_expr_scalar(plan.having, environment, runtime)?
+          if arithmetic.truth_of(having_operand) != value.IsTrue { pass = false }
+        }
+        if pass {
+          if skip > 0 {
+            skip -= 1
+          } else {
+            found = true
+            break
+          }
+        }
+      }
+      Ok(())
+    }
+    match attempt {
+      Ok(_) => Ok(found),
+      Err(error) => Err(to_db_error(error)),
+    }
   } else {
-    let filtered = filter_rows(source_rows(plan), plan)
+    let attempt = try {
+      for _row in filtered {
+        if skip > 0 {
+          skip -= 1
+        } else {
+          found = true
+          break
+        }
+      }
+      Ok(())
+    }
+    match attempt {
+      Ok(_) => Ok(found),
+      Err(error) => Err(to_db_error(error)),
+    }
+  }
+}
+
+stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  let runtime = runtime_of(plan, outer_scopes, outer_rows)
+  if plan.values_rows != null {
+    yield @execute_values(plan, runtime)
+  } else {
+    let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
     let collations = column_collations(plan)
     if plan.group != null {
-      let extended = grouped_extended_rows(filtered, plan)
+      let extended = grouped_extended_rows(filtered, plan, runtime)
       if plan.order_keys.len() == 0 {
         let width = plan.columns.len()
         if plan.distinct {
@@ -2320,15 +3902,15 @@ stream execute_plan(plan: QueryPlan) -> Stream[List[value.Value]] {
       }
     } else if plan.order_keys.len() == 0 {
       if plan.distinct {
-        let projected = project_rows(filtered, plan)
+        let projected = project_rows(filtered, plan, runtime)
         let unique = sort.distinct(projected, collations, plan.limits)
         yield @take_rows(unique, plan.offset, plan.limit)
       } else {
-        let projected = project_rows(filtered, plan)
+        let projected = project_rows(filtered, plan, runtime)
         yield @take_rows(projected, plan.offset, plan.limit)
       }
     } else {
-      let extended = extended_rows(filtered, plan)
+      let extended = extended_rows(filtered, plan, runtime)
       if plan.distinct {
         let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
         let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
@@ -2348,11 +3930,11 @@ export proc run_select(connection: conn.Connection, select: ast.Select, paramete
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
   let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
-  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload)
-  let plan = compile_select_with(ctx, select, [])?
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: [], depth: 0, probe: false, view_stack: [], aliases: [])
+  let plan = compile_select_with(ctx, select)?
   var names: List[Str] = []
   for column in plan.columns {
     names += [column.name]
   }
-  Ok(conn.Cursor(columns: names, rows: execute_plan(plan)))
+  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, [], [])))
 }
