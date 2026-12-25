@@ -24,7 +24,7 @@ packs-fts	F	harness	pending	tests/packs/fts_	sh dev/conformance/pack.sh referenc
 grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
 ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
-table-write	C	space,read-tree	pending	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
+table-write	C	space,read-tree	active	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
 index-write	C	space,read-tree	pending	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
 integrity	C	catalog	pending	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
 expr	B	parser,values	active	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
