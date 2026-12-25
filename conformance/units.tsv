@@ -37,7 +37,7 @@ op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/c
 op-window	B	fn-aggregate,op-sort	landed	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
 select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
-select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
+select-group	B	select-core,fn-aggregate	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
