@@ -12,6 +12,7 @@ use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
 use src.rel.dml.conflict as dml_conflict
+use src.rel.dml.foreign_key
 use src.rel.dml.update_delete as dml_update_delete
 use src.rel.query.core as query
 use src.storage.space
@@ -37,7 +38,7 @@ pure unsupported(feature: Str) -> failure.DbError {
 export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
-  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
@@ -97,6 +98,11 @@ export pure failed_statement(connection: conn.Connection, statement: ast.Stateme
       next.changes = 0
       next
     },
+    ast.DeleteRows(_) => {
+      var next = connection
+      next.changes = 0
+      next
+    },
     else => connection,
   }
 }
@@ -127,6 +133,11 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
     ast.Commit => {
       if connection.state == transaction.AutoCommit {
         return Err(failure.DbError.Sql(message: "cannot commit - no transaction is active"))
+      }
+      if connection.foreign_keys and connection.savepoints.len() > 0 {
+        let base = connection.savepoints[0]
+        let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
+        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, false)?
       }
       var next = connection
       next.state = transaction.AutoCommit
@@ -195,9 +206,6 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       let current = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
       let run_value = pragma.execute(current, item)?
       var next = run_value.state.connection
-      if next.foreign_keys and !connection.foreign_keys {
-        return Err(unsupported("PRAGMA foreign_keys = ON"))
-      }
       next.pragmas = pragma.encode(run_value.state.settings)
       Ok(conn.Execution(connection: next, cursor: run_value.cursor))
     },

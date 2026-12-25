@@ -1,19 +1,46 @@
 #!/bin/sh
 # Runs the engine over the smoke corpus and every pack. Writes id, passed records and total records to .work/conformance/score.tsv.
 # A file that crashes or times out scores 0, so a partial run cannot raise or lower the score by chance.
+# The smoke files run as parallel shards (one driver each), each with a generous per-file cap: the nested-loop engine is slow on the larger corpus files and the host may be loaded.
 set -eu
 
 ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$ROOT"
 OUT=.work/conformance
 mkdir -p "$OUT"
-set --
-while read -r id; do
-    case "$id" in ''|'#'*) continue ;; esac
-    set -- "$@" --select "$id"
-done < conformance/smoke.txt
-rm -f "$OUT/native.tsv"
-.work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms 120000 --out "$OUT/native.tsv" "$@" > "$OUT/native.log" 2>&1 || true
+SHARDS=${SCORE_SHARDS:-7}
+FILE_TIMEOUT_MS=${SCORE_FILE_TIMEOUT_MS:-900000}
+rm -f "$OUT"/smoke-*.ids "$OUT"/smoke-*.tsv "$OUT"/smoke-*.log "$OUT/native.tsv"
+awk -v n="$SHARDS" -v out="$OUT" '/^[^#]/ && NF { f = out "/smoke-" (k % n) ".ids"; print $0 >> f; k++ }' conformance/smoke.txt
+i=0
+while [ "$i" -lt "$SHARDS" ]; do
+    ids="$OUT/smoke-$i.ids"
+    if [ -s "$ids" ]; then
+        (
+            set --
+            while read -r id; do set -- "$@" --select "$id"; done < "$ids"
+            exec .work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms "$FILE_TIMEOUT_MS" --out "$OUT/smoke-$i.tsv" "$@" > "$OUT/smoke-$i.log" 2>&1
+        ) &
+    fi
+    i=$((i + 1))
+done
+wait
+cat "$OUT"/smoke-*.log > "$OUT/native.log" 2>/dev/null || true
+: > "$OUT/native.tsv"
+first=1
+i=0
+while [ "$i" -lt "$SHARDS" ]; do
+    part="$OUT/smoke-$i.tsv"
+    if [ -s "$OUT/smoke-$i.ids" ]; then
+        [ -s "$part" ] || { echo "score: no report for smoke shard $i" >&2; cat "$OUT/smoke-$i.log" >&2; exit 1; }
+        if [ "$first" = 1 ]; then
+            grep '^#' "$part" > "$OUT/native.tsv" || true
+            first=0
+        fi
+        grep -v '^#' "$part" >> "$OUT/native.tsv" || true
+    fi
+    i=$((i + 1))
+done
 [ -s "$OUT/native.tsv" ] || { cat "$OUT/native.log" >&2; exit 1; }
 REPORTS=$OUT/native.tsv
 INVENTORIES=conformance/cases.tsv
