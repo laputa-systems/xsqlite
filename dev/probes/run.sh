@@ -18,7 +18,7 @@ if [ -z "${XSHT:-}" ]; then
     XSHT=$ROOT/../../tools/xsht
   fi
 fi
-REV=be6de06694f173768f54a60d178e327a070ff3aa
+REV=375bafb2724aec366a0239b931fe727b291d627f
 SCRATCH=.work/tmp/probes
 LOG=$SCRATCH/check.log
 
@@ -92,9 +92,12 @@ for file in \
   dev/probes/mods/main.xsh \
   dev/probes/cancellation_probe.xsh \
   dev/probes/capability_probe.xsh \
+  dev/probes/handle_probe.xsh \
   dev/probes/helpers/int_child.xsh \
   dev/probes/helpers/lock_try.xsh \
   dev/probes/helpers/lock_hold.xsh \
+  dev/probes/helpers/handle_try.xsh \
+  dev/probes/helpers/handle_hold.xsh \
   dev/probes/helpers/cancel_child.xsh \
   dev/probes/helpers/recursion_child.xsh \
   dev/probes/helpers/shm_child.xsh \
@@ -110,6 +113,7 @@ for probe in \
   dev/probes/io_probe.xsh \
   dev/probes/durability_probe.xsh \
   dev/probes/locks_probe.xsh \
+  dev/probes/handle_probe.xsh \
   dev/probes/shm_probe.xsh \
   dev/probes/memory_ds_probe.xsh \
   dev/probes/language_probe.xsh \

@@ -45,11 +45,11 @@ done
 XSH_VERSION=$("$XSH_BIN" --version 2>&1 | head -n 1)
 XSHT_VERSION=$("$XSHT_BIN" --version 2>&1 | head -n 1)
 case "$XSH_VERSION" in
-    *be6de06694f173768f54a60d178e327a070ff3aa*) ;;
+    *375bafb2724aec366a0239b931fe727b291d627f*) ;;
     *) fail "xsh is not the pinned revision: $XSH_VERSION" ;;
 esac
 case "$XSHT_VERSION" in
-    *be6de06694f173768f54a60d178e327a070ff3aa*) ;;
+    *375bafb2724aec366a0239b931fe727b291d627f*) ;;
     *) fail "xsht is not the pinned revision: $XSHT_VERSION" ;;
 esac
 

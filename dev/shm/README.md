@@ -11,7 +11,7 @@ Test tools only, never engine code.
 | SQLite | 3.54.1, source id `2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76` |
 | Amalgamation | `.work/src/libsqlite3-sys-0.40.0/sqlite3/sqlite3.c` sha256 `0c657666d819f261cc4007526ad57e1669de9949df7a8ea847aa284a2bf0ee52`; `sqlite3.h` sha256 `d6c84557261893439b341d2e6c35187ae3ea24fbfd843ad94616f72d89242b8c` |
 | Reference build flags | The exact flags in `dev/oracle/build.sh` (`-O2 -w` plus the recorded `SQLITE_*` defines) |
-| XSH / XSHT | `0.0.1`, revision `be6de06694f173768f54a60d178e327a070ff3aa`, from `.work/tools` |
+| XSH / XSHT | `0.0.1`, revision `375bafb2724aec366a0239b931fe727b291d627f`, from `.work/tools` |
 | Host run | macOS arm64, Darwin 27.3.0, pagesize 16384, Apple clang 21.0.0 |
 | Not run | Linux amd64 musl and Linux arm64 musl (no host available); `run.sh` has no macOS-only branch |
 
