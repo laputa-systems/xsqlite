@@ -42,10 +42,18 @@ export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Resu
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
-  if connection.mode == conn.OpenReadOnly {
+  if connection.mode == conn.OpenReadOnly or pragma.decode(connection.pragmas).query_only {
     return Err(failure.DbError.ReadOnly(message: READONLY_MESSAGE))
   }
   Ok(())
+}
+
+pure write_refused(connection: conn.Connection, error: failure.DbError, is_dml: Bool) -> StatementFailure {
+  var next = connection
+  if is_dml {
+    next.changes = 0
+  }
+  StatementFailure.Failed(connection: next, cause: error)
 }
 
 pure upgrade_state(connection: conn.Connection) -> conn.Connection {
@@ -75,14 +83,24 @@ proc changed_execution(connection: conn.Connection, parsed: ast.Parsed) -> Resul
   Ok(empty_execution(with_written(connection, changed.snapshot, changed.schema)))
 }
 
-pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
-  if name == "" {
-    return null
+pure ascii_fold(text: Str) -> Str {
+  var codes: List[Int] = []
+  var index = 0
+  while index < text.byte_len() {
+    var byte = text.byte_at(index) ?? 0
+    if byte >= 65 and byte <= 90 { byte += 32 }
+    codes += [byte]
+    index += 1
   }
+  let packed = bytes.from_ints(codes) ?? b""
+  packed.utf8() ?? text
+}
+
+pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
   var index = frames.len()
   while index > 0 {
     index -= 1
-    if frames[index].name == name {
+    if !frames[index].base and ascii_fold(frames[index].name) == ascii_fold(name) {
       let found: Int? = index
       return found
     }
@@ -90,15 +108,9 @@ pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
   null
 }
 
-## Returns the connection state after a failed statement: SQLite resets changes to zero for a failed INSERT while keeping last_rowid and total_changes.
-export pure failed_statement(connection: conn.Connection, statement: ast.Statement) -> conn.Connection {
-  match statement {
-    ast.InsertRows(_) => {
-      var next = connection
-      next.changes = 0
-      next
-    },
-    ast.DeleteRows(_) => {
+pure delete_failure_connection(connection: conn.Connection, error: failure.DbError) -> conn.Connection {
+  match error {
+    failure.DbError.Constraint {..} => {
       var next = connection
       next.changes = 0
       next
@@ -124,7 +136,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       if connection.state != transaction.AutoCommit {
         return Err(failure.DbError.Sql(message: "cannot start a transaction within a transaction"))
       }
-      let frame = conn.SavepointFrame(name: "", snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
       var next = connection
       next.state = transaction.ReadTransaction
       next.savepoints = [frame]
@@ -176,7 +188,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       Ok(empty_execution(next))
     },
     ast.Savepoint(name) => {
-      let frame = conn.SavepointFrame(name: name, snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema)
       var frames = connection.savepoints
       frames += [frame]
       var next = connection
@@ -192,8 +204,14 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
         return Err(failure.DbError.Sql(message: "no such savepoint: " + name))
       }
       let index = found ?? 0
+      let remaining = connection.savepoints[..index]
+      if remaining.len() == 0 and connection.foreign_keys {
+        let base = connection.savepoints[0]
+        let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
+        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, false)?
+      }
       var next = connection
-      next.savepoints = connection.savepoints[..index]
+      next.savepoints = remaining
       if next.savepoints.len() == 0 {
         next.state = transaction.AutoCommit
       }
@@ -230,22 +248,22 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
   match parsed.statement {
     ast.InsertRows(stmt) => {
       match write_check(connection) {
-        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => conflict_outcome(dml_conflict.run_insert(connection, stmt, parameters), connection)
       }
     },
     ast.UpdateRows(stmt) => {
       match write_check(connection) {
-        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => conflict_outcome(dml_conflict.run_update(connection, stmt, parameters), connection)
       }
     },
     ast.DeleteRows(stmt) => {
       match write_check(connection) {
-        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+        Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => match dml_update_delete.run_delete(connection, stmt, parameters) {
           Ok(execution) => Ok(conn.Execution(connection: upgrade_state(execution.connection), cursor: execution.cursor)),
-          Err(error) => Err(StatementFailure.Failed(connection: failed_statement(connection, parsed.statement), cause: error))
+          Err(error) => Err(StatementFailure.Failed(connection: delete_failure_connection(connection, error), cause: error))
         }
       }
     },

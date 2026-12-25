@@ -869,7 +869,7 @@ type TxPair = {connection: conn.Connection}
 
 proc begin_tx(odb, connection: conn.Connection) -> Result[TxPair] {
   let _ = odb.execute("BEGIN")?
-  let frame = conn.SavepointFrame(name: "", snapshot: connection.snapshot, schema: connection.schema)
+  let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
   var next = connection
   next.state = transaction.ReadTransaction
   next.savepoints = [frame]

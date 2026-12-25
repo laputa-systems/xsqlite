@@ -33,6 +33,9 @@ while [ "$i" -lt "$SHARDS" ]; do
     part="$OUT/smoke-$i.tsv"
     if [ -s "$OUT/smoke-$i.ids" ]; then
         [ -s "$part" ] || { echo "score: no report for smoke shard $i" >&2; cat "$OUT/smoke-$i.log" >&2; exit 1; }
+        while read -r id; do
+            grep -qF "$id	" "$part" || { echo "score: smoke shard $i report lacks $id" >&2; cat "$OUT/smoke-$i.log" >&2; exit 1; }
+        done < "$OUT/smoke-$i.ids"
         if [ "$first" = 1 ]; then
             grep '^#' "$part" > "$OUT/native.tsv" || true
             first=0
@@ -44,11 +47,22 @@ done
 [ -s "$OUT/native.tsv" ] || { cat "$OUT/native.log" >&2; exit 1; }
 REPORTS=$OUT/native.tsv
 INVENTORIES=conformance/cases.tsv
+PACK_JOBS=${SCORE_PACK_JOBS:-4}
+rm -f "$OUT"/packs/*.native.tsv "$OUT"/packs/*.log
+packs=""
 for file in tests/packs/*.test; do
     [ -f "$file" ] || continue
-    pack=$(basename "$file" .test)
-    rm -f "$OUT/packs/$pack.native.tsv"
-    sh dev/conformance/pack.sh native "$pack" >> "$OUT/native.log" 2>&1 || true
+    packs="$packs $(basename "$file" .test)"
+done
+running=0
+for pack in $packs; do
+    sh dev/conformance/pack.sh native "$pack" > "$OUT/packs/$pack.log" 2>&1 &
+    running=$((running + 1))
+    if [ "$running" -ge "$PACK_JOBS" ]; then wait; running=0; fi
+done
+wait
+for pack in $packs; do
+    cat "$OUT/packs/$pack.log" >> "$OUT/native.log" 2>/dev/null || true
     [ -s "$OUT/packs/$pack.native.tsv" ] || { echo "score: no report for $pack" >&2; exit 1; }
     REPORTS="$REPORTS $OUT/packs/$pack.native.tsv"
     INVENTORIES="$INVENTORIES $OUT/packs/$pack.inventory.tsv"

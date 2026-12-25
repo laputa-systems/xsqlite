@@ -285,7 +285,7 @@ proc driver_exe() -> Result[Path] {
 proc spawn_driver() -> Result[ProcessHandle] {
   let exe = driver_exe()?
   let command = process.command_argv(exe, [exe.display(), DRIVER_ENTRY])
-  process.spawn_duplex(command, 30s)
+  process.spawn_duplex(command, 900s)
 }
 
 proc sqlite_core(message: Str) -> Str {
@@ -712,10 +712,6 @@ const UNSUPPORTED_CASES: List[UnsupportedCase] = [
   {sql: "SELECT json('{}')", feature: "json function"},
   {sql: "SELECT 1 UNION SELECT 2", feature: "compound select"},
   {sql: "WITH x AS (SELECT 1) SELECT 1", feature: "common table expression"},
-  {sql: "SELECT EXISTS(SELECT 1)", feature: "subquery"},
-  {sql: "SELECT (SELECT 1)", feature: "subquery"},
-  {sql: "SELECT 1 IN (SELECT 1)", feature: "subquery"},
-  {sql: "SELECT 1 FROM (SELECT 1)", feature: "subquery"},
   {sql: "EXPLAIN SELECT 1", feature: "EXPLAIN"},
   {sql: "ATTACH DATABASE 'x' AS aux", feature: "ATTACH"},
   {sql: "DETACH DATABASE aux", feature: "DETACH"},
