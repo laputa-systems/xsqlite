@@ -197,18 +197,55 @@ proc check_negative_control(dir: Path, good_path: Path) -> Result[Int] {
   Ok(1)
 }
 
+proc check_constraints(dir: Path) -> Result[Counts] {
+  let path = dir / "constraints.db"
+  {
+    let db = sqlite.open(path)?
+    let statements = [
+      "CREATE TABLE w(k TEXT PRIMARY KEY, v INT, u TEXT UNIQUE) WITHOUT ROWID",
+      "INSERT INTO w VALUES ('a', 1, 'u1'), ('b', 2, NULL), ('c', 3, 'u3')",
+      "CREATE TABLE t1(a INTEGER PRIMARY KEY, b TEXT UNIQUE) WITHOUT ROWID",
+      "INSERT INTO t1 VALUES (1, 'x'), (2, 'y')",
+      "CREATE TABLE d(x TEXT UNIQUE, y INT UNIQUE, PRIMARY KEY(x)) WITHOUT ROWID",
+      "INSERT INTO d VALUES ('p', 10), ('q', 20)",
+      "CREATE TABLE r1(x TEXT UNIQUE, y INT UNIQUE, PRIMARY KEY(x))",
+      "INSERT INTO r1 VALUES ('p', 10), ('q', 20)",
+      "CREATE TABLE r2(x TEXT, y INT, u INT UNIQUE, PRIMARY KEY(x, y), UNIQUE(u, y))",
+      "INSERT INTO r2 VALUES ('a', 1, 5), ('b', 2, 6)",
+      "CREATE TABLE r3(a INTEGER PRIMARY KEY DESC, b TEXT UNIQUE)",
+      "INSERT INTO r3 VALUES (7, 'seven')",
+    ]
+    for statement in statements {
+      let _ = db.execute(statement)?
+    }
+    db.close()
+  }
+  var checks = 0
+  var good = 0
+  for kind in ["full", "quick", "fk"] {
+    let agreed = agree_on(path, kind)?
+    assert agreed, f"{kind} agrees with SQLite on the constraint autoindex fixture"
+    let oracle = sqlite_ok(kind, path, sql_for(kind))
+    assert oracle, f"SQLite reports ok on the constraint autoindex fixture under {kind}"
+    checks += 1
+    if oracle { good += 1 }
+  }
+  Ok(Counts(checks: checks, good: good, bad: 0))
+}
+
 proc main() {
   let base = p".work/tmp"
   let root = fs.tempdir_in(base)?
   defer { root.close()? }
   let dir = root.host_path()?
   let clean = check_clean(dir)?
+  let constraints = check_constraints(dir)?
   let good_path = dir / "good.db"
   let corrupt = check_corruptions(dir, good_path, 240)?
   let negative = check_negative_control(dir, good_path)?
-  let total = clean.checks + corrupt.checks
+  let total = clean.checks + constraints.checks + corrupt.checks
   assert total >= 200, f"at least 200 comparisons ran, got {total}"
   assert corrupt.bad > 0, "at least one corruption is rejected"
   assert corrupt.good > 0, "some corruptions are tolerated by both"
-  print f"reference comparisons={total} good={clean.good + corrupt.good} bad={corrupt.bad} tolerated={corrupt.good} negative_controls={negative} disagreements=0"
+  print f"reference comparisons={total} good={clean.good + constraints.good + corrupt.good} bad={corrupt.bad} tolerated={corrupt.good} negative_controls={negative} disagreements=0"
 }

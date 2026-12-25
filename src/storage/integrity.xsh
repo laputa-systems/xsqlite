@@ -1472,55 +1472,100 @@ proc derive_pk_keys(columns: List[schema.Column], body: ast.TableBody) -> Result
   Ok(pk_keys)
 }
 
-proc build_auto_defs(table_name: Str, root_page: Int, body: ast.TableBody, columns: List[schema.Column], pk_keys: List[schema.IndexKey], rowid_alias: Int?) -> Result[List[AutoDef], Error] {
-  var autos: List[AutoDef] = []
-  var counter = 1
-  if body.without_rowid {
-    if pk_keys.len() == 0 {
-      return Err(failure.DbError.Corrupt(page: root_page, message: f"WITHOUT ROWID table {table_name} has no primary key"))
-    }
-    autos += [AutoDef(name: f"sqlite_autoindex_{table_name}_{counter}", keys: pk_keys, unique: true, root: root_page, need_row: false)]
-    return Ok(autos)
+type AutoCandidate = {keys: List[schema.IndexKey], pk: Bool}
+type AutoSlot = {keys: List[schema.IndexKey], pk: Bool, counter: Int}
+
+pure auto_key_same(left: List[schema.IndexKey], right: List[schema.IndexKey]) -> Bool {
+  if left.len() != right.len() { return false }
+  var same = true
+  for i in range(left.len()) {
+    if left[i].column != right[i].column { same = false }
+    if left[i].collation != right[i].collation { same = false }
   }
+  same
+}
+
+pure ipk_deferred(columns: List[schema.Column], body: ast.TableBody, pk_keys: List[schema.IndexKey]) -> Bool {
+  if pk_keys.len() != 1 { return false }
+  let only = pk_keys[0]
+  let position = only.column ?? -1
+  if position < 0 { return false }
+  var column_level = true
+  for constraint in body.keys {
+    if constraint.primary { column_level = false }
+  }
+  let declared = columns[position].definition.declared_type ?? ""
+  let is_integer = ascii_lower(declared) == "integer"
+  let desc_exception = column_level and only.descending
+  is_integer and !desc_exception
+}
+
+proc build_auto_defs(table_name: Str, root_page: Int, body: ast.TableBody, columns: List[schema.Column], pk_keys: List[schema.IndexKey], rowid_alias: Int?) -> Result[List[AutoDef], Error] {
+  if body.without_rowid and pk_keys.len() == 0 {
+    return Err(failure.DbError.Corrupt(page: root_page, message: f"WITHOUT ROWID table {table_name} has no primary key"))
+  }
+  let deferred = body.without_rowid and ipk_deferred(columns, body, pk_keys)
+  var candidates: List[AutoCandidate] = []
   for i in range(columns.len()) {
     let definition = columns[i].definition
     var is_alias = false
     if rowid_alias != null {
-      if (rowid_alias ?? -1) == i {
-        is_alias = true
-      }
+      if (rowid_alias ?? -1) == i { is_alias = true }
     }
-    if definition.primary_key and !is_alias {
+    if definition.primary_key and !is_alias and !deferred {
       let reference = ast.ColumnRef(schema: null, table: null, name: definition.name, double_quoted: false)
       let keys = [schema.IndexKey(column: i, expr: ast.Column(reference), collation: columns[i].collation, descending: definition.primary_key_descending)]
-      autos += [AutoDef(name: f"sqlite_autoindex_{table_name}_{counter}", keys: keys, unique: true, root: 0, need_row: true)]
-      counter += 1
+      candidates += [AutoCandidate(keys: keys, pk: true)]
     }
     if definition.unique {
       let reference = ast.ColumnRef(schema: null, table: null, name: definition.name, double_quoted: false)
       let keys = [schema.IndexKey(column: i, expr: ast.Column(reference), collation: columns[i].collation, descending: false)]
-      autos += [AutoDef(name: f"sqlite_autoindex_{table_name}_{counter}", keys: keys, unique: true, root: 0, need_row: true)]
-      counter += 1
+      candidates += [AutoCandidate(keys: keys, pk: false)]
     }
   }
   for constraint in body.keys {
-    if constraint.primary {
-      var keys: List[schema.IndexKey] = []
-      for key in constraint.columns {
-        keys += [raw_indexed_key(columns, key)?]
-      }
-      if keys.len() > 0 {
-        autos += [AutoDef(name: f"sqlite_autoindex_{table_name}_{counter}", keys: keys, unique: true, root: 0, need_row: true)]
-        counter += 1
+    var keys: List[schema.IndexKey] = []
+    for key in constraint.columns {
+      keys += [raw_indexed_key(columns, key)?]
+    }
+    if keys.len() > 0 and !(constraint.primary and deferred) {
+      candidates += [AutoCandidate(keys: keys, pk: constraint.primary)]
+    }
+  }
+  if deferred {
+    candidates += [AutoCandidate(keys: pk_keys, pk: true)]
+  }
+  var slots: List[AutoSlot] = []
+  for candidate in candidates {
+    var found = -1
+    for s in range(slots.len()) {
+      if found < 0 and auto_key_same(slots[s].keys, candidate.keys) {
+        found = s
       }
     }
-    if !constraint.primary {
-      var keys: List[schema.IndexKey] = []
-      for key in constraint.columns {
-        keys += [raw_indexed_key(columns, key)?]
+    if found >= 0 {
+      if candidate.pk {
+        var updated: List[AutoSlot] = []
+        for s in range(slots.len()) {
+          if s == found {
+            updated += [AutoSlot(keys: slots[s].keys, pk: true, counter: slots[s].counter)]
+          } else {
+            updated += [slots[s]]
+          }
+        }
+        slots = updated
       }
-      autos += [AutoDef(name: f"sqlite_autoindex_{table_name}_{counter}", keys: keys, unique: true, root: 0, need_row: true)]
-      counter += 1
+    } else {
+      slots += [AutoSlot(keys: candidate.keys, pk: candidate.pk, counter: slots.len() + 1)]
+    }
+  }
+  var autos: List[AutoDef] = []
+  for slot in slots {
+    let name = f"sqlite_autoindex_{table_name}_{slot.counter}"
+    if body.without_rowid and slot.pk {
+      autos += [AutoDef(name: name, keys: slot.keys, unique: true, root: root_page, need_row: false)]
+    } else {
+      autos += [AutoDef(name: name, keys: slot.keys, unique: true, root: 0, need_row: true)]
     }
   }
   Ok(autos)
