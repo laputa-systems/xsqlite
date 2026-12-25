@@ -1,0 +1,568 @@
+hash-threshold 8
+
+# function_date: date, time, datetime, julianday, unixepoch, strftime and timediff on fixed times only.
+
+# date
+
+query TTTTTT nosort
+SELECT quote(date('2024-01-15')), quote(date('2024-01-15 12:34:56')), quote(date('2024-01-15T12:34:56Z')), quote(date('2024-01-15 12:34:56Z')), quote(date('2024-01-15 12:34:56+05:30')), quote(date('2024-01-15 01:00:00+05:30'))
+----
+'2024-01-15'
+'2024-01-15'
+'2024-01-15'
+'2024-01-15'
+'2024-01-15'
+'2024-01-14'
+
+query TTTTT nosort
+SELECT quote(date('2024-01-15 23:00:00-05:30')), quote(date('2024-02-29')), quote(date('2023-02-29')), quote(date('2024-02-30')), quote(date('2024-13-01'))
+----
+'2024-01-16'
+'2024-02-29'
+'2023-03-01'
+'2024-03-01'
+NULL
+
+query TTTTTT nosort
+SELECT quote(date('2024-1-5')), quote(date('2024-02-29 24:00:00')), quote(date('2024-02-29 12')), quote(date('2024-02-29 12:34')), quote(date('2024-02-29 12:34:5')), quote(date('2024-02-29 12:34:56.123456789'))
+----
+NULL
+'2024-03-01'
+NULL
+'2024-02-29'
+NULL
+'2024-02-29'
+
+query TTTT nosort
+SELECT quote(date('2024-02-29T12:34')), quote(date('2024-02-29 23:59:60')), quote(date('2024-02-29 12:34:56.789Z')), quote(date('2024-02-29 12:60:00'))
+----
+'2024-02-29'
+NULL
+'2024-02-29'
+NULL
+
+
+query TTTTT nosort
+SELECT quote(date('0000-01-01')), quote(date('9999-12-31')), quote(date('9999-12-31','+1 day')), quote(date('-0001-01-01')), quote(date('4713-11-24 12:00:00'))
+----
+'0000-01-01'
+'9999-12-31'
+NULL
+'-0001-01-01'
+'4713-11-24'
+
+
+query TTTTTTT nosort
+SELECT quote(date(NULL)), quote(date('')), quote(date('abc')), quote(date(x'00')), quote(date(x'ff')), quote(date(x'323032342d30312d3135')), quote(date('2024-01-15é'))
+----
+NULL
+NULL
+NULL
+NULL
+NULL
+'2024-01-15'
+NULL
+
+query TTTT nosort
+SELECT quote(date('2024-01-15😀')), quote(date('٢٠٢٤-٠١-١٥')), quote(date('2024-02-29é')), quote(date('2024-02-29😀'))
+----
+NULL
+NULL
+NULL
+NULL
+
+
+query TTTTTT nosort
+SELECT quote(date(0)), quote(date(2440587.5)), quote(date(5373484.0)), quote(date(5373484.5)), quote(date(1.5)), quote(date(-1))
+----
+'-4713-11-24'
+'1970-01-01'
+'9999-12-31'
+NULL
+'-4713-11-26'
+NULL
+
+query TTTTTT nosort
+SELECT quote(date(9223372036854775807)), quote(date(-9223372036854775808)), quote(date(1e308)), quote(date(-1e308)), quote(date('2440587.5')), quote(date(0,'unixepoch'))
+----
+NULL
+NULL
+NULL
+NULL
+'1970-01-01'
+'1970-01-01'
+
+
+query TTTTTTTT nosort
+SELECT quote(date('2024-01-15','+1 day')), quote(date('2024-01-15','-1 day')), quote(date('2024-01-15','+1 month')), quote(date('2024-01-31','+1 month')), quote(date('2024-01-15','-1 month')), quote(date('2024-01-15','+1 year')), quote(date('2024-01-15','-1 year')), quote(date('2024-01-15','+12 months'))
+----
+'2024-01-16'
+'2024-01-14'
+'2024-02-15'
+'2024-03-02'
+'2023-12-15'
+'2025-01-15'
+'2023-01-15'
+'2025-01-15'
+
+
+query TTTTTTT nosort
+SELECT quote(date('2024-01-15','start of month')), quote(date('2024-01-15','start of year')), quote(date('2024-01-15','start of day')), quote(date('2024-01-15','weekday 0')), quote(date('2024-01-15','weekday 1')), quote(date('2024-01-15','weekday 6')), quote(date('2024-02-29','weekday 4'))
+----
+'2024-01-01'
+'2024-01-01'
+'2024-01-15'
+'2024-01-21'
+'2024-01-15'
+'2024-01-20'
+'2024-02-29'
+
+
+query TTTTTTT nosort
+SELECT quote(date('2024-01-15','weekday 7')), quote(date('2024-01-15','weekday -1')), quote(date('2024-01-15','weekday')), quote(date('2024-01-15','weekday 1.5')), quote(date('2024-01-15','bogus')), quote(date('2024-01-15','')), quote(date('2024-01-15',NULL))
+----
+NULL
+'2024-01-15'
+NULL
+NULL
+NULL
+NULL
+NULL
+
+
+query TTTTTTT nosort
+SELECT quote(date('2024-01-15','+1 DAY')), quote(date('2024-01-15','Start Of Month')), quote(date('2024-01-15',' +1 day ')), quote(date('2024-01-15','+1.5 days')), quote(date('2024-01-15','+1e2 days')), quote(date('2024-01-15','+1 day','+1 day')), quote(date('2024-01-15','-0 days'))
+----
+'2024-01-16'
+'2024-01-01'
+NULL
+'2024-01-16'
+'2024-04-24'
+'2024-01-17'
+'2024-01-15'
+
+
+query TTTTTT nosort
+SELECT quote(date('2024-01-15',123)), quote(date('2024-01-15',1.5)), quote(date('2024-01-15',x'2b3120646179')), quote(date('2024-01-15',x'ff')), quote(date('2024-01-15','+1 é')), quote(date('2024-01-15','+1 😀'))
+----
+NULL
+NULL
+'2024-01-16'
+NULL
+NULL
+NULL
+
+
+query TTTTTT nosort
+SELECT quote(date('2024-02-29 12:34:56.789','subsec')), quote(date('2024-02-29 12:34:56.789','floor')), quote(date('2024-02-29 12:34:56.789','ceiling')), quote(date('2024-01-31','+1 month','floor')), quote(date('2024-01-31','+1 month','ceiling')), quote(date('2024-01-15','floor'))
+----
+'2024-02-29'
+'2024-02-29'
+'2024-02-29'
+'2024-02-29'
+'2024-03-02'
+'2024-01-15'
+
+# datetime
+
+query TTTTTT nosort
+SELECT quote(datetime('2024-01-15 12:34:56')), quote(datetime('2024-01-15T12:34:56Z')), quote(datetime('2024-01-15 12:34:56.789')), quote(datetime('2024-01-15')), quote(datetime('2024-01-15 12:34:56Z')), quote(datetime('2024-01-15 12:34:56+05:30'))
+----
+'2024-01-15 12:34:56'
+'2024-01-15 12:34:56'
+'2024-01-15 12:34:56'
+'2024-01-15 00:00:00'
+'2024-01-15 12:34:56'
+'2024-01-15 07:04:56'
+
+query TTTTT nosort
+SELECT quote(datetime('2024-01-15 01:00:00+05:30')), quote(datetime('2024-01-15 23:00:00-05:30')), quote(datetime('2024-01-15 12:34:56+23:59')), quote(datetime('2024-01-15 12:34:56+24:00')), quote(datetime('2024-02-29 23:59:60'))
+----
+'2024-01-14 19:30:00'
+'2024-01-16 04:30:00'
+NULL
+NULL
+NULL
+
+
+query TTTTT nosort
+SELECT quote(datetime('2024-01-15 12:34:56.789','subsec')), quote(datetime('2024-01-15 12:34:56','subsec')), quote(datetime('2024-02-29 12:34:56.789','ceiling')), quote(datetime('2024-02-29 12:34:56.789','floor')), quote(datetime('2024-02-29 12:34:56.789','subsec','ceiling'))
+----
+'2024-01-15 12:34:56.789'
+'2024-01-15 12:34:56.000'
+'2024-02-29 12:34:56'
+'2024-02-29 12:34:56'
+'2024-02-29 12:34:56.789'
+
+
+query TTTTTT nosort
+SELECT quote(datetime('2024-01-15 12:34:56','+1 day','+2 hours','+3 minutes','+4 seconds')), quote(datetime('2024-01-15','+1 year','+2 months','-3 days')), quote(datetime('2024-01-15 23:30:00','+30 minutes')), quote(datetime('2024-01-15 23:30:00','-31 minutes')), quote(datetime('2024-02-29 12:34:56','+0.5 day')), quote(datetime('2024-02-29 12:34:56','+1.5 hours'))
+----
+'2024-01-16 14:38:00'
+'2025-03-12 00:00:00'
+'2024-01-16 00:00:00'
+'2024-01-15 22:59:00'
+'2024-03-01 00:34:56'
+'2024-02-29 14:04:56'
+
+query TTTTT nosort
+SELECT quote(datetime('2024-01-15 12:34:56','-1.5 seconds')), quote(datetime('2024-01-15 12:34:56','+1 day','-0.5 day')), quote(datetime('2024-01-31','+1 month','-1 day')), quote(datetime('2024-01-15','start of day')), quote(datetime('2024-01-15 12:34:56','start of month'))
+----
+'2024-01-15 12:34:54'
+'2024-01-16 00:34:56'
+'2024-03-01 00:00:00'
+'2024-01-15 00:00:00'
+'2024-01-01 00:00:00'
+
+
+query TTTTT nosort
+SELECT quote(datetime('2024-01-31','+1 month','floor')), quote(datetime('2024-01-31','+1 month','ceiling')), quote(datetime('2024-01-01','+1 month','floor')), quote(datetime('2024-01-01 12:00:00.5','floor')), quote(datetime('2024-01-01 12:00:00.5','ceiling'))
+----
+'2024-02-29 00:00:00'
+'2024-03-02 00:00:00'
+'2024-02-01 00:00:00'
+'2024-01-01 12:00:00'
+'2024-01-01 12:00:00'
+
+
+query TTTTTT nosort
+SELECT quote(datetime(0,'unixepoch')), quote(datetime(1709210096,'unixepoch')), quote(datetime('1709210096','unixepoch')), quote(datetime(-1,'unixepoch')), quote(datetime(253402300799,'unixepoch')), quote(datetime(253402300800,'unixepoch'))
+----
+'1970-01-01 00:00:00'
+'2024-02-29 12:34:56'
+'2024-02-29 12:34:56'
+'1969-12-31 23:59:59'
+'9999-12-31 23:59:59'
+NULL
+
+
+query TTTTT nosort
+SELECT quote(datetime(1709210096,'auto')), quote(datetime('1709210096','auto')), quote(datetime('2024-01-15','auto')), quote(datetime(2460324.5,'auto')), quote(datetime(0.5))
+----
+'2024-02-29 12:34:56'
+'2024-02-29 12:34:56'
+'2024-01-15 00:00:00'
+'2024-01-15 00:00:00'
+'-4713-11-25 00:00:00'
+
+query TTTTT nosort
+SELECT quote(datetime('2024-01-15','julianday')), quote(datetime('2460324.5','julianday')), quote(datetime(2460324.5,'julianday')), quote(datetime(0.5,'unixepoch')), quote(datetime('0.5','unixepoch'))
+----
+NULL
+'2024-01-15 00:00:00'
+'2024-01-15 00:00:00'
+'1970-01-01 00:00:00'
+'1970-01-01 00:00:00'
+
+
+query TTTTTTT nosort
+SELECT quote(datetime(NULL)), quote(datetime('')), quote(datetime('abc')), quote(datetime(x'00')), quote(datetime(x'323032342d30312d3135')), quote(datetime(9223372036854775807)), quote(datetime(-9223372036854775808))
+----
+NULL
+NULL
+NULL
+NULL
+'2024-01-15 00:00:00'
+NULL
+NULL
+
+query TTTTTT nosort
+SELECT quote(datetime(1e308)), quote(datetime(-1e308)), quote(datetime('2024-01-15é')), quote(datetime('2024-01-15😀')), quote(datetime('2024-01-15', NULL)), quote(datetime('2024-01-15','+1 é'))
+----
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query TT nosort
+SELECT typeof(datetime('2024-01-15')), typeof(datetime(NULL))
+----
+text
+null
+
+# time
+
+query TTTTTTT nosort
+SELECT quote(time('12:34:56')), quote(time('2024-01-15 12:34:56')), quote(time('12:34:56.789')), quote(time('12:34:56.789','subsec')), quote(time('24:00:00')), quote(time('24:00:01')), quote(time('23:59:60'))
+----
+'12:34:56'
+'12:34:56'
+'12:34:56'
+'12:34:56.789'
+'00:00:00'
+NULL
+NULL
+
+query TTTTTT nosort
+SELECT quote(time('-01:00:00')), quote(time('12:34')), quote(time('12')), quote(time(0,'unixepoch')), quote(time(2460000.5)), quote(time('12:34:56','+1 hour'))
+----
+NULL
+'12:34:00'
+'12:00:00'
+'00:00:00'
+'00:00:00'
+'13:34:56'
+
+query TTTTTT nosort
+SELECT quote(time(NULL)), quote(time('')), quote(time('abc')), quote(time(1e308)), quote(time(x'00')), quote(time('2024-01-15é'))
+----
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query TTTTT nosort
+SELECT quote(time('2024-02-29 12:34:56.789','floor')), quote(time('2024-02-29 12:34:56.789','ceiling')), quote(time('23:30:00','+30 minutes')), quote(time('23:30:00','+31 minutes')), quote(time('2024-02-29 12:34:56','start of day'))
+----
+'12:34:56'
+'12:34:56'
+'00:00:00'
+'00:01:00'
+'00:00:00'
+
+query TT nosort
+SELECT typeof(time('12:34:56')), typeof(time(NULL))
+----
+text
+null
+
+# julianday
+
+query TTTTTT nosort
+SELECT quote(julianday('2024-01-15')), quote(julianday('2000-01-01 12:00:00')), quote(julianday('2024-01-15 12:00:00.500')), quote(julianday(0)), quote(julianday('1970-01-01','unixepoch')), quote(julianday('2024-01-15 12:00:00.500','subsec'))
+----
+2460324.5
+2451545.0
+2460325.0000057872
+0.0
+NULL
+2460325.0000057872
+
+query TTTTTT nosort
+SELECT quote(julianday(NULL)), quote(julianday('')), quote(julianday('abc')), quote(julianday(1e308)), quote(julianday('2024-01-15','+1 day')), quote(julianday('2024-01-15','bogus'))
+----
+NULL
+NULL
+NULL
+NULL
+2460325.5
+NULL
+
+query TT nosort
+SELECT typeof(julianday('1970-01-01')), typeof(julianday(NULL))
+----
+real
+null
+
+query RR nosort
+SELECT julianday('2024-01-15'), julianday('2000-01-01 12:00:00')
+----
+2460324.500
+2451545.000
+
+# unixepoch
+
+query TTTTTT nosort
+SELECT quote(unixepoch('2024-01-15')), quote(unixepoch('2024-01-15 12:34:56')), quote(unixepoch('1970-01-01')), quote(unixepoch('1969-12-31 23:59:59')), quote(unixepoch('0000-01-01')), quote(unixepoch('9999-12-31 23:59:59'))
+----
+1705276800
+1705322096
+0
+-1
+-62167219200
+253402300799
+
+query TTTTTT nosort
+SELECT quote(unixepoch('2024-01-15 12:34:56.789','subsec')), quote(unixepoch('2024-01-15 12:34:56.7','subsec')), quote(unixepoch('1969-12-31 23:59:59.5','subsec')), quote(unixepoch('2024-01-15 12:34:56.7')), quote(unixepoch('2024-01-15','+1 day')), quote(unixepoch('2024-01-15','-1 day'))
+----
+1705322096.789
+1705322096.7
+-0.5
+1705322096
+1705363200
+1705190400
+
+query TTTTTT nosort
+SELECT quote(unixepoch(0,'unixepoch')), quote(unixepoch(1705276800,'unixepoch')), quote(unixepoch('2024-01-15','julianday')), quote(unixepoch(2460324.5,'julianday')), quote(unixepoch(2440587.5)), quote(unixepoch('2440587.5'))
+----
+0
+1705276800
+NULL
+1705276800
+0
+0
+
+query TTTTTTT nosort
+SELECT quote(unixepoch(NULL)), quote(unixepoch('')), quote(unixepoch('abc')), quote(unixepoch(1e308)), quote(unixepoch(-1e308)), quote(unixepoch(9223372036854775807,'unixepoch')), quote(unixepoch(-9223372036854775808,'unixepoch'))
+----
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query TTTTTT nosort
+SELECT quote(unixepoch(253402300800)), quote(unixepoch('2024-02-29 12:34:56.789','floor')), quote(unixepoch('2024-02-29 12:34:56.789','ceiling')), quote(unixepoch('1970-01-01 00:00:00','subsec')), quote(unixepoch(0)), quote(unixepoch(x'00'))
+----
+NULL
+1709210096
+1709210096
+0.0
+-210866760000
+NULL
+
+query TT nosort
+SELECT typeof(unixepoch('2024-01-15')), typeof(unixepoch('2024-01-15','subsec'))
+----
+integer
+real
+
+query TT nosort
+SELECT typeof(unixepoch(0)), typeof(unixepoch(0,'subsec'))
+----
+integer
+real
+
+# strftime
+
+query TTTTTTT nosort
+SELECT quote(strftime('%Y-%m-%d','2024-01-15')), quote(strftime('%H:%M:%S','2024-01-15 12:34:56')), quote(strftime('%H:%M:%f','2024-01-15 12:34:56.789')), quote(strftime('%H:%M:%f','2024-01-15 12:34:56.789','subsec')), quote(strftime('%j','2024-01-15')), quote(strftime('%w','2024-01-15')), quote(strftime('%W','2024-01-15'))
+----
+'2024-01-15'
+'12:34:56'
+'12:34:56.789'
+'12:34:56.789'
+'015'
+'1'
+'03'
+
+query TTTTTTT nosort
+SELECT quote(strftime('%s','2024-01-15')), quote(strftime('%s','2024-01-15 12:34:56.789','subsec')), quote(strftime('%J','2024-01-15 12:34:56')), quote(strftime('%Y%%%m','2024-01-15')), quote(strftime('%%','2024-01-15')), quote(strftime('','2024-01-15')), quote(strftime('abc','2024-01-15'))
+----
+'1705276800'
+'1705322096.789'
+'2460325.024259259'
+'2024%01'
+'%'
+''
+'abc'
+
+query TTTTTT nosort
+SELECT quote(strftime('%Y','2024-01-15','+1 year')), quote(strftime('%Y','2024-01-15',NULL)), quote(strftime('%Y','2024-01-15','')), quote(strftime('%Y','2024-01-15','bogus')), quote(strftime('%Y',NULL)), quote(strftime('%Y',''))
+----
+'2025'
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query TTTTTT nosort
+SELECT quote(strftime('%Q','2024-01-15')), quote(strftime(NULL,'2024-01-15')), quote(strftime(123,'2024-01-15')), quote(strftime('%Y',123)), quote(strftime('%Y',0,'unixepoch')), quote(strftime('%Y',1e308))
+----
+NULL
+NULL
+'123'
+'-4712'
+'1970'
+NULL
+
+query TTTTTT nosort
+SELECT quote(strftime('%Y','abc')), quote(strftime('%Y','2024-01-15é')), quote(strftime('%Y','2024-01-15😀')), quote(strftime('%Y',x'00')), quote(strftime('%Y',x'323032342d30312d3135')), quote(strftime('%Y-%m-%dT%H:%M:%S','2024-01-15 12:34:56'))
+----
+NULL
+NULL
+NULL
+NULL
+'2024'
+'2024-01-15T12:34:56'
+
+query TT nosort
+SELECT typeof(strftime('%Y','2024-01-15')), typeof(strftime('%Y','bogus'))
+----
+text
+null
+
+query TTTTTT nosort
+SELECT quote(strftime('%Y','2024-01-15','+1 day','+1 day')), quote(strftime('%d','2024-01-31','+1 month')), quote(strftime('%Y','2024-01-31','+1 month','ceiling')), quote(strftime('%f','2024-01-15 12:34:56.789','subsec')), quote(strftime('%S','2024-01-15 12:34:56.999')), quote(strftime('%W','2024-01-01'))
+----
+'2024'
+'02'
+'2024'
+'56.789'
+'56'
+'01'
+
+# timediff
+
+query TTTTTTTT nosort
+SELECT quote(timediff('2024-01-02','2024-01-01')), quote(timediff('2024-01-01','2024-01-02')), quote(timediff('2024-01-01','2024-01-01')), quote(timediff(NULL,'2024-01-01')), quote(timediff('2024-01-01',NULL)), quote(timediff('bad','2024-01-01')), quote(timediff('2024-01-01 12:00:00.500','2024-01-01 12:00:00')), quote(timediff('2024-01-01 12:00:00','2024-01-01 12:00:00.250'))
+----
+'+0000-00-01 00:00:00.000'
+'-0000-00-01 00:00:00.000'
+'+0000-00-00 00:00:00.000'
+NULL
+NULL
+NULL
+'+0000-00-00 00:00:00.500'
+'-0000-00-00 00:00:00.250'
+
+query TTTTTTTT nosort
+SELECT quote(timediff('2024-02-29','2024-01-31')), quote(timediff('2024-01-31','2024-02-29')), quote(timediff('2024-01-01','2023-01-01')), quote(timediff('2025-01-01','2024-12-31')), quote(timediff('9999-12-31','0000-01-01')), quote(timediff('2024-01-01','9999-12-31')), quote(timediff(0,'1970-01-01')), quote(timediff('2024-02-29 12:34:56','2024-01-31 11:33:55.250'))
+----
+'+0000-00-29 00:00:00.000'
+'-0000-00-29 00:00:00.000'
+'+0001-00-00 00:00:00.000'
+'+0000-00-01 00:00:00.000'
+'+9999-11-30 00:00:00.000'
+'-7975-11-30 00:00:00.000'
+'-6682-01-06 12:00:00.000'
+'+0000-00-29 01:01:00.750'
+
+query TTTT nosort
+SELECT quote(timediff('2024-01-01é','2024-01-01')), quote(typeof(timediff('2024-01-02','2024-01-01'))), quote(typeof(timediff(NULL,'2024-01-01'))), quote(timediff('2024-01-01 00:00:00.000','2024-01-01 00:00:00.250'))
+----
+NULL
+'text'
+'null'
+'-0000-00-00 00:00:00.250'
+
+statement error
+SELECT timediff('2024-01-01','2024-01-01','subsec')
+
+# errors
+
+statement error
+SELECT timediff('2024-01-02')
+
+statement error
+SELECT timediff()
+
+statement error
+SELECT timediff('2024-01-02','2024-01-01','subsec')
+
+statement error
+SELECT date('2024-01-01','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto')
+----
+
+statement error
+SELECT datetime('2024-01-01', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day', '+0 day')
+----
+
+statement error
+SELECT time('2024-01-01','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto')
+
+statement error
+SELECT julianday('2024-01-01','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto')
+
+statement error
+SELECT unixepoch('2024-01-01','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto')
+
+statement error
+SELECT strftime('%Y','2024-01-01','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto','auto')
