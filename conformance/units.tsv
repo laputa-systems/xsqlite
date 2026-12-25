@@ -39,7 +39,7 @@ select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/que
 select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
-select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
+select-compound	B	select-core,op-compound	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
 ddl-create	E	catalog,table-write,index-write	landed	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
@@ -50,7 +50,7 @@ engine	E	driver,insert	landed	src/api/,src/cli/,tests/api/,tests/cli/	xsh tests/
 update-delete	B	insert	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
 foreign-keys	B	update-delete	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
-triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
+triggers	B	conflicts,select-subquery	active	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
 pragma	E	engine,integrity	active	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
 fts-tokenizer	B	values	landed	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	landed	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
