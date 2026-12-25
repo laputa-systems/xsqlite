@@ -1590,8 +1590,12 @@ proc compile_function_source(ctx: CompileContext, base: Int, fs: ast.FunctionSou
       return Err(failure.DbError.Sql(message: f"too many arguments on {key}() - max 2"))
     }
     let arg_scopes: List[relation.Scope] = if left_scope != null { [left_scope ?? empty_scope()] } else { [] }
+    var subs: List[SubqueryEntry] = []
+    var compiled_args: List[ast.Expr] = []
     for arg in fs.args {
-      validate_expr(arg, arg_scopes, true)?
+      let compiled = compile_expr(ctx, base + subs.len(), arg, arg_scopes, true, false)?
+      subs = subs + compiled.subs
+      compiled_args += [compiled.expr]
     }
     let source_name = if fs.alias != null { fs.alias ?? fs.name.name } else { fs.name.name }
     var names = ["cid", "name", "type", "notnull", "dflt_value", "pk"]
@@ -1609,8 +1613,8 @@ proc compile_function_source(ctx: CompileContext, base: Int, fs: ast.FunctionSou
     if left_scope != null {
       correlated = exprs_use_scope(fs.args, left_scope ?? empty_scope())
     }
-    let info = FunctionPlan(name: key, args: fs.args, source_name: source_name, correlated: correlated)
-    return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)]))
+    let info = FunctionPlan(name: key, args: compiled_args, source_name: source_name, correlated: correlated)
+    return Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseFunction(info), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: subs))
   }
   if is_known_unsupported_tvf(key) {
     return Err(failure.DbError.Unsupported(feature: "table-valued function", message: "table-valued function " + fs.name.name + " is not supported"))
@@ -3087,11 +3091,11 @@ proc join_candidate_matches(plan: JoinPlan, runtime: SourceRuntime, left_row: Li
 
 stream function_rows(info: FunctionPlan, runtime: SourceRuntime, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   if info.name == "pragma_table_info" or info.name == "pragma_table_xinfo" {
-    let env = relation.Env(scopes: outer_scopes, rows: outer_rows, parameters: runtime.parameters, facts: runtime.facts, limits: runtime.limits)
+    let env = plan_env(outer_scopes, outer_rows, runtime.parameters, runtime)
     var arg_values: List[value.Value] = []
     for arg in info.args {
-      let operand = rel_expr.evaluate(arg, env, dispatch_function, no_subquery)?
-      arg_values += [operand.value]
+      let operand = evaluate_expr_scalar(arg, env, runtime)?
+      arg_values += [operand]
     }
     let outcome = pragma.table_function(runtime.snapshot, runtime.limits, info.name, arg_values)?
     match outcome {
