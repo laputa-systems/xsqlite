@@ -110,7 +110,7 @@ fn-cume_dist	0		no	conditional	zero uses window function
 fn-date	0		no	conditional	zero uses
 fn-datetime	19	laputa	no	required	used by laputa
 fn-dense_rank	0		no	conditional	zero uses window function
-fn-distinct-aggregate	0		no	conditional	zero uses; distinct used in select projections
+fn-distinct-aggregate	0		no	required	used at runtime by stats; tinysentry scripts/receipts.xsh verification query uses count(DISTINCT id)
 fn-exp	0		no	conditional	zero uses
 fn-first_value	0		no	conditional	zero uses window function
 fn-floor	0		no	conditional	zero uses
@@ -174,7 +174,7 @@ fn-sqlite_compileoption_used	0		no	conditional	zero uses
 fn-sqlite_source_id	0		no	conditional	zero uses in named projects; oracle probes it at C0
 fn-sqlite_version	1		yes	required	used by a consumer not listed here
 fn-sqrt	0		no	conditional	zero uses
-fn-strftime	0		no	conditional	zero uses
+fn-strftime	0		no	required	used at runtime by shadowdriver schema defaults
 fn-string_agg	0		no	conditional	zero uses
 fn-substr	1	stats	yes	required	used by stats; used by a consumer not listed here
 fn-substring	1	stats	no	required	used by stats
@@ -206,7 +206,7 @@ fts5-tokenize-ascii	0		no	conditional	zero uses; fail closed until admitted
 fts5-tokenize-porter	0		no	conditional	zero uses; required FTS5 subset uses unicode61 with remove_diacritics 2
 fts5-tokenize-unicode61	1		yes	required	used by a consumer not listed here
 fts5-tokenize-unicode61-remove-diacritics	0		yes	required	used by a consumer not listed here
-fts5-unindexed	0		yes	required	used by a consumer not listed here
+fts5-unindexed	0		yes	required	used at runtime by extensions and node-build
 generated-column	0		no	conditional	zero uses in named projects; refuse generated columns explicitly until admitted
 glob	0		yes	required	used by a consumer not listed here
 group-by	45	stats	yes	required	used by stats; used by a consumer not listed here
@@ -225,7 +225,7 @@ is-null	18	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a
 join	27	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
 journal-mode-delete	1		yes	required	used by a consumer not listed here
 journal-mode-memory	0		no	excluded	zero uses; unsafe journal mode refused (roadmap)
-journal-mode-off	0		no	excluded	zero uses; unsafe journal mode refused (roadmap)
+journal-mode-off	0		no	required	set by syncthing bulk migration mode and smolvm auxiliary queue
 journal-mode-persist	0		no	excluded	zero uses; unsupported journal mode must be refused before mutation
 journal-mode-truncate	0		no	excluded	zero uses; unsupported journal mode must be refused before mutation
 journal-mode-wal	7	boxes,laputa,stats	yes	required	WAL is used by every named consumer with a schema; required by roadmap after rollback journal
@@ -256,7 +256,7 @@ page-size-8192	0		no	conditional	zero uses; no consumer writes non-default page 
 partial-index	12	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
 pragma-application-id	0		yes	required	used by a consumer not listed here
 pragma-application-id-dynamic	0		no	conditional	zero uses
-pragma-auto-vacuum	1		no	conditional	zero uses; auto_vacuum not configured by consumers; refuse before mutation
+pragma-auto-vacuum	1		no	required	used at runtime by omlx and syncthing
 pragma-auto-vacuum-incremental	1		no	required	used at runtime by omlx and syncthing
 pragma-busy-timeout	7	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
 pragma-busy-timeout-0	1	boxes	yes	required	used by boxes; used by a consumer not listed here
@@ -289,23 +289,23 @@ pragma-integrity-check-query	0		no	conditional	zero uses of standalone PRAGMA in
 pragma-journal-mode	10	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
 pragma-journal-mode-delete	1		yes	required	used by a consumer not listed here
 pragma-journal-mode-memory	0		no	excluded	zero uses; journal mode set refused
-pragma-journal-mode-off	0		no	excluded	zero uses; journal mode set refused
+pragma-journal-mode-off	0		no	required	set by syncthing bulk migration mode and smolvm auxiliary queue
 pragma-journal-mode-persist	0		no	excluded	zero uses; journal mode set refused
 pragma-journal-mode-query	0		no	required	journal_mode is read to verify WAL after enabling
 pragma-journal-mode-truncate	0		no	excluded	zero uses; journal mode set refused
 pragma-journal-mode-wal	7	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
-pragma-journal-size-limit	1		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-journal-size-limit	1		no	required	used at runtime by kache and syncthing
 pragma-legacy-alter-table	0		no	required	used at runtime by syncthing
 pragma-locking-mode	2	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-locking-mode-exclusive	1	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-max-page-count	0		yes	required	used by a consumer not listed here
 pragma-max-page-count-2	0		yes	conditional	used only in a test resource-bound check; max_page_count enforcement is resource-bound correctness but the PRAGMA is not a production consumer setting
-pragma-mmap-size	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-mmap-size	0		no	required	used by smolvm
 pragma-optimize	0		no	required	used at runtime by syncthing
 pragma-page-count	1	stats	no	required	used by stats
 pragma-page-size	1	stats	no	required	used by stats
 pragma-page-size-set	0		no	conditional	zero uses; no consumer sets page_size; engine default 4096 and explicit refusal for others
-pragma-query-only	1		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-query-only	1		no	required	used by smolvm
 pragma-quick-check	0		yes	required	used by a consumer not listed here
 pragma-recursive-triggers	2		no	conditional	zero uses; not configured by consumers; refuse before mutation
 pragma-schema-version	0		no	conditional	zero uses; schema_version pragma not used by consumers; refuse or implement later
@@ -313,11 +313,11 @@ pragma-synchronous	7	boxes,stats	yes	required	used by boxes,stats; used by a con
 pragma-synchronous-extra	0		no	conditional	zero uses; not required by consumers; fail closed unless admitted
 pragma-synchronous-full	1	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-synchronous-normal	6	stats	yes	required	used by stats; used by a consumer not listed here
-pragma-synchronous-off	0		no	excluded	zero uses; unsafe synchronous mode refused
+pragma-synchronous-off	0		no	required	set by syncthing bulk migration mode and smolvm auxiliary queue
 pragma-synchronous-query	0		no	required	synchronous is read to verify FULL/NORMAL settings
 pragma-table-info	7	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-table-info-dynamic	2	stats	no	required	PRAGMA table_info with an interpolated table identifier is used in migration checks
-pragma-temp-store	0		no	conditional	zero uses; not configured by consumers; refuse before mutation
+pragma-temp-store	0		no	required	used by smolvm
 pragma-trusted-schema	2	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
 pragma-trusted-schema-off	2	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
 pragma-user-version	7	boxes	yes	required	used by boxes; used by a consumer not listed here
@@ -349,7 +349,7 @@ sqlite3-cli	5	tinysentry	yes	conditional	usr/tinysentry operational scripts invo
 strict	24	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 strict-without-rowid	0		no	required	used at runtime by syncthing; STRICT combined with WITHOUT ROWID
 subquery	9	stats	yes	required	used by stats; used by a consumer not listed here
-table-alter-rename	0		no	conditional	zero uses of ALTER TABLE RENAME; boxes uses RENAME TO in migration bytecode strings? see statements
+table-alter-rename	0		no	required	used at runtime by boxes, extensions, kache and stats; boxes production migrations rename tables
 trigger	31	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 trigger-after	27	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 trigger-before	4	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
