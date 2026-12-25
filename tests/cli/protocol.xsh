@@ -707,7 +707,7 @@ const PAIR_EXPRS: List[Str] = [
 ]
 
 const UNSUPPORTED_CASES: List[UnsupportedCase] = [
-  {sql: "PRAGMA table_info(t)", feature: "PRAGMA"},
+  {sql: "PRAGMA table_list", feature: "PRAGMA table_list"},
   {sql: "SELECT row_number() OVER ()", feature: "window function"},
   {sql: "SELECT json('{}')", feature: "json function"},
   {sql: "SELECT 1 UNION SELECT 2", feature: "compound select"},
@@ -958,10 +958,10 @@ proc main() {
     unsupported_index += 1
   }
 
-  let partial = exec_protocol(handle, "m", "SELECT 1; PRAGMA table_info(t); SELECT 2", [])?
+  let partial = exec_protocol(handle, "m", "SELECT 1; PRAGMA table_list; SELECT 2", [])?
   tally = compare_int(tally, "partial.blocks", 1, partial.blocks.len())
   tally = compare_int(tally, "partial.errored", 1, if partial.errored { 1 } else { 0 })
-  tally = compare_text(tally, "partial.message", "unsupported: PRAGMA", partial.message)
+  tally = compare_text(tally, "partial.message", "unsupported: PRAGMA table_list", partial.message)
   if partial.blocks.len() == 1 {
     tally = compare_block_rows(tally, "partial.first.rows", partial.blocks[0], [[value.SqlInt(1)]])
   }

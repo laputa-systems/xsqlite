@@ -1032,7 +1032,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       source_rows += [[]]
     },
     ast.InsertSelect(select) => {
-      let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes)
+      let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
       let cursor = query.run_select(source_connection, select, parameters)?
       let actual = cursor.columns.len()
       let expected = if insert.columns.len() > 0 { insert.columns.len() } else { table.columns.len() }
@@ -1188,7 +1188,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       current = write_sequence(current, cat, table.name, existing_rowid, seq_value, limits, cap)?
     }
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: inserted, total_changes: connection.total_changes + inserted)
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: inserted, total_changes: connection.total_changes + inserted, pragmas: connection.pragmas)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }

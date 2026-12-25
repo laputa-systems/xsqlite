@@ -13,7 +13,7 @@ export type SavepointFrame = {name: Str, snapshot: page.Snapshot, schema: schema
 
 ## Logical state of one connection between statements. It holds no lock or descriptor; those belong to session.Session, which procedures take separately.
 ## An operation that changes state returns the next value; the caller drops the old one.
-export type Connection = {mode: OpenMode, snapshot: page.Snapshot, schema: schema.Schema, state: transaction.TransactionState, journal: transaction.JournalMode, sync: transaction.SyncLevel, limits: transaction.Limits, foreign_keys: Bool, savepoints: List[SavepointFrame], last_rowid: Int, changes: Int, total_changes: Int}
+export type Connection = {mode: OpenMode, snapshot: page.Snapshot, schema: schema.Schema, state: transaction.TransactionState, journal: transaction.JournalMode, sync: transaction.SyncLevel, limits: transaction.Limits, foreign_keys: Bool, savepoints: List[SavepointFrame], last_rowid: Int, changes: Int, total_changes: Int, pragmas: Str}
 
 ## The rows of one statement, produced as they are pulled. columns is empty when the statement returns no rows.
 ## The stream reads one snapshot and is unaffected by later changes. Ending or dropping it releases the read lock it holds.
