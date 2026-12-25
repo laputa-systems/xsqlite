@@ -864,11 +864,35 @@ proc main() {
   let canary = exec_protocol(handle, "m", "SELECT 7 + 8", [])?
   tally = compare_single_block(tally, "canary", canary, ["7 + 8"], [[value.SqlInt(15)]])
 
-  let file_open = open_protocol(handle, "f", bytes.from_text("test.db").hex(), "rwc")?
-  tally = compare_int(tally, "file_open.errored", 1, if file_open.errored { 1 } else { 0 })
-  tally = compare_int(tally, "file_open.primary", 1, file_open.primary)
-  tally = compare_int(tally, "file_open.extended", 1, file_open.extended)
-  tally = compare_text(tally, "file_open.message", "unsupported: file database", file_open.message)
+  let scratch_dir = p".work/tmp"
+  scratch_dir.mkdir() ?? { |_| () }
+  let file_path = p".work/tmp/protocol_file.db"
+  file_path.unlink() ?? { |_| () }
+  let missing_open = open_protocol(handle, "missing", bytes.from_text(".work/tmp/protocol_missing.db").hex(), "ro")?
+  tally = compare_int(tally, "file_open.missing.errored", 1, if missing_open.errored { 1 } else { 0 })
+  tally = compare_int(tally, "file_open.missing.primary", 14, missing_open.primary)
+  tally = compare_int(tally, "file_open.missing.extended", 14, missing_open.extended)
+  tally = compare_text(tally, "file_open.missing.message", "unable to open database file", missing_open.message)
+
+  let file_open = open_protocol(handle, "f", bytes.from_text(".work/tmp/protocol_file.db").hex(), "rwc")?
+  tally = compare_int(tally, "file_open.errored", 0, if file_open.errored { 1 } else { 0 })
+  tally = compare_int(tally, "file_open.blocks", 0, file_open.blocks.len())
+  let file_create = exec_protocol(handle, "f", "CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(7)", [])?
+  tally = compare_int(tally, "file_open.create.errored", 0, if file_create.errored { 1 } else { 0 })
+  let file_select = exec_protocol(handle, "f", "SELECT a FROM t", [])?
+  tally = compare_single_block(tally, "file_open.select", file_select, ["a"], [[value.SqlInt(7)]])
+  let file_close = close_protocol(handle, "f")?
+  tally = compare_int(tally, "file_open.close.errored", 0, if file_close.errored { 1 } else { 0 })
+  let file_reopen = open_protocol(handle, "f", bytes.from_text(".work/tmp/protocol_file.db").hex(), "ro")?
+  tally = compare_int(tally, "file_open.reopen.errored", 0, if file_reopen.errored { 1 } else { 0 })
+  let file_select_ro = exec_protocol(handle, "f", "SELECT a FROM t", [])?
+  tally = compare_single_block(tally, "file_open.reopen.select", file_select_ro, ["a"], [[value.SqlInt(7)]])
+  let file_write_ro = exec_protocol(handle, "f", "INSERT INTO t VALUES(8)", [])?
+  tally = compare_int(tally, "file_open.readonly.errored", 1, if file_write_ro.errored { 1 } else { 0 })
+  tally = compare_text(tally, "file_open.readonly.message", "attempt to write a readonly database", file_write_ro.message)
+  let file_close_ro = close_protocol(handle, "f")?
+  tally = compare_int(tally, "file_open.close_ro.errored", 0, if file_close_ro.errored { 1 } else { 0 })
+  file_path.unlink() ?? { |_| () }
 
   let open_a = open_protocol(handle, "a", "3a6d656d6f72793a", "rwc")?
   let open_b = open_protocol(handle, "b", "3a6d656d6f72793a", "rwc")?
