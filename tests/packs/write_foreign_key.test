@@ -1,0 +1,1006 @@
+hash-threshold 8
+
+# PRAGMA foreign_keys off/on, cascade, set null, deferred, self reference.
+
+statement ok
+PRAGMA foreign_keys = OFF
+
+query I nosort
+PRAGMA foreign_keys
+----
+0
+
+statement ok
+CREATE TABLE parent(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) ON DELETE CASCADE ON UPDATE CASCADE, note TEXT)
+
+statement ok
+INSERT INTO parent VALUES(1, 'p1'), (2, 'p2')
+
+statement ok
+INSERT INTO child VALUES(10, 1, 'c1'), (11, 2, 'c2'), (12, 99, 'orphan')
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+12 values hashing to 0705f53ca349163c76f865c418935a53
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+child
+12
+parent
+0
+
+statement ok
+DELETE FROM parent WHERE id = 1
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+12 values hashing to 0705f53ca349163c76f865c418935a53
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+child
+10
+parent
+0
+child
+12
+parent
+0
+
+statement ok
+UPDATE parent SET id = 20 WHERE id = 2
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+12 values hashing to 0705f53ca349163c76f865c418935a53
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+12 values hashing to 222504a47ef88a2e655d7ea92b2e2d08
+
+statement ok
+DROP TABLE child
+
+statement ok
+DROP TABLE parent
+
+statement ok
+PRAGMA foreign_keys = ON
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+statement ok
+CREATE TABLE parent(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id) ON DELETE CASCADE ON UPDATE CASCADE, note TEXT)
+
+statement ok
+INSERT INTO parent VALUES(1, 'p1'), (2, 'p2')
+
+statement ok
+INSERT INTO child VALUES(10, 1, 'c1'), (11, 2, 'c2'), (12, NULL, 'c3')
+
+statement error
+INSERT INTO child VALUES(13, 99, 'orphan')
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+12 values hashing to 2573eb6c5237e95962411efa82c7726f
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+DELETE FROM parent WHERE id = 1
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+11
+2
+0
+integer
+12
+NULL
+0
+null
+
+statement ok
+UPDATE parent SET id = 20 WHERE id = 2
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+11
+20
+0
+integer
+12
+NULL
+0
+null
+
+statement error
+UPDATE child SET pid = 999 WHERE id = 11
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+11
+20
+0
+integer
+12
+NULL
+0
+null
+
+statement ok
+UPDATE child SET pid = NULL WHERE id = 11
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+11
+NULL
+0
+null
+12
+NULL
+0
+null
+
+statement ok
+UPDATE child SET pid = 20 WHERE id = 11
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+11
+20
+0
+integer
+12
+NULL
+0
+null
+
+statement ok
+INSERT INTO parent VALUES(30, 'p30')
+
+statement ok
+UPDATE parent SET id = 40 WHERE id = 30
+
+statement ok
+DELETE FROM parent WHERE id = 40
+
+statement ok
+DELETE FROM parent WHERE id = 20
+
+query ITIT nosort
+SELECT id, pid, note, typeof(pid) FROM child ORDER BY id
+----
+12
+NULL
+0
+null
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_r(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_r(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_r(id) ON DELETE RESTRICT ON UPDATE RESTRICT)
+
+statement ok
+INSERT INTO parent_r VALUES(1, 'r1'), (2, 'r2')
+
+statement ok
+INSERT INTO child_r VALUES(10, 1)
+
+statement error
+DELETE FROM parent_r WHERE id = 1
+
+query IT nosort
+SELECT id, name FROM parent_r ORDER BY id
+----
+1
+r1
+2
+r2
+
+query II nosort
+SELECT id, pid FROM child_r ORDER BY id
+----
+10
+1
+
+statement error
+UPDATE parent_r SET id = 5 WHERE id = 1
+
+query IT nosort
+SELECT id, name FROM parent_r ORDER BY id
+----
+1
+r1
+2
+r2
+
+statement ok
+CREATE TABLE parent_n(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_n(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_n(id) ON DELETE NO ACTION ON UPDATE NO ACTION)
+
+statement ok
+INSERT INTO parent_n VALUES(1, 'n1')
+
+statement ok
+INSERT INTO child_n VALUES(10, 1)
+
+statement error
+DELETE FROM parent_n WHERE id = 1
+
+statement error
+UPDATE parent_n SET id = 7 WHERE id = 1
+
+statement ok
+DELETE FROM child_n WHERE id = 10
+
+statement ok
+DELETE FROM parent_n WHERE id = 1
+
+query II nosort
+SELECT (SELECT count(*) FROM parent_n), (SELECT count(*) FROM child_n)
+----
+0
+0
+
+statement ok
+CREATE TABLE parent_sn(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_sn(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_sn(id) ON DELETE SET NULL ON UPDATE SET NULL)
+
+statement ok
+INSERT INTO parent_sn VALUES(1, 'sn1'), (2, 'sn2')
+
+statement ok
+INSERT INTO child_sn VALUES(10, 1), (11, 2)
+
+statement ok
+DELETE FROM parent_sn WHERE id = 1
+
+query II nosort
+SELECT id, pid FROM child_sn ORDER BY id
+----
+10
+NULL
+11
+2
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+UPDATE parent_sn SET id = 20 WHERE id = 2
+
+query II nosort
+SELECT id, pid FROM child_sn ORDER BY id
+----
+10
+NULL
+11
+NULL
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_sd(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_sd(id INTEGER PRIMARY KEY, pid INTEGER DEFAULT 2 REFERENCES parent_sd(id) ON DELETE SET DEFAULT)
+
+statement ok
+INSERT INTO parent_sd VALUES(1, 'd1'), (2, 'd2')
+
+statement ok
+INSERT INTO child_sd VALUES(10, 1), (11, 2)
+
+statement ok
+DELETE FROM parent_sd WHERE id = 1
+
+query II nosort
+SELECT id, pid FROM child_sd ORDER BY id
+----
+10
+2
+11
+2
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_c(a INTEGER, b INTEGER, PRIMARY KEY(a, b))
+
+statement ok
+CREATE TABLE child_c(id INTEGER PRIMARY KEY, ca INTEGER, cb INTEGER, FOREIGN KEY(ca, cb) REFERENCES parent_c(a, b) ON DELETE CASCADE)
+
+statement ok
+INSERT INTO parent_c VALUES(1, 1), (1, 2), (2, 1)
+
+statement ok
+INSERT INTO child_c VALUES(10, 1, 1), (11, 1, 2), (12, 2, NULL)
+
+statement error
+INSERT INTO child_c VALUES(13, 2, 2)
+
+statement ok
+INSERT INTO child_c VALUES(13, 1, NULL)
+
+query IIIT nosort
+SELECT id, ca, cb, typeof(cb) FROM child_c ORDER BY id
+----
+16 values hashing to 9213ee35f2e5968abdb9643cfeee8fad
+
+statement ok
+DELETE FROM parent_c WHERE a = 1 AND b = 1
+
+query IIIT nosort
+SELECT id, ca, cb, typeof(cb) FROM child_c ORDER BY id
+----
+12 values hashing to f52d7d3be7928d667a58bc9b32f161f0
+
+statement ok
+CREATE TABLE parent_u(k TEXT UNIQUE, name TEXT)
+
+statement ok
+CREATE TABLE child_u(id INTEGER PRIMARY KEY, fk TEXT REFERENCES parent_u(k) ON DELETE SET NULL)
+
+statement ok
+INSERT INTO parent_u VALUES('alpha', 'a'), ('beta', 'b')
+
+statement ok
+INSERT INTO child_u VALUES(10, 'alpha'), (11, 'beta')
+
+statement error
+INSERT INTO child_u VALUES(12, 'missing')
+
+statement ok
+DELETE FROM parent_u WHERE k = 'alpha'
+
+query IT nosort
+SELECT id, fk FROM child_u ORDER BY id
+----
+10
+NULL
+11
+beta
+
+statement ok
+CREATE TABLE parent_bad(k TEXT, name TEXT)
+
+statement ok
+CREATE TABLE child_bad(id INTEGER PRIMARY KEY, fk TEXT REFERENCES parent_bad(k))
+
+statement error
+INSERT INTO child_bad VALUES(1, 'x')
+
+statement ok
+DROP TABLE child_bad
+
+statement ok
+DROP TABLE parent_bad
+
+statement ok
+CREATE TABLE parent_d(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_d(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_d(id) ON DELETE NO ACTION DEFERRABLE INITIALLY DEFERRED)
+
+statement ok
+INSERT INTO parent_d VALUES(1, 'd1'), (2, 'd2')
+
+statement ok
+INSERT INTO child_d VALUES(10, 1), (11, 2)
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM parent_d WHERE id = 1
+
+query I nosort
+SELECT count(*) FROM parent_d WHERE id = 1
+----
+0
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+10
+1
+11
+2
+
+statement ok
+DELETE FROM child_d WHERE pid = 1
+
+statement ok
+COMMIT
+
+query IT nosort
+SELECT id, name FROM parent_d ORDER BY id
+----
+2
+d2
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+11
+2
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM parent_d WHERE id = 2
+
+query I nosort
+SELECT count(*) FROM parent_d WHERE id = 2
+----
+0
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+11
+2
+
+statement error
+COMMIT
+
+query I nosort
+SELECT count(*) FROM parent_d WHERE id = 2
+----
+0
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+11
+2
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT id, name FROM parent_d ORDER BY id
+----
+2
+d2
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+11
+2
+
+statement ok
+BEGIN
+
+statement ok
+UPDATE parent_d SET id = 99 WHERE id = 2
+
+query IT nosort
+SELECT id, name FROM parent_d ORDER BY id
+----
+99
+d2
+
+statement error
+COMMIT
+
+statement ok
+ROLLBACK
+
+query IT nosort
+SELECT id, name FROM parent_d ORDER BY id
+----
+2
+d2
+
+query II nosort
+SELECT id, pid FROM child_d ORDER BY id
+----
+11
+2
+
+statement ok
+CREATE TABLE node(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES node(id) ON DELETE CASCADE, name TEXT)
+
+statement ok
+INSERT INTO node VALUES(1, NULL, 'root')
+
+statement error
+INSERT INTO node VALUES(9, 99, 'orphan')
+
+statement ok
+INSERT INTO node VALUES(2, 1, 'a'), (3, 1, 'b'), (4, 2, 'aa'), (5, 3, 'ba')
+
+query IIT nosort
+SELECT id, parent_id, name FROM node ORDER BY id
+----
+15 values hashing to eac47f3f091c9c0d145d094ef5a93d21
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+DELETE FROM node WHERE id = 2
+
+query IIT nosort
+SELECT id, parent_id, name FROM node ORDER BY id
+----
+9 values hashing to 7bb9cb4eb4d6d42ddfc0be00a05c2abf
+
+statement ok
+DELETE FROM node WHERE id = 1
+
+query IIT nosort
+SELECT id, parent_id, name FROM node ORDER BY id
+----
+
+statement ok
+CREATE TABLE node_sn(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES node_sn(id) ON DELETE SET NULL)
+
+statement ok
+INSERT INTO node_sn VALUES(1, NULL), (2, 1), (3, 2)
+
+statement ok
+DELETE FROM node_sn WHERE id = 1
+
+query II nosort
+SELECT id, parent_id FROM node_sn ORDER BY id
+----
+2
+NULL
+3
+2
+
+statement ok
+DELETE FROM node_sn WHERE id = 2
+
+query II nosort
+SELECT id, parent_id FROM node_sn ORDER BY id
+----
+3
+NULL
+
+statement ok
+CREATE TABLE parent_m(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_m(id INTEGER PRIMARY KEY, p1 INTEGER REFERENCES parent_m(id) ON DELETE CASCADE, p2 INTEGER REFERENCES parent_m(id) ON DELETE SET NULL)
+
+statement ok
+INSERT INTO parent_m VALUES(1, 'm1'), (2, 'm2'), (3, 'm3')
+
+statement ok
+INSERT INTO child_m VALUES(10, 1, 2), (11, 2, 3), (12, 3, 1)
+
+statement ok
+DELETE FROM parent_m WHERE id = 2
+
+query III nosort
+SELECT id, p1, p2 FROM child_m ORDER BY id
+----
+10
+1
+NULL
+12
+3
+1
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_t(k TEXT PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE child_t(id INTEGER PRIMARY KEY, fk TEXT REFERENCES parent_t(k) ON DELETE CASCADE)
+
+statement ok
+INSERT INTO parent_t VALUES('code', 't1')
+
+statement ok
+INSERT INTO child_t VALUES(1, 'code'), (2, NULL)
+
+statement error
+INSERT INTO child_t VALUES(3, 'nope')
+
+statement ok
+DELETE FROM parent_t WHERE k = 'code'
+
+query IT nosort
+SELECT id, fk FROM child_t ORDER BY id
+----
+2
+NULL
+
+statement ok
+CREATE TABLE parent_x(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child_x(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_x(id))
+
+statement ok
+BEGIN
+
+statement ok
+PRAGMA foreign_keys = OFF
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+statement error
+INSERT INTO child_x VALUES(1, 50)
+
+statement ok
+COMMIT
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+statement ok
+PRAGMA foreign_keys = OFF
+
+query I nosort
+PRAGMA foreign_keys
+----
+0
+
+statement ok
+INSERT INTO child_x VALUES(2, 50)
+
+query IIT nosort
+SELECT id, pid, typeof(pid) FROM child_x ORDER BY id
+----
+2
+50
+integer
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+child_x
+2
+parent_x
+0
+
+statement ok
+PRAGMA foreign_keys = ON
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+statement error
+UPDATE child_x SET pid = 51 WHERE id = 2
+
+statement ok
+DELETE FROM child_x WHERE id = 2
+
+query IIT nosort
+SELECT id, pid, typeof(pid) FROM child_x ORDER BY id
+----
+
+# Additional foreign key forms: defer_foreign_keys, composite, WITHOUT ROWID.
+
+statement ok
+CREATE TABLE pf(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE cf(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES pf(id))
+
+statement ok
+INSERT INTO pf VALUES(1), (2)
+
+statement ok
+INSERT INTO cf VALUES(10, 1), (11, 2)
+
+query I nosort
+PRAGMA defer_foreign_keys
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+PRAGMA defer_foreign_keys = ON
+
+query I nosort
+PRAGMA defer_foreign_keys
+----
+1
+
+statement ok
+DELETE FROM pf WHERE id = 1
+
+query I nosort
+SELECT count(*) FROM pf WHERE id = 1
+----
+0
+
+query II nosort
+SELECT id, pid FROM cf ORDER BY id
+----
+10
+1
+11
+2
+
+statement error
+COMMIT
+
+query I nosort
+SELECT count(*) FROM pf WHERE id = 1
+----
+0
+
+query I nosort
+PRAGMA defer_foreign_keys
+----
+1
+
+statement ok
+ROLLBACK
+
+query I nosort
+SELECT count(*) FROM pf WHERE id = 1
+----
+1
+
+query II nosort
+SELECT id, pid FROM cf ORDER BY id
+----
+10
+1
+11
+2
+
+query I nosort
+PRAGMA defer_foreign_keys
+----
+0
+
+statement ok
+BEGIN
+
+statement ok
+PRAGMA defer_foreign_keys = ON
+
+statement ok
+DELETE FROM pf WHERE id = 1
+
+statement ok
+DELETE FROM cf WHERE pid = 1
+
+statement ok
+COMMIT
+
+query I nosort
+SELECT count(*) FROM pf
+----
+1
+
+query II nosort
+SELECT id, pid FROM cf ORDER BY id
+----
+11
+2
+
+query I nosort
+PRAGMA defer_foreign_keys
+----
+0
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_cs(a INTEGER, b INTEGER, PRIMARY KEY(a, b))
+
+statement ok
+CREATE TABLE child_cs(id INTEGER PRIMARY KEY, ca INTEGER, cb INTEGER, FOREIGN KEY(ca, cb) REFERENCES parent_cs(a, b) ON DELETE SET NULL)
+
+statement ok
+INSERT INTO parent_cs VALUES(1, 1), (1, 2)
+
+statement ok
+INSERT INTO child_cs VALUES(10, 1, 1), (11, 1, 2)
+
+statement ok
+DELETE FROM parent_cs WHERE a = 1 AND b = 1
+
+query IIIT nosort
+SELECT id, IFNULL(ca, -1), IFNULL(cb, -1), typeof(ca) FROM child_cs ORDER BY id
+----
+10
+-1
+-1
+null
+11
+1
+2
+integer
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_cu(a INTEGER, b INTEGER, PRIMARY KEY(a, b))
+
+statement ok
+CREATE TABLE child_cu(id INTEGER PRIMARY KEY, ca INTEGER, cb INTEGER, FOREIGN KEY(ca, cb) REFERENCES parent_cu(a, b) ON UPDATE CASCADE)
+
+statement ok
+INSERT INTO parent_cu VALUES(1, 1), (1, 2)
+
+statement ok
+INSERT INTO child_cu VALUES(10, 1, 1), (11, 1, 2)
+
+statement ok
+UPDATE parent_cu SET a = 5, b = 5 WHERE a = 1 AND b = 1
+
+query IIIT nosort
+SELECT id, ca, cb, typeof(cb) FROM child_cu ORDER BY id
+----
+10
+5
+5
+integer
+11
+1
+2
+integer
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE node_u(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES node_u(id) ON UPDATE CASCADE)
+
+statement ok
+INSERT INTO node_u VALUES(1, NULL), (2, 1), (3, 2)
+
+statement ok
+UPDATE node_u SET id = 10 WHERE id = 1
+
+query II nosort
+SELECT id, IFNULL(parent_id, -1) FROM node_u ORDER BY id
+----
+2
+10
+3
+2
+10
+-1
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_wr(k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID
+
+statement ok
+CREATE TABLE child_wr(id INTEGER PRIMARY KEY, fk TEXT REFERENCES parent_wr(k) ON DELETE CASCADE ON UPDATE CASCADE)
+
+statement ok
+INSERT INTO parent_wr VALUES('p1', 'one'), ('p2', 'two')
+
+statement ok
+INSERT INTO child_wr VALUES(1, 'p1'), (2, 'p2')
+
+statement error
+INSERT INTO child_wr VALUES(3, 'missing')
+
+query IT nosort
+SELECT id, fk FROM child_wr ORDER BY id
+----
+1
+p1
+2
+p2
+
+statement ok
+UPDATE parent_wr SET k = 'p1x' WHERE k = 'p1'
+
+query IT nosort
+SELECT id, fk FROM child_wr ORDER BY id
+----
+1
+p1x
+2
+p2
+
+statement ok
+DELETE FROM parent_wr WHERE k = 'p2'
+
+query IT nosort
+SELECT id, fk FROM child_wr ORDER BY id
+----
+1
+p1x
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+CREATE TABLE parent_mc(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE child_mc(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_mc(id) ON DELETE CASCADE)
+
+statement ok
+INSERT INTO parent_mc VALUES(1), (2)
+
+statement ok
+INSERT INTO child_mc VALUES(10, 1), (11, 1), (12, 1), (13, 2)
+
+statement ok
+DELETE FROM parent_mc WHERE id = 1
+
+query II nosort
+SELECT id, pid FROM child_mc ORDER BY id
+----
+13
+2
+
+query I nosort
+SELECT changes()
+----
+1
+
+query TITI nosort
+PRAGMA foreign_key_check
+----

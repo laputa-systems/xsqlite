@@ -1,0 +1,633 @@
+# query_cte: ordinary and multiple CTEs, column lists, shadowing, and recursive CTEs bounded by LIMIT or WHERE.
+statement ok
+CREATE TABLE emp(id INTEGER PRIMARY KEY, name TEXT, mgr INTEGER, dept TEXT COLLATE NOCASE, salary INTEGER)
+
+statement ok
+INSERT INTO emp VALUES
+  (1, 'Alice', NULL, 'eng', 100),
+  (2, 'bob', 1, 'eng', 80),
+  (3, 'Carol', 1, 'sales', 90),
+  (4, 'dave', 3, 'sales', 70),
+  (5, 'Eve', 2, 'eng', NULL),
+  (6, 'frank', 5, 'ops', 50)
+
+statement ok
+CREATE TABLE empty_t(a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE big(k INTEGER)
+
+statement ok
+INSERT INTO big VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.5), ('abc'), (NULL), (x'00ff')
+
+statement ok
+CREATE TABLE ci(name TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO ci VALUES ('Alpha'), ('BETA')
+
+# ordinary CTEs
+query I nosort
+WITH one AS (SELECT 1 AS x) SELECT x FROM one
+----
+1
+
+query TI rowsort
+WITH eng AS (SELECT id, name FROM emp WHERE dept = 'eng') SELECT id, name FROM eng ORDER BY id
+----
+1
+0
+2
+0
+5
+0
+
+query T rowsort
+WITH high AS (SELECT name FROM emp WHERE salary > 80) SELECT name FROM high
+----
+Alice
+Carol
+
+query TI nosort
+WITH c(a, b) AS (SELECT id, name FROM emp WHERE dept = 'sales') SELECT a, b FROM c ORDER BY a
+----
+3
+0
+4
+0
+
+query I nosort
+WITH t AS (SELECT count(*) AS n FROM emp) SELECT n FROM t
+----
+6
+
+query TI rowsort
+WITH totals AS (SELECT dept, sum(salary) AS total FROM emp GROUP BY dept) SELECT dept, total FROM totals ORDER BY dept
+----
+eng
+180
+ops
+50
+sales
+160
+
+query TI rowsort
+WITH o AS (SELECT id, mgr FROM emp WHERE mgr IS NOT NULL) SELECT o.id, e.name FROM o JOIN emp e ON e.id = o.mgr ORDER BY o.id
+----
+10 values hashing to 6f2868e1d54d5bf38c8dae4205c7b857
+
+query TT rowsort
+WITH a AS (SELECT 1 AS x), b AS (SELECT x + 1 AS y FROM a) SELECT x, y FROM a, b
+----
+1
+2
+
+query TI rowsort
+WITH a AS (SELECT id FROM emp WHERE dept = 'eng'), b AS (SELECT id FROM emp WHERE dept = 'sales') SELECT a.id, b.id FROM a JOIN b ON a.id < b.id ORDER BY a.id, b.id
+----
+1
+3
+1
+4
+2
+3
+2
+4
+
+query T rowsort
+WITH names(n) AS (SELECT name FROM emp) SELECT n FROM names WHERE n LIKE 'A%'
+----
+Alice
+
+query T rowsort
+WITH c AS (SELECT 1 AS x) SELECT name FROM emp WHERE id IN (SELECT x FROM c)
+----
+Alice
+
+query I nosort
+WITH c AS (SELECT id FROM emp WHERE dept = 'sales') SELECT count(*) FROM c
+----
+2
+
+query I nosort
+WITH c AS (SELECT 1 AS x), d AS (SELECT x + 1 AS x FROM c), e AS (SELECT x + 2 AS x FROM d) SELECT x FROM e
+----
+4
+
+query I rowsort
+WITH c(x) AS (SELECT 1 UNION SELECT 2) SELECT x FROM c
+----
+1
+2
+
+query II rowsort
+WITH c(x, y) AS (VALUES (1, 'a'), (2, 'b')) SELECT x, y FROM c
+----
+1
+0
+2
+0
+
+# CTEs shadowing tables and used more than once
+query I nosort
+WITH emp AS (SELECT 42 AS id) SELECT id FROM emp
+----
+42
+
+query TI rowsort
+WITH e AS (SELECT id, mgr FROM emp WHERE mgr = 1) SELECT a.id, b.id FROM e a JOIN e b ON a.id <> b.id ORDER BY a.id, b.id
+----
+2
+3
+3
+2
+
+query I nosort
+WITH t AS (SELECT 5 AS x) SELECT (SELECT x FROM t) + (SELECT x FROM t)
+----
+10
+
+query II nosort
+WITH t AS (SELECT 5 AS x) SELECT (SELECT count(*) FROM t), (SELECT sum(x) FROM t)
+----
+1
+5
+
+query TI rowsort
+WITH e AS (SELECT id, name FROM emp) SELECT e1.id, e2.id FROM e e1, e e2 WHERE e1.id = 1 AND e2.id = e1.id + 1 ORDER BY e1.id
+----
+1
+2
+
+# CTEs with aggregates, HAVING, ORDER BY and LIMIT
+query TI rowsort
+WITH d AS (SELECT dept, count(*) AS n, max(salary) AS top FROM emp GROUP BY dept) SELECT dept, n FROM d WHERE n > 1 ORDER BY dept
+----
+eng
+3
+sales
+2
+
+query TI rowsort
+WITH s AS (SELECT dept, sum(salary) AS total FROM emp GROUP BY dept HAVING sum(salary) > 0) SELECT dept, total FROM s ORDER BY total DESC
+----
+eng
+180
+ops
+50
+sales
+160
+
+query TI nosort
+WITH top2 AS (SELECT name, salary FROM emp WHERE salary IS NOT NULL ORDER BY salary DESC LIMIT 2) SELECT name, salary FROM top2
+----
+Alice
+100
+Carol
+90
+
+query T rowsort
+WITH c AS (SELECT name FROM emp ORDER BY salary DESC NULLS LAST LIMIT 3) SELECT name FROM c
+----
+Alice
+Carol
+bob
+
+query I nosort
+WITH c AS (SELECT salary FROM emp WHERE dept = 'eng' GROUP BY salary) SELECT count(*) FROM c
+----
+3
+
+query II nosort
+WITH g AS (SELECT mgr, count(*) AS n FROM emp GROUP BY mgr) SELECT mgr, n FROM g ORDER BY mgr NULLS FIRST
+----
+10 values hashing to a2bcb70987c883ce9fbdf45710322b39
+
+query I nosort
+WITH c AS (SELECT 1 AS x WHERE 0) SELECT count(*) FROM c
+----
+0
+
+query TI nosort
+WITH c AS (SELECT a, b FROM empty_t) SELECT a, b FROM c
+----
+
+# recursive CTEs
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT x FROM cnt
+----
+1
+2
+3
+4
+5
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT x FROM cnt
+----
+1
+2
+3
+4
+5
+
+query II nosort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT count(*), sum(x) FROM cnt
+----
+5
+15
+
+query I nosort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT max(x) FROM cnt
+----
+5
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT x FROM cnt LIMIT 3
+----
+1
+2
+3
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 10) SELECT x FROM cnt ORDER BY x DESC LIMIT 4
+----
+10
+7
+8
+9
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT x FROM cnt WHERE x <= 3 LIMIT 3
+----
+1
+2
+3
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION SELECT x + 1 FROM cnt WHERE x < 4) SELECT x FROM cnt
+----
+1
+2
+3
+4
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 10 UNION ALL SELECT x - 1 FROM cnt WHERE x > 7) SELECT x FROM cnt
+----
+10
+7
+8
+9
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x * 2 FROM cnt WHERE x < 10) SELECT x FROM cnt
+----
+1
+16
+2
+4
+8
+
+query II rowsort
+WITH RECURSIVE c(x, y) AS (SELECT 1, 'a' UNION ALL SELECT x + 1, y || 'a' FROM c WHERE x < 4) SELECT x, y FROM c
+----
+1
+0
+2
+0
+3
+0
+4
+0
+
+query T rowsort
+WITH RECURSIVE c(s) AS (SELECT 'a' UNION ALL SELECT s || 'b' FROM c WHERE length(s) < 4) SELECT s FROM c
+----
+a
+ab
+abb
+abbb
+
+query II nosort
+WITH RECURSIVE tree(id, name, depth) AS (
+  SELECT id, name, 0 FROM emp WHERE mgr IS NULL
+  UNION ALL
+  SELECT e.id, e.name, t.depth + 1 FROM emp e JOIN tree t ON e.mgr = t.id
+)
+SELECT id, depth FROM tree ORDER BY depth, id
+----
+12 values hashing to ec581909bc19b0a11eb906533c300b1e
+
+query T rowsort
+WITH RECURSIVE tree(id, name, depth) AS (
+  SELECT id, name, 0 FROM emp WHERE mgr IS NULL
+  UNION ALL
+  SELECT e.id, e.name, t.depth + 1 FROM emp e JOIN tree t ON e.mgr = t.id
+)
+SELECT name FROM tree WHERE depth = 1
+----
+Carol
+bob
+
+query I nosort
+WITH RECURSIVE tree(id, depth) AS (
+  SELECT id, 0 FROM emp WHERE mgr IS NULL
+  UNION ALL
+  SELECT e.id, t.depth + 1 FROM emp e JOIN tree t ON e.mgr = t.id WHERE t.depth < 1
+)
+SELECT count(*) FROM tree
+----
+3
+
+query I nosort
+WITH RECURSIVE path(id, trail) AS (
+  SELECT id, ',' || id || ',' FROM emp WHERE mgr IS NULL
+  UNION ALL
+  SELECT e.id, p.trail || e.id || ',' FROM emp e JOIN path p ON e.mgr = p.id
+  WHERE instr(p.trail, ',' || e.id || ',') = 0
+)
+SELECT count(*) FROM path
+----
+6
+
+query TI rowsort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3) SELECT x, typeof(x) FROM c
+----
+1
+0
+2
+0
+3
+0
+
+query T rowsort
+WITH RECURSIVE c(x) AS (SELECT 2.5 UNION ALL SELECT x + 0.5 FROM c WHERE x < 4) SELECT CAST(x AS TEXT) FROM c
+----
+2.5
+3.0
+3.5
+4.0
+
+query TT rowsort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3) SELECT x, 'r' FROM c
+----
+1
+r
+2
+r
+3
+r
+
+query I rowsort
+WITH RECURSIVE c(x) AS (SELECT -9223372036854775808 UNION ALL SELECT x + 1 FROM c WHERE x < -9223372036854775805) SELECT x FROM c
+----
+-9223372036854775805
+-9223372036854775806
+-9223372036854775807
+-9223372036854775808
+
+query I nosort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 100) SELECT count(*) FROM c WHERE x % 10 = 0
+----
+10
+
+query I rowsort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 2) SELECT x FROM c
+----
+1
+2
+
+# recursive CTEs mixed with ordinary CTEs and subqueries
+query TI rowsort
+WITH RECURSIVE nums(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM nums WHERE x < 3),
+  labels(n, l) AS (SELECT x, CASE x WHEN 1 THEN 'one' WHEN 2 THEN 'two' ELSE 'three' END FROM nums)
+SELECT n, l FROM labels ORDER BY n
+----
+1
+0
+2
+0
+3
+0
+
+query T rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 3) SELECT name FROM emp WHERE id IN (SELECT x FROM cnt)
+----
+Alice
+Carol
+bob
+
+query I nosort
+SELECT count(*) FROM (WITH c AS (SELECT 1 AS x) SELECT x FROM c)
+----
+1
+
+query I nosort
+WITH c AS (SELECT 10 AS x) SELECT (SELECT x FROM c) * 2
+----
+20
+
+query I nosort
+WITH c AS (SELECT 1 AS x) SELECT x FROM c UNION ALL SELECT x + 1 FROM c
+----
+1
+2
+
+query I rowsort
+WITH c AS (SELECT 5 AS x) SELECT x FROM c WHERE x IN (SELECT salary FROM emp WHERE dept = 'eng')
+----
+
+# collations, NULLs, empty tables, storage classes and large integers
+query T rowsort
+WITH c AS (SELECT name FROM ci) SELECT name FROM c WHERE name = 'alpha'
+----
+Alpha
+
+query I nosort
+WITH c AS (SELECT name FROM emp) SELECT count(*) FROM c WHERE name COLLATE NOCASE = 'ALICE'
+----
+1
+
+query T rowsort
+WITH c AS (SELECT 'a' AS x) SELECT x FROM c WHERE x = 'A' COLLATE NOCASE
+----
+a
+
+query TI rowsort
+WITH c AS (SELECT k, typeof(k) FROM big) SELECT k, typeof(k) FROM c ORDER BY k
+----
+-9223372036854775808
+0
+0
+0
+9223372036854775807
+0
+NULL
+0
+
+query I nosort
+WITH c AS (SELECT max(k) AS m FROM big) SELECT m FROM c
+----
+9223372036854775807
+
+query I rowsort
+WITH c AS (SELECT count(*) AS n FROM mixed GROUP BY typeof(x)) SELECT n FROM c ORDER BY n
+----
+1
+1
+1
+1
+1
+
+query TT rowsort
+WITH c AS (SELECT quote(x) AS q, typeof(x) AS t FROM mixed) SELECT q, t FROM c ORDER BY t
+----
+10 values hashing to e9ac507ee54546741c0ffd0d863d985c
+
+query I nosort
+WITH c AS (SELECT a FROM empty_t) SELECT count(*) FROM c
+----
+0
+
+query I nosort
+WITH c AS (SELECT NULL AS x) SELECT x IS NULL FROM c
+----
+1
+
+query I nosort
+WITH c(x) AS (SELECT 1 UNION ALL SELECT NULL) SELECT count(*) FROM c WHERE x IS NULL
+----
+1
+
+# more CTE shapes
+query I nosort
+WITH d AS (SELECT DISTINCT dept FROM emp) SELECT count(*) FROM d
+----
+3
+
+query TI nosort
+WITH e AS (SELECT id, dept FROM emp) SELECT dept, count(*) FROM e GROUP BY dept ORDER BY dept
+----
+eng
+3
+ops
+1
+sales
+2
+
+query I rowsort
+WITH RECURSIVE fib(a, b) AS (SELECT 0, 1 UNION ALL SELECT b, a + b FROM fib WHERE b < 100) SELECT a FROM fib
+----
+12 values hashing to 0fb614631bb9c675db4b17a44c6f51dc
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 6) SELECT x FROM cnt LIMIT 2 OFFSET 2
+----
+3
+4
+
+query I rowsort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 6) SELECT x FROM cnt WHERE x BETWEEN 2 AND 4
+----
+2
+3
+4
+
+query II nosort
+WITH RECURSIVE a(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM a WHERE x < 3), b(y) AS (SELECT 10 UNION ALL SELECT y + 10 FROM b WHERE y < 30) SELECT a.x, b.y FROM a, b ORDER BY a.x, b.y
+----
+18 values hashing to d41495b64d68dfe92b4925530b6bcd18
+
+query II nosort
+WITH c(x, y) AS (SELECT id, salary * 2 FROM emp WHERE salary IS NOT NULL) SELECT x, y FROM c ORDER BY x
+----
+10 values hashing to 422e9b461df3a2365d27ae791c23a733
+
+query R nosort
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5) SELECT avg(x) FROM cnt
+----
+3.000
+
+query II nosort
+WITH v(x, y) AS (VALUES (1, 'a'), (2, 'b'), (3, 'c')) SELECT sum(x), count(y) FROM v
+----
+6
+3
+
+query T rowsort
+WITH RECURSIVE c(s) AS (SELECT 'a' UNION ALL SELECT s || 'b' FROM c WHERE length(s) < 5) SELECT s FROM c
+----
+a
+ab
+abb
+abbb
+abbbb
+
+query II nosort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT NULL FROM c WHERE x IS NOT NULL) SELECT count(*), count(x) FROM c
+----
+2
+1
+
+query T rowsort
+WITH high AS (SELECT salary FROM emp WHERE salary > 80) SELECT name FROM emp WHERE salary IN (SELECT salary FROM high)
+----
+Alice
+Carol
+
+query TT nosort
+WITH c AS (SELECT id, name FROM emp) SELECT a.name, b.name FROM c a JOIN c b ON a.id = b.id - 1 ORDER BY a.id
+----
+10 values hashing to 43b5bea0ae79b19b46715d9081ff884a
+
+query I nosort
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4) SELECT x * 2 AS doubled FROM c ORDER BY doubled DESC
+----
+8
+6
+4
+2
+
+query II nosort
+WITH c AS (SELECT dept, count(*) AS n FROM emp GROUP BY dept) SELECT (SELECT max(n) FROM c), (SELECT count(*) FROM c)
+----
+3
+3
+
+# errors
+statement error
+WITH c AS (SELECT 1) SELECT * FROM d
+
+statement error
+WITH c AS (SELECT 1), c AS (SELECT 2) SELECT * FROM c
+
+statement error
+WITH c(a, b) AS (SELECT 1) SELECT a FROM c
+
+statement error
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT max(x) + 1 FROM c) SELECT * FROM c
+
+statement error
+WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT row_number() OVER () FROM c) SELECT * FROM c
+
+statement error
+WITH c AS (SELECT nonexistent FROM emp) SELECT * FROM c
+
+statement error
+WITH c AS (SELECT 1 AS x) SELECT y FROM c
+
+statement error
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT nonexistent FROM cnt) SELECT * FROM cnt
+
+statement error
+WITH c AS (SELECT count(*) FROM emp GROUP BY missing) SELECT * FROM c
+
+statement error
+WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt WHERE x < 5 UNION ALL SELECT 99) SELECT x FROM cnt

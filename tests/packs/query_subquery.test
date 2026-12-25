@@ -1,0 +1,572 @@
+# query_subquery: scalar, EXISTS, IN, correlated subqueries and derived tables in FROM.
+statement ok
+CREATE TABLE dept(id INTEGER PRIMARY KEY, dname TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO dept VALUES (10, 'eng'), (20, 'sales'), (30, 'ops'), (40, 'legal')
+
+statement ok
+CREATE TABLE emp(id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER, salary INTEGER, mgr INTEGER)
+
+statement ok
+INSERT INTO emp VALUES
+  (1, 'Alice', 10, 100, NULL),
+  (2, 'bob', 10, 80, 1),
+  (3, 'Carol', 20, 90, 1),
+  (4, 'dave', 20, 70, 3),
+  (5, 'Eve', NULL, 60, 1),
+  (6, 'frank', 99, NULL, 2)
+
+statement ok
+CREATE TABLE empty_e(id INTEGER, v TEXT)
+
+statement ok
+CREATE TABLE nums(n INTEGER, label TEXT)
+
+statement ok
+INSERT INTO nums VALUES (1, 'one'), (2, 'two'), (3, 'three'), (3, 'TRE'), (NULL, NULL)
+
+statement ok
+CREATE TABLE big(k INTEGER)
+
+statement ok
+INSERT INTO big VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.5), ('abc'), (NULL), (x'00ff')
+
+# scalar subqueries in the SELECT list
+query I nosort
+SELECT (SELECT max(salary) FROM emp)
+----
+100
+
+query TT nosort
+SELECT name, (SELECT dname FROM dept WHERE dept.id = emp.dept_id) FROM emp ORDER BY id
+----
+12 values hashing to cf889531f9ec2966c2682db353a232b8
+
+query I nosort
+SELECT (SELECT count(*) FROM emp) - (SELECT count(*) FROM dept)
+----
+2
+
+query I nosort
+SELECT (SELECT n FROM nums WHERE n = 3 LIMIT 1) + 10
+----
+13
+
+query T nosort
+SELECT typeof((SELECT max(salary) FROM emp))
+----
+integer
+
+query T nosort
+SELECT typeof((SELECT dname FROM dept WHERE id = 10))
+----
+text
+
+query T nosort
+SELECT typeof((SELECT 1.5))
+----
+real
+
+query T rowsort
+SELECT (SELECT dname FROM dept WHERE id = dept.id) FROM dept
+----
+eng
+eng
+eng
+eng
+
+# scalar subqueries returning NULL and running against empty tables
+query I nosort
+SELECT (SELECT salary FROM emp WHERE id = 6)
+----
+NULL
+
+query I nosort
+SELECT (SELECT max(salary) FROM emp WHERE id = 999)
+----
+NULL
+
+query I nosort
+SELECT (SELECT max(id) FROM empty_e)
+----
+NULL
+
+query T nosort
+SELECT (SELECT v FROM empty_e)
+----
+NULL
+
+query IT nosort
+SELECT id, (SELECT count(*) FROM emp WHERE emp.dept_id = dept.id) FROM dept ORDER BY id
+----
+10
+2
+20
+2
+30
+0
+40
+0
+
+query I nosort
+SELECT (SELECT sum(salary) FROM emp WHERE dept_id = 20) / 10
+----
+16
+
+query T nosort
+SELECT (SELECT name FROM emp ORDER BY salary DESC LIMIT 1)
+----
+Alice
+
+# scalar subqueries in WHERE
+query T nosort
+SELECT name FROM emp WHERE salary > (SELECT avg(salary) FROM emp) ORDER BY name
+----
+Alice
+Carol
+
+query T rowsort
+SELECT name FROM emp WHERE dept_id = (SELECT id FROM dept WHERE dname = 'eng')
+----
+Alice
+bob
+
+query T rowsort
+SELECT dname FROM dept WHERE id NOT IN (SELECT dept_id FROM emp WHERE dept_id IS NOT NULL)
+----
+legal
+ops
+
+query T rowsort
+SELECT dname FROM dept WHERE (SELECT count(*) FROM emp WHERE emp.dept_id = dept.id) > 1
+----
+eng
+sales
+
+query T rowsort
+SELECT name FROM emp WHERE salary = (SELECT max(salary) FROM emp)
+----
+Alice
+
+query T rowsort
+SELECT dname FROM dept WHERE id = (SELECT dept_id FROM emp WHERE name = 'dave')
+----
+sales
+
+# EXISTS and NOT EXISTS
+query T rowsort
+SELECT dname FROM dept WHERE EXISTS (SELECT 1 FROM emp WHERE emp.dept_id = dept.id)
+----
+eng
+sales
+
+query T rowsort
+SELECT dname FROM dept WHERE NOT EXISTS (SELECT 1 FROM emp WHERE emp.dept_id = dept.id)
+----
+legal
+ops
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM emp WHERE salary > 1000)
+----
+0
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM empty_e)
+----
+0
+
+query I nosort
+SELECT NOT EXISTS (SELECT 1 FROM empty_e)
+----
+1
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM emp WHERE salary = NULL)
+----
+0
+
+query I nosort
+SELECT EXISTS (SELECT 1 FROM nums WHERE n IS NULL)
+----
+1
+
+query T rowsort
+SELECT name FROM emp e WHERE EXISTS (SELECT 1 FROM emp x WHERE x.mgr = e.id)
+----
+Alice
+Carol
+bob
+
+query T rowsort
+SELECT name FROM emp e WHERE NOT EXISTS (SELECT 1 FROM emp x WHERE x.mgr = e.id)
+----
+Eve
+dave
+frank
+
+query T rowsort
+SELECT dname FROM dept WHERE EXISTS (SELECT 1 FROM emp WHERE emp.dept_id = dept.id AND emp.salary > 85)
+----
+eng
+sales
+
+query I rowsort
+SELECT n FROM nums a WHERE EXISTS (SELECT 1 FROM nums b WHERE b.n = a.n AND b.label <> a.label AND b.label = 'three')
+----
+3
+
+# IN and NOT IN with subqueries and lists
+query T rowsort
+SELECT name FROM emp WHERE dept_id IN (SELECT id FROM dept)
+----
+Alice
+Carol
+bob
+dave
+
+query T rowsort
+SELECT name FROM emp WHERE dept_id NOT IN (SELECT id FROM dept)
+----
+frank
+
+query T rowsort
+SELECT name FROM emp WHERE dept_id IS NULL OR dept_id NOT IN (SELECT id FROM dept WHERE id IS NOT NULL)
+----
+Eve
+frank
+
+query I nosort
+SELECT count(*) FROM emp WHERE dept_id IN (10, 20)
+----
+4
+
+query I nosort
+SELECT count(*) FROM emp WHERE dept_id NOT IN (10, 20)
+----
+1
+
+query I nosort
+SELECT 3 IN (SELECT n FROM nums)
+----
+1
+
+query I nosort
+SELECT 9 IN (SELECT n FROM nums)
+----
+NULL
+
+query I nosort
+SELECT 1 IN (SELECT id FROM empty_e)
+----
+0
+
+query I nosort
+SELECT 1 NOT IN (SELECT id FROM empty_e)
+----
+1
+
+query I nosort
+SELECT NULL IN (SELECT n FROM nums)
+----
+NULL
+
+query I nosort
+SELECT 1 IN (1, NULL)
+----
+1
+
+query I nosort
+SELECT 1 NOT IN (1, NULL)
+----
+0
+
+query I nosort
+SELECT 1 IN (2, NULL)
+----
+NULL
+
+query I nosort
+SELECT 1 NOT IN (2, NULL)
+----
+NULL
+
+query TT rowsort
+SELECT n, typeof(n) FROM nums WHERE n IN (SELECT n FROM nums WHERE label = 'three')
+----
+3
+integer
+3
+integer
+
+# correlated subqueries in SELECT and HAVING
+query TT nosort
+SELECT name, (SELECT count(*) FROM emp x WHERE x.dept_id = e.dept_id) FROM emp e ORDER BY id
+----
+12 values hashing to ad3b5e702f7b2ea9415998fd10567195
+
+query TI nosort
+SELECT name, (SELECT max(salary) FROM emp x WHERE x.mgr = e.id) FROM emp e ORDER BY id
+----
+12 values hashing to 4f41bedeaba4ddf9537376837f1fde92
+
+query IT nosort
+SELECT dept_id, count(*) FROM emp GROUP BY dept_id HAVING count(*) > (SELECT 1) ORDER BY dept_id
+----
+10
+2
+20
+2
+
+query IT nosort
+SELECT dept_id, (SELECT dname FROM dept WHERE dept.id = emp.dept_id) FROM emp GROUP BY dept_id ORDER BY dept_id
+----
+NULL
+NULL
+10
+eng
+20
+sales
+99
+NULL
+
+query I nosort
+SELECT count(*) FROM emp e WHERE salary > (SELECT avg(salary) FROM emp x WHERE x.dept_id = e.dept_id)
+----
+2
+
+query TT rowsort
+SELECT name, type FROM (SELECT x.name AS name, typeof(x.salary) AS type FROM emp x WHERE x.salary IS NOT NULL) ORDER BY name
+----
+10 values hashing to 6893c1772cb635f6bb94f5d08cad5002
+
+# derived tables in FROM
+query T nosort
+SELECT n FROM (SELECT name AS n FROM emp WHERE salary > 80) ORDER BY n
+----
+Alice
+Carol
+
+query II rowsort
+SELECT dept_id, total FROM (SELECT dept_id, sum(salary) AS total FROM emp GROUP BY dept_id) WHERE total > 100
+----
+10
+180
+20
+160
+
+query II nosort
+SELECT a, b FROM (SELECT id AS a, salary AS b FROM emp WHERE dept_id = 20) ORDER BY a
+----
+3
+90
+4
+70
+
+query I nosort
+SELECT total FROM (SELECT count(*) AS total FROM emp)
+----
+6
+
+query T rowsort
+SELECT dname FROM (SELECT dname FROM dept WHERE id < 30) AS sub WHERE dname <> 'sales'
+----
+eng
+
+query TI rowsort
+SELECT name, salary FROM (SELECT * FROM emp WHERE dept_id = 10) AS e WHERE salary >= 80
+----
+Alice
+100
+bob
+80
+
+query II nosort
+SELECT x.id, y.id FROM (SELECT id FROM emp WHERE dept_id = 10) AS x JOIN (SELECT id FROM emp WHERE dept_id = 20) AS y ON x.id < y.id ORDER BY x.id, y.id
+----
+1
+3
+1
+4
+2
+3
+2
+4
+
+query T rowsort
+SELECT name FROM (SELECT name FROM emp ORDER BY salary DESC LIMIT 3)
+----
+Alice
+Carol
+bob
+
+query TI rowsort
+SELECT name, rn FROM (SELECT name, row_number() OVER (ORDER BY salary DESC NULLS LAST) AS rn FROM emp) WHERE rn <= 2
+----
+Alice
+1
+Carol
+2
+
+query I nosort
+SELECT count(*) FROM (SELECT DISTINCT dept_id FROM emp)
+----
+4
+
+query II nosort
+SELECT dept_id, cnt FROM (SELECT dept_id, count(*) AS cnt FROM emp GROUP BY dept_id ORDER BY cnt DESC, dept_id LIMIT 2)
+----
+10
+2
+20
+2
+
+query T rowsort
+SELECT t.dname FROM (SELECT dname FROM dept) t WHERE t.dname LIKE 'e%'
+----
+eng
+
+query I nosort
+SELECT (SELECT count(*) FROM (SELECT 1 FROM nums GROUP BY n))
+----
+4
+
+query T rowsort
+SELECT n FROM (SELECT n FROM nums WHERE n IS NOT NULL UNION SELECT 9)
+----
+1
+2
+3
+9
+
+# nested and mixed subqueries
+query T rowsort
+SELECT dname FROM dept WHERE id IN (SELECT dept_id FROM emp WHERE salary > (SELECT min(salary) FROM emp WHERE dept_id = 10))
+----
+eng
+sales
+
+query I nosort
+SELECT count(*) FROM (SELECT dept_id FROM emp WHERE dept_id IS NOT NULL GROUP BY dept_id HAVING count(*) > 1)
+----
+2
+
+query T rowsort
+SELECT name FROM emp WHERE id IN (SELECT mgr FROM emp WHERE mgr IS NOT NULL)
+----
+Alice
+Carol
+bob
+
+query T rowsort
+SELECT name FROM emp WHERE id NOT IN (SELECT mgr FROM emp WHERE mgr IS NOT NULL)
+----
+Eve
+dave
+frank
+
+# NULLs, collations, large integers and storage classes in subqueries
+query I nosort
+SELECT count(*) FROM nums WHERE n IN (SELECT n FROM nums)
+----
+4
+
+query I nosort
+SELECT count(*) FROM nums WHERE n NOT IN (SELECT n FROM nums WHERE n IS NOT NULL)
+----
+0
+
+query T nosort
+SELECT (SELECT label FROM nums WHERE n = 3 ORDER BY rowid LIMIT 1)
+----
+three
+
+query I nosort
+SELECT count(*) FROM emp WHERE dept_id IS NULL AND dept_id NOT IN (SELECT id FROM dept)
+----
+0
+
+query TT rowsort
+SELECT name, 'ok' FROM emp WHERE name IN (SELECT name FROM emp WHERE name LIKE 'A%')
+----
+Alice
+ok
+
+query T rowsort
+SELECT dname FROM dept WHERE dname COLLATE NOCASE IN (SELECT 'ENG')
+----
+eng
+
+query T rowsort
+SELECT 'ENG' FROM dept WHERE 'ENG' COLLATE NOCASE IN (SELECT dname)
+----
+ENG
+
+query I rowsort
+SELECT k FROM big WHERE k IN (SELECT k FROM big) ORDER BY k
+----
+-9223372036854775808
+0
+9223372036854775807
+
+query TT rowsort
+SELECT k, typeof(k) FROM big WHERE k = (SELECT max(k) FROM big)
+----
+9223372036854775807
+integer
+
+query TI rowsort
+SELECT typeof(x), x = 1 FROM mixed WHERE x IN (SELECT x FROM mixed) ORDER BY typeof(x)
+----
+blob
+0
+integer
+1
+real
+0
+text
+0
+
+query TT rowsort
+SELECT typeof(x), quote(x) FROM mixed WHERE x NOT IN (SELECT 99) AND x IS NOT NULL
+----
+blob
+X'00FF'
+integer
+1
+real
+1.5
+text
+'abc'
+
+# a scalar subquery takes the first row, as SQLite does
+query I nosort
+SELECT (SELECT id FROM emp ORDER BY id LIMIT 2)
+----
+1
+
+# error cases
+statement error
+SELECT (SELECT id, name FROM emp)
+
+statement error
+SELECT name FROM emp WHERE dept_id = (SELECT id, name FROM dept)
+
+statement error
+SELECT * FROM (SELECT id FROM emp
+
+statement error
+SELECT name FROM emp WHERE dept_id IN (SELECT id, dname FROM dept)
+
+statement error
+SELECT (SELECT count(*) FROM nonexistent)
+
+statement error
+SELECT * FROM (SELECT count(*) FROM emp GROUP BY nonexistent)

@@ -1,0 +1,690 @@
+# query_join: inner, left, right, full, cross, natural, USING, self joins and index independence.
+statement ok
+CREATE TABLE users(id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER)
+
+statement ok
+INSERT INTO users VALUES (1, 'Alice', 10), (2, 'bob', 20), (3, 'Carol', NULL), (4, 'dave', 10), (5, 'Eve', 99)
+
+statement ok
+CREATE TABLE depts(id INTEGER PRIMARY KEY, dname TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO depts VALUES (10, 'eng'), (20, 'sales'), (30, 'ops')
+
+statement ok
+CREATE TABLE tags(user_id INTEGER, tag TEXT)
+
+statement ok
+INSERT INTO tags VALUES (1, 'x'), (1, 'y'), (2, 'x'), (4, 'z'), (5, 'w'), (NULL, 'q')
+
+statement ok
+CREATE TABLE empty_side(id INTEGER, val TEXT)
+
+statement ok
+CREATE TABLE indexed(k INTEGER, v TEXT)
+
+statement ok
+INSERT INTO indexed VALUES (1, 'a'), (2, 'b'), (2, 'c'), (3, 'd'), (4, 'e'), (5, 'f')
+
+statement ok
+CREATE INDEX idx_k ON indexed(k)
+
+statement ok
+CREATE TABLE unindexed(k INTEGER, v TEXT)
+
+statement ok
+INSERT INTO unindexed VALUES (1, 'a'), (2, 'b'), (2, 'c'), (3, 'd'), (4, 'e'), (5, 'f')
+
+statement ok
+CREATE TABLE nat_a(id INTEGER, x TEXT)
+
+statement ok
+INSERT INTO nat_a VALUES (1, 'a1'), (2, 'a2'), (3, 'a3'), (4, NULL)
+
+statement ok
+CREATE TABLE nat_b(id INTEGER, y TEXT)
+
+statement ok
+INSERT INTO nat_b VALUES (1, 'b1'), (2, 'b2'), (2, 'b2x'), (4, 'b4'), (5, 'b5')
+
+statement ok
+CREATE TABLE nat_m(a INTEGER, b INTEGER, v TEXT)
+
+statement ok
+INSERT INTO nat_m VALUES (1, 1, 'm11'), (1, 2, 'm12'), (2, 2, 'm22')
+
+statement ok
+CREATE TABLE nat_n(a INTEGER, b INTEGER, w TEXT)
+
+statement ok
+INSERT INTO nat_n VALUES (1, 2, 'n12'), (2, 2, 'n22'), (3, 3, 'n33')
+
+statement ok
+CREATE TABLE null_a(k INTEGER)
+
+statement ok
+INSERT INTO null_a VALUES (1), (NULL)
+
+statement ok
+CREATE TABLE null_b(k INTEGER)
+
+statement ok
+INSERT INTO null_b VALUES (1), (NULL)
+
+statement ok
+CREATE TABLE people(name TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO people VALUES ('Alice'), ('bob')
+
+statement ok
+CREATE TABLE roles(name TEXT)
+
+statement ok
+INSERT INTO roles VALUES ('alice'), ('BOB'), ('carol')
+
+statement ok
+CREATE TABLE big_a(k INTEGER)
+
+statement ok
+INSERT INTO big_a VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE big_b(k INTEGER)
+
+statement ok
+INSERT INTO big_b VALUES (9223372036854775807), (0), (NULL)
+
+statement ok
+CREATE TABLE mixed_a(x)
+
+statement ok
+INSERT INTO mixed_a VALUES (1), (1.0), ('1'), (2), (NULL)
+
+statement ok
+CREATE TABLE mixed_b(x)
+
+statement ok
+INSERT INTO mixed_b VALUES (1), (1.0), ('1'), (3), (NULL)
+
+# joins
+query ITT nosort
+SELECT u.id, u.name, d.dname FROM users u JOIN depts d ON u.dept_id = d.id ORDER BY u.id
+----
+9 values hashing to 7f0e62aea970fb2546663391d39757fa
+
+query ITT nosort
+SELECT u.id, u.name, d.dname FROM users u INNER JOIN depts d ON u.dept_id = d.id ORDER BY u.id
+----
+9 values hashing to 7f0e62aea970fb2546663391d39757fa
+
+query ITT nosort
+SELECT u.id, u.name, d.dname FROM users u JOIN depts d ON u.dept_id = d.id WHERE d.dname = 'eng' ORDER BY u.id
+----
+1
+Alice
+eng
+4
+dave
+eng
+
+query II nosort
+SELECT u.id, d.id FROM users u JOIN depts d ON u.id = d.id / 10 ORDER BY u.id, d.id
+----
+1
+10
+2
+20
+3
+30
+
+query IT nosort
+SELECT u.id, d.dname FROM users u LEFT JOIN depts d ON u.dept_id = d.id ORDER BY u.id
+----
+10 values hashing to 4c0d07bd51b5320244d9bc9707c6bdf2
+
+query IT nosort
+SELECT u.id, d.dname FROM users u LEFT OUTER JOIN depts d ON u.dept_id = d.id ORDER BY u.id
+----
+10 values hashing to 4c0d07bd51b5320244d9bc9707c6bdf2
+
+query I nosort
+SELECT u.id FROM users u LEFT JOIN depts d ON u.dept_id = d.id WHERE d.id IS NULL ORDER BY u.id
+----
+3
+5
+
+query ITT nosort
+SELECT u.id, u.name, d.dname FROM users u LEFT JOIN depts d ON u.dept_id = d.id WHERE d.dname = 'eng' ORDER BY u.id
+----
+1
+Alice
+eng
+4
+dave
+eng
+
+query IT nosort
+SELECT u.id, d.dname FROM users u RIGHT JOIN depts d ON u.dept_id = d.id ORDER BY d.id, u.id
+----
+1
+eng
+4
+eng
+2
+sales
+NULL
+ops
+
+query IT nosort
+SELECT u.id, d.dname FROM users u RIGHT OUTER JOIN depts d ON u.dept_id = d.id ORDER BY d.id, u.id
+----
+1
+eng
+4
+eng
+2
+sales
+NULL
+ops
+
+query IT nosort
+SELECT u.id, d.dname FROM users u RIGHT JOIN depts d ON u.dept_id = d.id WHERE u.id IS NULL ORDER BY d.id
+----
+NULL
+ops
+
+query IIT nosort
+SELECT u.id, d.id, d.dname FROM users u FULL JOIN depts d ON u.dept_id = d.id ORDER BY u.id, d.id
+----
+18 values hashing to 648dc7bc2295d670925b1ed433bfb767
+
+query IIT nosort
+SELECT u.id, d.id, d.dname FROM users u FULL OUTER JOIN depts d ON u.dept_id = d.id ORDER BY u.id, d.id
+----
+18 values hashing to 648dc7bc2295d670925b1ed433bfb767
+
+query I nosort
+SELECT d.id FROM users u FULL JOIN depts d ON u.dept_id = d.id WHERE u.id IS NULL ORDER BY d.id
+----
+30
+
+query I nosort
+SELECT u.id FROM users u FULL JOIN depts d ON u.dept_id = d.id WHERE d.id IS NULL ORDER BY u.id
+----
+3
+5
+
+query II nosort
+SELECT u.id, d.id FROM users u CROSS JOIN depts d WHERE u.id <= 2 ORDER BY u.id, d.id
+----
+12 values hashing to 5a5cf6b5892bbe4f799753fed60e1f04
+
+query II nosort
+SELECT u.id, d.id FROM users u, depts d WHERE u.id = 1 AND d.id IN (10, 20) ORDER BY d.id
+----
+1
+10
+1
+20
+
+query II nosort
+SELECT a.id, b.id FROM users a JOIN users b ON b.id > a.id AND b.id <= a.id + 1 ORDER BY a.id, b.id
+----
+1
+2
+2
+3
+3
+4
+4
+5
+
+query ITIT nosort
+SELECT a.id, a.name, b.id, b.name FROM users a JOIN users b ON a.dept_id = b.dept_id AND a.id <> b.id ORDER BY a.id, b.id
+----
+1
+Alice
+4
+dave
+4
+dave
+1
+Alice
+
+query II nosort
+SELECT a.id, b.id FROM users a LEFT JOIN users b ON a.id = b.id + 1 ORDER BY a.id
+----
+10 values hashing to e6ccced39eef0d4a579a9fedb3903b85
+
+query TTT nosort
+SELECT u.name, d.dname, t.tag FROM users u JOIN depts d ON u.dept_id = d.id JOIN tags t ON t.user_id = u.id ORDER BY u.id, t.tag
+----
+12 values hashing to 2233904332cdfd4dcefa275d48c3b116
+
+query II nosort
+SELECT u.id, count(*) FROM users u JOIN tags t ON t.user_id = u.id GROUP BY u.id ORDER BY u.id
+----
+1
+2
+2
+1
+4
+1
+5
+1
+
+query II nosort
+SELECT d.id, count(u.id) FROM depts d LEFT JOIN users u ON u.dept_id = d.id GROUP BY d.id ORDER BY d.id
+----
+10
+2
+20
+1
+30
+0
+
+query II nosort
+SELECT d.id, count(*) FROM depts d LEFT JOIN users u ON u.dept_id = d.id GROUP BY d.id ORDER BY d.id
+----
+10
+2
+20
+1
+30
+1
+
+# natural and USING joins
+query ITT nosort
+SELECT id, x, y FROM nat_a NATURAL JOIN nat_b ORDER BY id, y
+----
+12 values hashing to 370ddde19f042ed02b0a01ab4d46c03e
+
+query ITT nosort
+SELECT id, x, y FROM nat_a JOIN nat_b USING(id) ORDER BY id, y
+----
+12 values hashing to 370ddde19f042ed02b0a01ab4d46c03e
+
+query ITT nosort
+SELECT * FROM nat_a JOIN nat_b USING(id) ORDER BY id, y
+----
+12 values hashing to 370ddde19f042ed02b0a01ab4d46c03e
+
+query ITT nosort
+SELECT id, x, y FROM nat_a NATURAL LEFT JOIN nat_b ORDER BY id, y
+----
+15 values hashing to 0e2666937df2a43d6a2b51a1ef2e3ae3
+
+query ITT nosort
+SELECT id, x, y FROM nat_a LEFT JOIN nat_b USING(id) ORDER BY id, y
+----
+15 values hashing to 0e2666937df2a43d6a2b51a1ef2e3ae3
+
+query IITT nosort
+SELECT a, b, v, w FROM nat_m NATURAL JOIN nat_n ORDER BY a, b
+----
+1
+2
+m12
+n12
+2
+2
+m22
+n22
+
+query ITT nosort
+SELECT id, x, y FROM nat_a NATURAL JOIN nat_b WHERE x IS NULL OR y IS NULL ORDER BY id
+----
+4
+NULL
+b4
+
+statement error
+SELECT id FROM nat_a JOIN nat_b ON nat_a.id = nat_b.id
+
+# null keys and empty tables
+query II nosort
+SELECT a.k, b.k FROM null_a a JOIN null_b b ON a.k = b.k ORDER BY a.k
+----
+1
+1
+
+query II nosort
+SELECT a.k, b.k FROM null_a a JOIN null_b b ON a.k IS b.k ORDER BY a.k
+----
+NULL
+NULL
+1
+1
+
+query II nosort
+SELECT a.k, b.k FROM null_a a LEFT JOIN null_b b ON a.k = b.k ORDER BY a.k
+----
+NULL
+NULL
+1
+1
+
+query II nosort
+SELECT a.k, b.k FROM null_a a FULL JOIN null_b b ON a.k = b.k ORDER BY a.k, b.k
+----
+NULL
+NULL
+NULL
+NULL
+1
+1
+
+query II nosort
+SELECT u.id, e.id FROM users u JOIN empty_side e ON u.id = e.id ORDER BY u.id
+----
+
+query II nosort
+SELECT u.id, e.id FROM users u LEFT JOIN empty_side e ON u.id = e.id ORDER BY u.id
+----
+10 values hashing to 2e2e75cd87378e01600295fcc5849d50
+
+query II nosort
+SELECT e.id, u.id FROM empty_side e RIGHT JOIN users u ON e.id = u.id ORDER BY u.id
+----
+10 values hashing to 1b74f61385071f2ff09c7fbb962b6185
+
+query II nosort
+SELECT u.id, e.id FROM users u FULL JOIN empty_side e ON u.id = e.id ORDER BY u.id
+----
+10 values hashing to 2e2e75cd87378e01600295fcc5849d50
+
+query II nosort
+SELECT e.id, u.id FROM empty_side e FULL JOIN users u ON e.id = u.id ORDER BY u.id
+----
+10 values hashing to 1b74f61385071f2ff09c7fbb962b6185
+
+query II nosort
+SELECT u.id, e.id FROM users u CROSS JOIN empty_side e
+----
+
+query II nosort
+SELECT e.id, u.id FROM empty_side e LEFT JOIN users u ON e.id = u.id ORDER BY e.id
+----
+
+# collations in joins
+query TT nosort
+SELECT p.name, r.name FROM people p JOIN roles r ON p.name = r.name ORDER BY p.name, r.name
+----
+Alice
+alice
+bob
+BOB
+
+query TT nosort
+SELECT p.name, r.name FROM people p JOIN roles r ON p.name = r.name COLLATE NOCASE ORDER BY p.name, r.name
+----
+Alice
+alice
+bob
+BOB
+
+query TT nosort
+SELECT p.name, r.name FROM people p JOIN roles r ON p.name COLLATE BINARY = r.name COLLATE BINARY ORDER BY p.name, r.name
+----
+
+query TT nosort
+SELECT p.name, r.name FROM people p NATURAL JOIN roles r ORDER BY p.name, r.name
+----
+Alice
+alice
+bob
+BOB
+
+# large integers and mixed storage classes in joins
+query II nosort
+SELECT a.k, b.k FROM big_a a JOIN big_b b ON a.k = b.k ORDER BY a.k
+----
+0
+0
+9223372036854775807
+9223372036854775807
+
+query II nosort
+SELECT a.k, b.k FROM big_a a LEFT JOIN big_b b ON a.k = b.k ORDER BY a.k
+----
+NULL
+NULL
+-9223372036854775808
+NULL
+0
+0
+9223372036854775807
+9223372036854775807
+
+query TT nosort
+SELECT typeof(a.k), CAST(a.k AS TEXT) FROM big_a a JOIN big_b b ON a.k = b.k ORDER BY a.k
+----
+integer
+0
+integer
+9223372036854775807
+
+query TTTT nosort
+SELECT typeof(a.x), typeof(b.x), quote(a.x), quote(b.x) FROM mixed_a a JOIN mixed_b b ON a.x = b.x ORDER BY a.rowid, b.rowid
+----
+20 values hashing to b1f37e03044510db397feb72ae01e84c
+
+query TTTT nosort
+SELECT typeof(a.x), typeof(b.x), quote(a.x), quote(b.x) FROM mixed_a a JOIN mixed_b b ON a.x IS b.x ORDER BY a.rowid, b.rowid
+----
+24 values hashing to e7fb432954bb1dd71bdaf5cb44ed446e
+
+# index use must not change results
+query IT nosort
+SELECT k, v FROM indexed WHERE k = 2 ORDER BY v
+----
+2
+b
+2
+c
+
+query IT nosort
+SELECT k, v FROM indexed INDEXED BY idx_k WHERE k = 2 ORDER BY v
+----
+2
+b
+2
+c
+
+query IT nosort
+SELECT k, v FROM indexed NOT INDEXED WHERE k = 2 ORDER BY v
+----
+2
+b
+2
+c
+
+query IT nosort
+SELECT k, v FROM unindexed WHERE k = 2 ORDER BY v
+----
+2
+b
+2
+c
+
+query ITT nosort
+SELECT i.k, i.v, u.name FROM indexed i JOIN users u ON i.k = u.id ORDER BY i.k, i.v
+----
+18 values hashing to 0795af47fc44b9e4c031af8c6f6fa44f
+
+query ITT nosort
+SELECT i.k, i.v, u.name FROM indexed i NOT INDEXED JOIN users u ON i.k = u.id ORDER BY i.k, i.v
+----
+18 values hashing to 0795af47fc44b9e4c031af8c6f6fa44f
+
+query ITT nosort
+SELECT i.k, i.v, u.name FROM indexed i INDEXED BY idx_k JOIN users u ON i.k = u.id ORDER BY i.k, i.v
+----
+18 values hashing to 0795af47fc44b9e4c031af8c6f6fa44f
+
+query I nosort
+SELECT k FROM indexed WHERE k BETWEEN 2 AND 4 ORDER BY k
+----
+2
+2
+3
+4
+
+query IT nosort
+SELECT k, v FROM indexed WHERE k IN (3, 1) ORDER BY k, v
+----
+1
+a
+3
+d
+
+query IT nosort
+SELECT k, v FROM indexed WHERE k > 1 ORDER BY k DESC, v
+----
+10 values hashing to 8028f32ddf4b0993bf6b724f3be69fb7
+
+query IT nosort
+SELECT k, v FROM indexed WHERE k = 2 ORDER BY k DESC
+----
+2
+b
+2
+c
+
+query ITI nosort
+SELECT i.k, i.v, u.id FROM indexed i CROSS JOIN users u WHERE i.k = u.id ORDER BY u.id, i.v
+----
+18 values hashing to 6d21f4667607fb351fee6643d496cd1f
+
+query ITI nosort
+SELECT i.k, i.v, u.id FROM indexed i NOT INDEXED CROSS JOIN users u NOT INDEXED WHERE i.k = u.id ORDER BY u.id, i.v
+----
+18 values hashing to 6d21f4667607fb351fee6643d496cd1f
+
+# additional join shapes
+query IT nosort
+SELECT u.id, t.tag FROM users u LEFT JOIN tags t ON t.user_id = u.id AND t.tag = 'x' ORDER BY u.id
+----
+10 values hashing to 2ccee1a45c6a3f4025259da6d02e3dc6
+
+query IT nosort
+SELECT u.id, t.tag FROM users u LEFT JOIN tags t ON t.user_id = u.id WHERE t.tag = 'x' ORDER BY u.id
+----
+1
+x
+2
+x
+
+query II nosort
+SELECT a.id, b.id FROM users a LEFT JOIN users b ON b.dept_id = a.dept_id AND b.id < a.id ORDER BY a.id
+----
+10 values hashing to 976d32566a4f69e2366652ad9850f32d
+
+query ITT nosort
+SELECT u.id, t.tag, d.dname FROM users u JOIN tags t ON t.user_id = u.id LEFT JOIN depts d ON u.dept_id = d.id ORDER BY u.id, t.tag
+----
+15 values hashing to e27cd7feae74bb6739a95d8ea6436b6c
+
+query TT nosort
+SELECT p.name, d.dname FROM people p NATURAL JOIN depts d ORDER BY p.name, d.dname
+----
+12 values hashing to bc109f3bbac3d3faca83555dde9d2300
+
+query TT nosort
+SELECT t.tag, u.name FROM tags t RIGHT JOIN users u ON t.user_id = u.id ORDER BY u.id, t.tag
+----
+12 values hashing to 9555c48355a7192d62369449bced3974
+
+query TI nosort
+SELECT t.tag, u.id FROM tags t FULL JOIN users u ON t.user_id = u.id WHERE t.tag IS NULL OR u.id IS NULL ORDER BY t.tag, u.id
+----
+NULL
+3
+q
+NULL
+
+query I nosort
+SELECT count(*) FROM users CROSS JOIN depts
+----
+15
+
+query I nosort
+SELECT count(*) FROM users CROSS JOIN empty_side
+----
+0
+
+query II nosort
+SELECT u.id, d.id FROM users u JOIN depts d ON CAST(u.dept_id AS TEXT) = CAST(d.id AS TEXT) ORDER BY u.id, d.id
+----
+1
+10
+2
+20
+4
+10
+
+query TT nosort
+SELECT p.name, r.name FROM people p LEFT JOIN roles r ON p.name = r.name COLLATE NOCASE ORDER BY p.name, r.name
+----
+Alice
+alice
+bob
+BOB
+
+query TT nosort
+SELECT p.name, r.name FROM people p NATURAL LEFT JOIN roles r ORDER BY p.name, r.name
+----
+Alice
+alice
+bob
+BOB
+
+query ITT nosort
+SELECT id, x, y FROM nat_a FULL JOIN nat_b USING(id) ORDER BY id, y
+----
+18 values hashing to fd45e8a95945acebc580fb445f424721
+
+query ITT nosort
+SELECT id, x, y FROM nat_a RIGHT JOIN nat_b USING(id) ORDER BY id, y
+----
+15 values hashing to ad1c3c364b6202f5ae1a5d79e4b27058
+
+query ITT nosort
+SELECT id, x, y FROM nat_a NATURAL FULL JOIN nat_b ORDER BY id, y
+----
+18 values hashing to fd45e8a95945acebc580fb445f424721
+
+query II nosort
+SELECT u.id, x.n FROM users u JOIN (SELECT dept_id, count(*) AS n FROM users GROUP BY dept_id) x ON x.dept_id = u.dept_id ORDER BY u.id
+----
+1
+2
+2
+1
+4
+2
+5
+1
+
+query II nosort
+SELECT a.id, b.id FROM users a JOIN users b ON a.dept_id = b.dept_id OR a.id = 1 WHERE b.id <= 2 ORDER BY a.id, b.id
+----
+1
+1
+1
+2
+2
+2
+4
+1
+
+query ITIIT nosort
+SELECT * FROM users u JOIN tags t ON t.user_id = u.id ORDER BY u.id, t.tag
+----
+25 values hashing to ae6152fe75d2f4f99e91434b26c9fcd2
+
+query TT nosort
+SELECT i.v, u.name FROM indexed i JOIN users u ON i.k = u.id AND i.v <> 'b' ORDER BY i.k, i.v
+----
+10 values hashing to 5e883d02aaa7fdcc97055cb421e9a144
