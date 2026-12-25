@@ -242,8 +242,10 @@ proc row_line(cells: List[value.Value]) -> Result[Str, failure.DbError] {
 }
 
 proc run_parsed(connection: conn.Connection, parsed: ast.Parsed, bindings: List[value.Value]) -> SqlOutcome {
-  match engine.execute(connection, parsed, bindings) {
-    Err(error) => SqlOutcome(connection: connection, lines: [error_line(error)], failed: true),
+  match engine.step(connection, parsed, bindings) {
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause: cause} => SqlOutcome(connection: next, lines: [error_line(cause)], failed: true)
+    },
     Ok(execution) => {
       var lines: List[Str] = [columns_line(execution.cursor.columns)]
       var encode_error = ""
@@ -309,7 +311,6 @@ proc execute_sql(connection: conn.Connection, sql_bytes: Bytes, parameters: List
           lines += outcome.lines
           current = outcome.connection
           if outcome.failed {
-            current = engine.failed_statement(current, parsed.statement)
             aborted = true
             going = false
           }

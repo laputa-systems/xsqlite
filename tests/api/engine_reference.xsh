@@ -384,6 +384,18 @@ proc fixed_cases() -> List[SqlCase] {
   cases += [SqlCase(sql: "CREATE TABLE t(x)", params: [])]
   cases += [SqlCase(sql: "CREATE INDEX t_n ON t(n)", params: [])]
   cases += [SqlCase(sql: "SELECT id, v FROM t WHERE id IN (1, 2, 3) ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "UPDATE t SET n = n + 1 WHERE id = 2", params: [])]
+  cases += [SqlCase(sql: "SELECT id, n FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM t WHERE id = 3", params: [])]
+  cases += [SqlCase(sql: "SELECT id FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "UPDATE t SET v = 'alpha' WHERE id = 2", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM t WHERE id = 99", params: [])]
+  cases += [SqlCase(sql: "SELECT changes()", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t VALUES(2, 'beta2', 0) ON CONFLICT(id) DO NOTHING", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t VALUES(2, 'beta3', 0) ON CONFLICT(id) DO UPDATE SET n = excluded.n", params: [])]
+  cases += [SqlCase(sql: "SELECT id, v, n FROM t ORDER BY id", params: [])]
+  cases += [SqlCase(sql: "INSERT OR IGNORE INTO t VALUES(1, 'ignored', 0)", params: [])]
+  cases += [SqlCase(sql: "SELECT changes(), total_changes()", params: [])]
   cases += [SqlCase(sql: "BEGIN", params: [])]
   cases += [SqlCase(sql: "INSERT INTO t VALUES(5, 'epsilon', 50)", params: [])]
   cases += [SqlCase(sql: "ROLLBACK TO nope", params: [])]
@@ -527,8 +539,6 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   var stats = stats_in
   let before = snapshot_pages(connection.snapshot)?
   let cases = [
-    RefusalCase(sql: "UPDATE t SET v = 'x'", feature: "UPDATE"),
-    RefusalCase(sql: "DELETE FROM t", feature: "DELETE"),
     RefusalCase(sql: "PRAGMA table_info(t)", feature: "PRAGMA"),
     RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", feature: "virtual table"),
     RefusalCase(sql: "VACUUM", feature: "VACUUM"),
