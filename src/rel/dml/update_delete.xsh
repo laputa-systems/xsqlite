@@ -1,5 +1,6 @@
-##! UPDATE and DELETE over a snapshot: WHERE, several assignments, row values, table aliases, UPDATE FROM a table source, primary key and rowid changes, RETURNING, index maintenance, constraint enforcement and foreign key actions and checks when the connection flag is on. Conflict clauses, common table expressions, triggers for the target event, expression and partial indexes, subqueries, joins and views as UPDATE FROM sources fail Unsupported before any change; a failed statement leaves the caller's snapshot untouched.
+##! UPDATE and DELETE over a snapshot: WHERE, several assignments, row values, table aliases, UPDATE FROM a table source, primary key and rowid changes, RETURNING, index maintenance, constraint enforcement and foreign key actions and checks when the connection flag is on. DELETE delegates to the conflict module so target and INSTEAD OF triggers run; the legacy UPDATE path refuses conflict clauses, common table expressions, triggers for the target event, expression and partial indexes, subqueries, joins and views as UPDATE FROM sources with Unsupported before any change; a failed statement leaves the caller's snapshot untouched.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -1040,6 +1041,7 @@ proc finish_execution(connection: conn.Connection, snapshot: cpage.Snapshot, ret
 
 ## Applies one parsed UPDATE statement to a connection and returns the next connection with its RETURNING cursor. Failed statements return an error without changing the caller's connection or snapshot.
 export proc run_update(connection: conn.Connection, update: ast.Update, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if update.with_clause != null {
     return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
   }
@@ -1145,7 +1147,9 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     if table.body.strict and has_checks {
       check_strict(table, new_row.values)?
     }
-    check_table_checks(table, check_scope, new_row.extended, facts_pre, parameters, limits)?
+    if !ignore_checks {
+      check_table_checks(table, check_scope, new_row.extended, facts_pre, parameters, limits)?
+    }
     let new_rowid = new_row.rowid ?? 0
     if !table.body.without_rowid {
       check_rowid_conflict(current, table, new_rowid, cap)?

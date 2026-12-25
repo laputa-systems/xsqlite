@@ -12,6 +12,7 @@ use src.contracts.value
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
 use src.rel.query.functions as function_dispatch
+use src.rel.value.affinity
 use src.rel.value.arithmetic
 use src.storage.codec.record
 use src.storage.tree.table as table_tree
@@ -84,13 +85,6 @@ pure is_rowid_name(name: Str) -> Bool {
 }
 
 pure contains_str(items: List[Str], target: Str) -> Bool {
-  for item in items {
-    if item == target { return true }
-  }
-  false
-}
-
-pure contains_int(items: List[Int], target: Int) -> Bool {
   for item in items {
     if item == target { return true }
   }
@@ -202,10 +196,17 @@ export pure make_frame(table: schema.Table, have_new: Bool, new_extended: List[v
   TriggerFrame(new_scope: new_s, new_row: if have_new { clone_values(new_extended) } else { [] }, old_scope: old_s, old_row: if have_old { clone_values(old_extended) } else { [] })
 }
 
-## Builds the NEW and OLD frame for an INSTEAD OF trigger on a view.
-export pure make_view_frame(columns: List[Str], have_new: Bool, new_values: List[value.Value], have_old: Bool, old_values: List[value.Value]) -> TriggerFrame {
-  let new_s: relation.Scope? = if have_new { view_scope(columns, "new") } else { null }
-  let old_s: relation.Scope? = if have_old { view_scope(columns, "old") } else { null }
+proc frame_scope_from_template(template: relation.Scope, source: Str) -> relation.Scope {
+  var out: List[relation.ScopeColumn] = []
+  for column in template.columns {
+    out += [relation.ScopeColumn(source: source, name: column.name, affinity: column.affinity, collation: column.collation, hidden: false, rowid: false)]
+  }
+  relation.Scope(columns: out)
+}
+
+proc make_view_frame_from_scope(template: relation.Scope, have_new: Bool, new_values: List[value.Value], have_old: Bool, old_values: List[value.Value]) -> TriggerFrame {
+  let new_s: relation.Scope? = if have_new { frame_scope_from_template(template, "new") } else { null }
+  let old_s: relation.Scope? = if have_old { frame_scope_from_template(template, "old") } else { null }
   TriggerFrame(new_scope: new_s, new_row: if have_new { clone_values(new_values) } else { [] }, old_scope: old_s, old_row: if have_old { clone_values(old_values) } else { [] })
 }
 
@@ -1150,11 +1151,92 @@ proc view_select_all(connection: conn.Connection, view: schema.View) -> Result[c
   query.run_select(connection, select, [])
 }
 
+proc view_output_column_scope(column: ast.OutputColumn, table: schema.Table, source_alias: Str?) -> List[relation.ScopeColumn] {
+  match column {
+    ast.AllColumns => {
+      var out: List[relation.ScopeColumn] = []
+      for tc in table.columns {
+        out += [relation.ScopeColumn(source: null, name: tc.definition.name, affinity: column_affinity(table, tc), collation: tc.collation, hidden: false, rowid: false)]
+      }
+      out
+    },
+    ast.TableColumns(_) => {
+      var out: List[relation.ScopeColumn] = []
+      for tc in table.columns {
+        out += [relation.ScopeColumn(source: null, name: tc.definition.name, affinity: column_affinity(table, tc), collation: tc.collation, hidden: false, rowid: false)]
+      }
+      out
+    },
+    ast.Output(out_item) => {
+      let default_col = relation.ScopeColumn(source: null, name: out_item.source_text, affinity: value.NoAffinity, collation: value.Binary, hidden: false, rowid: false)
+      match out_item.expr {
+        ast.Column(reference) => {
+          let qualified_ok = if reference.table == null { true } else { ident_eq(reference.table ?? "", source_alias ?? table.name) or ident_eq(reference.table ?? "", table.name) }
+          if reference.schema != null or !qualified_ok {
+            [default_col]
+          } else {
+            var found = -1
+            var i = 0
+            while i < table.columns.len() {
+              if ident_eq(table.columns[i].definition.name, reference.name) { found = i }
+              i += 1
+            }
+            if found >= 0 {
+              let tc = table.columns[found]
+              [relation.ScopeColumn(source: null, name: tc.definition.name, affinity: column_affinity(table, tc), collation: tc.collation, hidden: false, rowid: false)]
+            } else {
+              [default_col]
+            }
+          }
+        },
+        else => [default_col],
+      }
+    },
+  }
+}
+
+proc view_scope_for_names(cat: catalog.Catalog, view: schema.View, names: List[Str]) -> relation.Scope {
+  match view.definition.select.body {
+    ast.Core(core) => {
+      if core.source == null { return view_scope(names, view.name) }
+      let source = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+      match source {
+        ast.FromTable(ts) => {
+          match cat.schema.tables.get(ascii_fold(ts.table.name)) {
+            Ok(table) => {
+              var cols: List[relation.ScopeColumn] = []
+              for column in core.columns {
+                for item in view_output_column_scope(column, table, ts.alias) {
+                  cols += [item]
+                }
+              }
+              if cols.len() != names.len() {
+                return view_scope(names, view.name)
+              }
+              var out: List[relation.ScopeColumn] = []
+              var i = 0
+              while i < names.len() {
+                let item = cols[i]
+                out += [relation.ScopeColumn(source: view.name, name: names[i], affinity: item.affinity, collation: item.collation, hidden: false, rowid: false)]
+                i += 1
+              }
+              relation.Scope(columns: out)
+            },
+            Err(_) => view_scope(names, view.name),
+          }
+        },
+        else => view_scope(names, view.name),
+      }
+    },
+    else => view_scope(names, view.name),
+  }
+}
+
 type ViewData = {scope: relation.Scope, rows: List[List[value.Value]]}
 
-proc view_data(connection: conn.Connection, view: schema.View) -> Result[ViewData, failure.DbError> {
+proc view_data(connection: conn.Connection, cat: catalog.Catalog, view: schema.View) -> Result[ViewData, failure.DbError> {
   let cursor = view_select_all(connection, view)?
-  let scope = view_scope(cursor.columns, view.name)
+  let scope = view_scope_for_names(cat, view, cursor.columns)
   let rows = collect_cursor_rows(cursor)?
   Ok(ViewData(scope: scope, rows: rows))
 }
@@ -1244,12 +1326,20 @@ proc view_insert_mapping(view: schema.View, columns: List[Str], view_columns: Li
     }
     return Ok(mapping)
   }
+  var used: List[Bool] = []
+  for _ in view_columns { used += [false] }
   for name in columns {
     let found = view_column_position(view_columns, name)
     if found == null {
       return Err(failure.DbError.Sql(message: f"table {view.name} has no column named {name}"))
     }
-    mapping += [found ?? 0]
+    let position = found ?? 0
+    if used[position] {
+      mapping += [-1]
+    } else {
+      used[position] = true
+      mapping += [position]
+    }
   }
   Ok(mapping)
 }
@@ -1284,7 +1374,7 @@ export proc view_insert(host: TriggerHost, connection: conn.Connection, cat: cat
   if triggers.len() == 0 {
     return Err(DmlStop(action: StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"cannot modify {view.name} because it is a view")))
   }
-  let data = match view_data(connection, view) {
+  let data = match view_data(connection, cat, view) {
     Ok(found) => found,
     Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
   }
@@ -1355,11 +1445,14 @@ export proc view_insert(host: TriggerHost, connection: conn.Connection, cat: cat
     if !defaults_row {
       var index = 0
       while index < mapping.len() {
-        new_values[mapping[index]] = source_row[index]
+        let position = mapping[index]
+        if position >= 0 {
+          new_values[position] = source_row[index]
+        }
         index += 1
       }
     }
-    let frame = make_view_frame(names, true, new_values, false, [])
+    let frame = make_view_frame_from_scope(data.scope, true, new_values, false, [])
     let entry_last = current.last_rowid
     let entry_changes = current.changes
     let result = match run_triggers(host, current, triggers, frame, context, limits) {
@@ -1412,7 +1505,7 @@ proc compile_view_assignments(view: schema.View, names: List[Str], assignments: 
   Ok(out)
 }
 
-proc apply_view_assignments(old_values: List[value.Value], compiled: List[CompiledViewAssignment], env: relation.Env) -> Result[List[value.Value], failure.DbError> {
+proc apply_view_assignments(old_values: List[value.Value], compiled: List[CompiledViewAssignment], env: relation.Env, affinities: List[value.Affinity]) -> Result[List[value.Value], failure.DbError> {
   var values = clone_values(old_values)
   for assignment in compiled {
     var incoming: List[value.Value] = []
@@ -1430,7 +1523,9 @@ proc apply_view_assignments(old_values: List[value.Value], compiled: List[Compil
     }
     var index = 0
     while index < assignment.positions.len() {
-      values[assignment.positions[index]] = incoming[index]
+      let position = assignment.positions[index]
+      let kind = if position >= 0 and position < affinities.len() { affinities[position] } else { value.NoAffinity }
+      values[position] = affinity.apply_for_storage(kind, incoming[index])
       index += 1
     }
   }
@@ -1465,7 +1560,7 @@ export proc view_update(host: TriggerHost, connection: conn.Connection, cat: cat
     Ok(_) => {},
     Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
   }
-  let data = match view_data(connection, view) {
+  let data = match view_data(connection, cat, view) {
     Ok(found) => found,
     Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
   }
@@ -1491,6 +1586,8 @@ export proc view_update(host: TriggerHost, connection: conn.Connection, cat: cat
       Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
     }
   }
+  var view_affinities: List[value.Affinity] = []
+  for column in data.scope.columns { view_affinities += [column.affinity] }
   var current = connection
   for old_values in data.rows {
     let env = relation.Env(scopes: scopes, rows: [old_values] + frame_rows(frame_ctx), parameters: parameters, facts: facts_of(current), limits: limits)
@@ -1502,11 +1599,11 @@ export proc view_update(host: TriggerHost, connection: conn.Connection, cat: cat
       }
       if arithmetic.truth_of(operand.value) != value.IsTrue { continue }
     }
-    let new_values = match apply_view_assignments(old_values, compiled, env) {
+    let new_values = match apply_view_assignments(old_values, compiled, env, view_affinities) {
       Ok(found) => found,
       Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
     }
-    let trigger_frame = make_view_frame(names, true, new_values, true, old_values)
+    let trigger_frame = make_view_frame_from_scope(data.scope, true, new_values, true, old_values)
     let entry_last = current.last_rowid
     let entry_changes = current.changes
     let result = match run_triggers(host, current, triggers, trigger_frame, context, limits) {
@@ -1541,7 +1638,7 @@ export proc view_delete(host: TriggerHost, connection: conn.Connection, cat: cat
   if triggers.len() == 0 {
     return Err(DmlStop(action: StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"cannot modify {view.name} because it is a view")))
   }
-  let data = match view_data(connection, view) {
+  let data = match view_data(connection, cat, view) {
     Ok(found) => found,
     Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
   }
@@ -1566,7 +1663,7 @@ export proc view_delete(host: TriggerHost, connection: conn.Connection, cat: cat
       }
       if arithmetic.truth_of(operand.value) != value.IsTrue { continue }
     }
-    let trigger_frame = make_view_frame(names, false, [], true, old_values)
+    let trigger_frame = make_view_frame_from_scope(data.scope, false, [], true, old_values)
     let entry_last = current.last_rowid
     let entry_changes = current.changes
     let result = match run_triggers(host, current, triggers, trigger_frame, context, limits) {
