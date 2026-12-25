@@ -1,0 +1,590 @@
+# query_aggregate: GROUP BY, HAVING, DISTINCT aggregates, bare columns with min/max and empty groups.
+statement ok
+CREATE TABLE sales(id INTEGER PRIMARY KEY, region TEXT COLLATE NOCASE, product TEXT, amount INTEGER, price REAL, qty INTEGER, note TEXT)
+
+statement ok
+INSERT INTO sales VALUES
+  (1, 'North', 'widget', 10, 1.5, 2, 'a'),
+  (2, 'north', 'widget', 20, 2.5, 1, NULL),
+  (3, 'SOUTH', 'gadget', NULL, 3.0, 4, 'b'),
+  (4, 'south', 'gadget', 40, NULL, 2, ''),
+  (5, 'East', 'widget', 10, 1.0, 3, 'a'),
+  (6, NULL, 'gadget', 7, 4.5, NULL, NULL),
+  (7, 'East', NULL, 3, 0.5, 5, 'c')
+
+statement ok
+CREATE TABLE empty_t(a INTEGER, b TEXT)
+
+statement ok
+CREATE TABLE pick(grp TEXT, name TEXT, val INTEGER)
+
+statement ok
+INSERT INTO pick VALUES ('a', 'one', 10), ('a', 'two', 30), ('a', 'three', 20), ('b', 'four', 5), ('b', 'five', 9), ('c', 'six', NULL)
+
+statement ok
+CREATE TABLE mixed(x)
+
+statement ok
+INSERT INTO mixed VALUES (1), (1.5), ('abc'), (NULL), (x'00ff')
+
+statement ok
+CREATE TABLE big(k INTEGER)
+
+statement ok
+INSERT INTO big VALUES (9223372036854775807), (-9223372036854775808), (0), (NULL)
+
+statement ok
+CREATE TABLE overflow_t(k INTEGER)
+
+statement ok
+INSERT INTO overflow_t VALUES (9223372036854775807), (9223372036854775807)
+
+statement ok
+CREATE TABLE coll_names(name TEXT COLLATE NOCASE)
+
+statement ok
+INSERT INTO coll_names VALUES ('a'), ('B'), ('c')
+
+statement ok
+CREATE TABLE all_null(grp TEXT, v INTEGER)
+
+statement ok
+INSERT INTO all_null VALUES ('x', NULL), ('x', NULL), ('y', 1)
+
+# GROUP BY
+query III nosort
+SELECT count(*), sum(amount), sum(qty) FROM sales GROUP BY region ORDER BY count(*), sum(amount)
+----
+12 values hashing to d41c4fa2e8683d6e5ef2ee9d69d5315a
+
+query TII nosort
+SELECT product, count(*), sum(amount) FROM sales GROUP BY product ORDER BY product
+----
+9 values hashing to 89b7cac56b8879c692080689c2f7be81
+
+query TI nosort
+SELECT region, count(*) FROM sales GROUP BY region COLLATE BINARY ORDER BY region COLLATE BINARY
+----
+12 values hashing to 7421bce89d7c95c9577a5a4d1eae6fe8
+
+query I nosort
+SELECT count(*) FROM (SELECT region FROM sales GROUP BY region)
+----
+4
+
+query I nosort
+SELECT count(*) FROM (SELECT 1 FROM sales GROUP BY region COLLATE BINARY)
+----
+6
+
+query I nosort
+SELECT count(*) FROM (SELECT region, product FROM sales GROUP BY region, product)
+----
+5
+
+query II nosort
+SELECT amount, count(*) FROM sales GROUP BY amount ORDER BY amount
+----
+12 values hashing to 96763d2999fe5ea6e9d009eaec73a311
+
+query I rowsort
+SELECT count(*) FROM sales GROUP BY region
+----
+1
+2
+2
+2
+
+query II nosort
+SELECT count(*), sum(amount) FROM sales GROUP BY amount IS NULL ORDER BY count(*)
+----
+1
+NULL
+6
+90
+
+query II nosort
+SELECT count(*), sum(amount) FROM sales GROUP BY length(product) ORDER BY count(*)
+----
+1
+3
+6
+87
+
+query TII nosort
+SELECT grp, sum(v), count(v) FROM all_null GROUP BY grp ORDER BY grp
+----
+x
+NULL
+0
+y
+1
+1
+
+query TI nosort
+SELECT grp, sum(v) FROM all_null GROUP BY grp ORDER BY grp
+----
+x
+NULL
+y
+1
+
+# HAVING
+query TI nosort
+SELECT product, count(*) FROM sales GROUP BY product HAVING count(*) >= 3 ORDER BY product
+----
+gadget
+3
+widget
+3
+
+query TI nosort
+SELECT product, count(*) FROM sales GROUP BY product HAVING sum(amount) > 44 ORDER BY product
+----
+gadget
+3
+
+query TI nosort
+SELECT product, count(*) FROM sales GROUP BY product HAVING count(DISTINCT amount) > 1 ORDER BY product
+----
+gadget
+3
+widget
+3
+
+query I nosort
+SELECT count(*) FROM sales HAVING count(*) > 0
+----
+7
+
+query I nosort
+SELECT count(*) FROM sales HAVING count(*) > 100
+----
+
+query TIII nosort
+SELECT grp, sum(v), count(v), count(*) FROM all_null GROUP BY grp HAVING sum(v) IS NULL
+----
+x
+NULL
+0
+2
+
+query I nosort
+SELECT count(*) FROM empty_t GROUP BY a HAVING count(*) > 0
+----
+
+query I nosort
+SELECT count(*) FROM empty_t HAVING count(*) = 0
+----
+0
+
+query I nosort
+SELECT count(*) FROM (SELECT region, count(*) AS c FROM sales GROUP BY region HAVING c > 1)
+----
+3
+
+# aggregates over empty tables and filtered rows
+query II nosort
+SELECT count(*), count(a) FROM empty_t
+----
+0
+0
+
+query I nosort
+SELECT sum(a) FROM empty_t
+----
+NULL
+
+query R nosort
+SELECT total(a) FROM empty_t
+----
+0.000
+
+query R nosort
+SELECT avg(a) FROM empty_t
+----
+NULL
+
+query I nosort
+SELECT min(a) FROM empty_t
+----
+NULL
+
+query I nosort
+SELECT max(a) FROM empty_t
+----
+NULL
+
+query T nosort
+SELECT group_concat(b) FROM empty_t
+----
+NULL
+
+query TII nosort
+SELECT b, count(*), count(b) FROM empty_t GROUP BY b
+----
+
+query II nosort
+SELECT count(*), sum(amount) FROM sales WHERE id > 100
+----
+0
+NULL
+
+query R nosort
+SELECT total(amount) FROM sales WHERE id > 100
+----
+0.000
+
+query IIIIIR nosort
+SELECT count(v), sum(v), avg(v), min(v), max(v), total(v) FROM all_null WHERE grp = 'x'
+----
+0
+NULL
+NULL
+NULL
+NULL
+0.000
+
+# NULL handling and plain aggregates
+query III nosort
+SELECT count(amount), count(*), count(note) FROM sales
+----
+6
+7
+5
+
+query IRR nosort
+SELECT sum(amount), total(amount), avg(amount) FROM sales
+----
+90
+90.000
+15.000
+
+query II nosort
+SELECT min(amount), max(amount) FROM sales
+----
+3
+40
+
+query RR nosort
+SELECT min(price), max(price) FROM sales
+----
+0.500
+4.500
+
+query TT nosort
+SELECT min(note), max(note) FROM sales
+----
+(empty)
+c
+
+query IIR nosort
+SELECT sum(qty), count(qty), avg(qty) FROM sales
+----
+17
+6
+2.833
+
+query I nosort
+SELECT count(*) FROM sales WHERE amount IS NULL
+----
+1
+
+query I nosort
+SELECT max(amount) - min(amount) FROM sales
+----
+37
+
+query R nosort
+SELECT avg(amount) FROM sales WHERE amount IS NULL
+----
+NULL
+
+query II nosort
+SELECT count(*), count(DISTINCT product) FROM sales WHERE product IS NOT NULL
+----
+6
+2
+
+query II nosort
+SELECT count(*) FILTER (WHERE amount > 10), sum(amount) FILTER (WHERE region LIKE 'E%') FROM sales
+----
+2
+13
+
+# DISTINCT aggregates
+query III nosort
+SELECT count(DISTINCT amount), count(DISTINCT region), count(DISTINCT product) FROM sales
+----
+5
+3
+2
+
+query II nosort
+SELECT sum(DISTINCT amount), sum(DISTINCT qty) FROM sales
+----
+80
+15
+
+query RR nosort
+SELECT avg(DISTINCT amount), avg(DISTINCT qty) FROM sales
+----
+16.000
+3.000
+
+query T nosort
+SELECT group_concat(DISTINCT product ORDER BY product) FROM sales
+----
+gadget,widget
+
+query T nosort
+SELECT group_concat(product, '|' ORDER BY product) FILTER (WHERE qty > 1) FROM sales
+----
+gadget|gadget|widget|widget
+
+query I nosort
+SELECT count(DISTINCT x) FROM mixed
+----
+4
+
+# bare columns with min and max
+query TTI nosort
+SELECT grp, name, max(val) FROM pick GROUP BY grp ORDER BY grp
+----
+9 values hashing to c8032f7107969436050b50e2952595b6
+
+query TTI nosort
+SELECT grp, name, min(val) FROM pick GROUP BY grp ORDER BY grp
+----
+9 values hashing to 37d578b4bbe90b04d4c4f5548a2250ae
+
+query TII nosort
+SELECT grp, min(val), max(val) FROM pick GROUP BY grp ORDER BY grp
+----
+9 values hashing to 2d9e6c5f19d29044ad66ec2ccc50b772
+
+query TI nosort
+SELECT grp, max(val) FROM pick GROUP BY grp ORDER BY grp
+----
+a
+30
+b
+9
+c
+NULL
+
+query TI nosort
+SELECT name, max(val) FROM pick WHERE grp = 'a'
+----
+two
+30
+
+query TI nosort
+SELECT name, min(val) FROM pick WHERE grp = 'b'
+----
+four
+5
+
+query TTI nosort
+SELECT grp, name, max(val) FROM pick WHERE grp = 'c'
+----
+c
+six
+NULL
+
+# collations, mixed storage classes and large integers
+query TT nosort
+SELECT min(name), max(name) FROM coll_names
+----
+a
+c
+
+query TT nosort
+SELECT min(name COLLATE BINARY), max(name COLLATE BINARY) FROM coll_names
+----
+B
+c
+
+query ITTT nosort
+SELECT count(DISTINCT x), typeof(min(x)), typeof(max(x)), hex(max(x)) FROM mixed
+----
+4
+integer
+blob
+00FF
+
+query IRII nosort
+SELECT sum(k), total(k), min(k), max(k) FROM big
+----
+-1
+-1.000
+-9223372036854775808
+9223372036854775807
+
+query I nosort
+SELECT sum(k) FROM big WHERE k > 0
+----
+9223372036854775807
+
+query TT nosort
+SELECT typeof(avg(k)), CAST(avg(k) AS TEXT) FROM big
+----
+real
+-0.33333333333333332
+
+statement error
+SELECT sum(k) FROM overflow_t
+
+query TT nosort
+SELECT typeof(total(k)), CAST(total(k) AS TEXT) FROM overflow_t
+----
+real
+1.8446744073709552e+19
+
+# more DISTINCT, FILTER, collation and overflow cases
+query I nosort
+SELECT count(DISTINCT note) FROM sales
+----
+4
+
+query T nosort
+SELECT group_concat(note, ':') FROM sales
+----
+a:b::a:c
+
+query T nosort
+SELECT group_concat(DISTINCT product ORDER BY product DESC) FROM sales
+----
+widget,gadget
+
+query R nosort
+SELECT sum(DISTINCT x) FROM mixed
+----
+2.500
+
+query RT nosort
+SELECT sum(x), typeof(sum(x)) FROM mixed
+----
+2.500
+real
+
+query RT nosort
+SELECT sum(note), typeof(sum(note)) FROM sales
+----
+0.000
+real
+
+query III nosort
+SELECT count(1), count(NULL), count(*) FROM sales
+----
+7
+0
+7
+
+query IIR nosort
+SELECT count(*) FILTER (WHERE 0), sum(amount) FILTER (WHERE 0), total(amount) FILTER (WHERE 0) FROM sales
+----
+0
+NULL
+0.000
+
+query II nosort
+SELECT count(*) FILTER (WHERE amount IS NOT NULL), count(*) FILTER (WHERE amount IS NULL) FROM sales
+----
+6
+1
+
+query RR nosort
+SELECT total(v), sum(v) FROM all_null WHERE grp = 'x'
+----
+0.000
+NULL
+
+query I nosort
+SELECT count(DISTINCT a) FROM empty_t
+----
+0
+
+query I nosort
+SELECT count(*) FROM (SELECT DISTINCT region FROM sales)
+----
+4
+
+query TTTT nosort
+SELECT typeof(min(x)), typeof(max(x)), hex(min(x)), hex(max(x)) FROM mixed
+----
+integer
+blob
+31
+00FF
+
+query T nosort
+SELECT product FROM sales GROUP BY product HAVING avg(amount) > 20 ORDER BY product
+----
+gadget
+
+query TII nosort
+SELECT grp, count(*), count(v) FROM all_null GROUP BY grp HAVING count(v) < count(*) ORDER BY grp
+----
+x
+2
+0
+
+query TTI nosort
+SELECT grp, name, max(val) FROM pick GROUP BY grp HAVING max(val) IS NOT NULL ORDER BY grp
+----
+a
+two
+30
+b
+five
+9
+
+query I nosort
+SELECT avg(k) > 0 FROM overflow_t
+----
+1
+
+query II nosort
+SELECT sum(amount), sum(DISTINCT amount) FROM sales
+----
+90
+80
+
+query TI nosort
+SELECT region, count(*) FROM sales GROUP BY 1 ORDER BY 1
+----
+NULL
+1
+East
+2
+North
+2
+SOUTH
+2
+
+query TI nosort
+SELECT region, count(*) FROM sales GROUP BY region ORDER BY count(*) DESC, region COLLATE BINARY
+----
+East
+2
+North
+2
+SOUTH
+2
+NULL
+1
+
+# error cases
+statement error
+SELECT count(*) FROM sales GROUP BY nonexistent
+
+statement error
+SELECT sum(*) FROM sales
+
+statement error
+SELECT count(DISTINCT) FROM sales
+
+statement error
+SELECT min() FROM sales
+----
