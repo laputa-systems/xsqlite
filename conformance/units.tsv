@@ -10,7 +10,7 @@ read-tree	C	codec	landed	src/storage/tree/table.xsh,src/storage/tree/index.xsh,s
 catalog	E	read-tree,parser,values	landed	src/catalog/,tests/catalog/	xsh tests/catalog/reference.xsh
 shm	D	-	landed	dev/shm/	sh dev/shm/run.sh
 census-traces	E	-	landed	dev/inventory/	sh dev/inventory/fetch.sh
-census-run	E	census-traces	active	dev/inventory/	sh dev/inventory/fetch.sh
+census-run	E	census-traces	landed	dev/inventory/	sh dev/inventory/fetch.sh
 census-private	coordinator	census-traces	pending	docs/roadmap.md	make check
 scope-freeze	coordinator	census-private,packs-query,packs-write,packs-schema,packs-functions,packs-fts,census-run	pending	conformance/suites.tsv,conformance/cases.tsv	make conformance
 file-handle	coordinator	toolchain	landed	tools.toml,dev/probes/	make probes
@@ -26,7 +26,7 @@ ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/comp
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
 table-write	C	space,read-tree	landed	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
 index-write	C	space,read-tree	landed	src/storage/tree/index_write.xsh,tests/storage/tree/index_write_reference.xsh	xsh tests/storage/tree/index_write_reference.xsh
-integrity	C	catalog	active	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
+integrity	C	catalog	landed	src/storage/integrity.xsh,tests/storage/integrity_reference.xsh	xsh tests/storage/integrity_reference.xsh
 expr	B	parser,values	active	src/rel/expr.xsh,tests/rel/expr_reference.xsh	xsh tests/rel/expr_reference.xsh
 fn-scalar	B	values	active	src/rel/functions/scalar.xsh,tests/rel/functions/scalar_reference.xsh	xsh tests/rel/functions/scalar_reference.xsh
 fn-date	B	values	landed	src/rel/functions/date.xsh,tests/rel/functions/date_reference.xsh	xsh tests/rel/functions/date_reference.xsh
