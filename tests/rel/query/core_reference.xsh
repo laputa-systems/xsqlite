@@ -1342,17 +1342,12 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT row_number() OVER () FROM items", feature: "window function"),
-    RefusalCase(sql: "SELECT sum(qty) OVER () FROM items", feature: "window function"),
-    RefusalCase(sql: "SELECT qty FROM items WHERE row_number() OVER () = 1", feature: "window function"),
-    RefusalCase(sql: "SELECT qty FROM items WINDOW w AS (ORDER BY qty)", feature: "named window"),
     RefusalCase(sql: "WITH c AS (SELECT 1) SELECT * FROM c", feature: "common table expression"),
     RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
     RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
     RefusalCase(sql: "SELECT json_valid('{}')", feature: "json function"),
     RefusalCase(sql: "SELECT '{\"a\":1}' -> '$.a'", feature: "json function"),
     RefusalCase(sql: "SELECT '{\"a\":1}' ->> '$.a'", feature: "json function"),
-    RefusalCase(sql: "SELECT rank() OVER () FROM items", feature: "window function"),
     RefusalCase(sql: "SELECT json_object('a', 1)", feature: "json function"),
   ]
   for item in refusals {

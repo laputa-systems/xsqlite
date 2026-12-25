@@ -1599,10 +1599,7 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT ja.id FROM ja JOIN jb ON 1 WINDOW w AS (ORDER BY ja.id)", feature: "named window"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS id) SELECT * FROM c JOIN ja ON 1", feature: "common table expression"),
-    RefusalCase(sql: "SELECT row_number() OVER () FROM ja JOIN jb ON 1", feature: "window function"),
-    RefusalCase(sql: "SELECT sum(ja.n) OVER () FROM ja JOIN jb ON 1", feature: "window function"),
     RefusalCase(sql: "SELECT json_extract(ja.x, '$') FROM ja JOIN jb ON 1", feature: "json function"),
     RefusalCase(sql: "SELECT * FROM ja JOIN jb ON json_valid(ja.x)", feature: "json function"),
     RefusalCase(sql: "SELECT * FROM json_tree('{}')", feature: "table-valued function"),

@@ -1,4 +1,4 @@
-##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table, nested joins, scalar, EXISTS, IN, row-value and FROM subqueries, and UNION, UNION ALL, INTERSECT and EXCEPT compounds as a pulled connection.Cursor. Compilation rewrites subqueries into plan entries, precomputes uncorrelated subqueries once per statement, and enforces limits.expression_depth, limits.compound_terms and limits.sort_rows. Runtime covers lazy source scans, an equality rowid seek, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET, inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging, compounds through compound operators, and executes nested plans through relation.QueryRunner. Later units' windows, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates and compound shape errors fail with SQLite's messages.
+##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table, nested joins, scalar, EXISTS, IN, row-value and FROM subqueries, window functions, and UNION, UNION ALL, INTERSECT and EXCEPT compounds as a pulled connection.Cursor. Compilation rewrites subqueries into plan entries, precomputes uncorrelated subqueries once per statement, resolves named windows and replaces output and ORDER BY window calls with hidden parameters, and enforces limits.expression_depth, limits.compound_terms and limits.sort_rows. Runtime covers lazy source scans, an equality rowid seek, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, window passes through op-window including frames and windows over grouped queries, DISTINCT, ORDER BY, LIMIT, OFFSET, inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging, compounds through compound operators, and executes nested plans through relation.QueryRunner. Window functions run through op-window with named windows, frames and windows over grouped queries, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates, window functions and compound shape errors fail with SQLite's messages.
 
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -15,10 +15,12 @@ use src.rel.functions.aggregate
 use src.rel.functions.json as fn_json
 use src.rel.operators.compound as compound_ops
 use src.rel.operators.sort
+use src.rel.operators.window as window_ops
 use src.rel.query.functions as function_dispatch
 use src.rel.query.group as grouping
 use src.rel.query.join as join_layout
 use src.rel.query.subquery as subquery
+use src.rel.query.window as window_support
 use src.rel.value.affinity
 use src.rel.value.arithmetic
 use src.rel.value.compare as value_compare
@@ -80,6 +82,8 @@ type QueryPlan = {
   having: ast.Expr?,
   group: grouping.GroupPlan?,
   parameter_base: Int,
+  window_base: Int,
+  windows: List[window_support.WindowPassPlan],
   distinct: Bool,
   order_keys: List[OrderKeyPlan],
   sort_keys: List[sort.SortKey],
@@ -98,6 +102,7 @@ type QueryPlan = {
 }
 type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue]}
 type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
+type CompiledWindowPass = {pass: window_support.WindowPassPlan, subs: List[SubqueryEntry]}
 type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
 type LimitsCompiled = {limit: Int, offset: Int}
 type StarPart = {columns: List[ColumnMeta], items: List[OutputItem]}
@@ -643,7 +648,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
 
 proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCall, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[RewrittenExpr, failure.DbError] {
   if call.over != null {
-    return Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+    return Err(failure.DbError.Sql(message: f"misuse of window function {call.name}()"))
   }
   let kind = function_dispatch.classify_call(call.name, call.args.len())
   match kind {
@@ -654,10 +659,11 @@ proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCal
       Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported"))
     },
     function_dispatch.CallWindow => {
+      let _ = window_support.call_kind(call)?
       for arg in call.args {
-        let _ = compile_expr(ctx, base, arg, scopes, allow_aggregate, false)?
+        let _ = compile_expr(ctx, base, arg, scopes, false, false)?
       }
-      Err(failure.DbError.Unsupported(feature: "window function", message: f"window function {call.name} is not supported"))
+      Err(failure.DbError.Sql(message: f"misuse of window function {call.name}()"))
     },
     function_dispatch.CallWrongArgs => Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()")),
     function_dispatch.CallUnknown => {
@@ -1305,6 +1311,8 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     having: null,
     group: null,
     parameter_base: 0,
+    window_base: 0,
+    windows: [],
     distinct: false,
     order_keys: [],
     sort_keys: [],
@@ -1875,17 +1883,223 @@ pure result_exprs_from_output(items: List[OutputItem], scope: relation.Scope) ->
   out
 }
 
-proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
-  if core.windows.len() > 0 {
-    return Err(failure.DbError.Unsupported(feature: "named window", message: "WINDOW clause is not supported"))
+pure first_of(left: Str?, right: Str?) -> Str? {
+  if left != null { return left }
+  right
+}
+
+proc find_window_alias(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem], window_base: Int) -> Result[Str?, failure.DbError] {
+  match expr {
+    ast.Column(reference) => {
+      if reference.table != null or reference.schema != null { return Ok(null) }
+      match resolve_column_ref(reference, [source_scope])? {
+        ColumnFound(_, _, _) => Ok(null),
+        else => {
+          let binding = find_named_output(aliases, reference.name)
+          if binding == null { return Ok(null) }
+          let chosen = binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary, raw: null)
+          if chosen.output_index >= 0 and chosen.output_index < items.len() {
+            match items[chosen.output_index].source {
+              OutputCompute(alias_expr) => {
+                if window_support.first_window_parameter(alias_expr, window_base) != null {
+                  let out: Str? = chosen.name
+                  return Ok(out)
+                }
+              },
+              else => {},
+            }
+          }
+          Ok(null)
+        },
+      }
+    },
+    ast.Unary(_, inner) => find_window_alias(inner, source_scope, aliases, items, window_base),
+    ast.Binary(_, left, right) => {
+      let left_found = find_window_alias(left, source_scope, aliases, items, window_base)?
+      let right_found = find_window_alias(right, source_scope, aliases, items, window_base)?
+      Ok(first_of(left_found, right_found))
+    },
+    ast.Pattern(test) => {
+      let subject = find_window_alias(test.subject, source_scope, aliases, items, window_base)?
+      let pattern = find_window_alias(test.pattern, source_scope, aliases, items, window_base)?
+      var found = first_of(subject, pattern)
+      if test.escape != null {
+        let escape_found = find_window_alias(test.escape ?? ast.Literal(value.SqlNull), source_scope, aliases, items, window_base)?
+        found = first_of(found, escape_found)
+      }
+      Ok(found)
+    },
+    ast.Between(range) => {
+      let subject = find_window_alias(range.subject, source_scope, aliases, items, window_base)?
+      let low = find_window_alias(range.low, source_scope, aliases, items, window_base)?
+      let high = find_window_alias(range.high, source_scope, aliases, items, window_base)?
+      Ok(first_of(first_of(subject, low), high))
+    },
+    ast.In(test) => {
+      let subject = find_window_alias(test.subject, source_scope, aliases, items, window_base)?
+      match test.source {
+        ast.InList(items_in) => {
+          var found = subject
+          for item in items_in {
+            let item_found = find_window_alias(item, source_scope, aliases, items, window_base)?
+            found = first_of(found, item_found)
+          }
+          Ok(found)
+        },
+        else => Ok(subject),
+      }
+    },
+    ast.Collate(inner, _) => find_window_alias(inner, source_scope, aliases, items, window_base),
+    ast.Cast(inner, _) => find_window_alias(inner, source_scope, aliases, items, window_base),
+    ast.Case(node) => {
+      var found: Str? = null
+      if node.subject != null {
+        found = find_window_alias(node.subject ?? ast.Literal(value.SqlNull), source_scope, aliases, items, window_base)?
+      }
+      for arm in node.arms {
+        let condition = find_window_alias(arm.condition, source_scope, aliases, items, window_base)?
+        found = first_of(found, condition)
+        let result = find_window_alias(arm.result, source_scope, aliases, items, window_base)?
+        found = first_of(found, result)
+      }
+      if node.otherwise != null {
+        let otherwise = find_window_alias(node.otherwise ?? ast.Literal(value.SqlNull), source_scope, aliases, items, window_base)?
+        found = first_of(found, otherwise)
+      }
+      Ok(found)
+    },
+    ast.Function(call) => {
+      var found: Str? = null
+      for arg in call.args {
+        let arg_found = find_window_alias(arg, source_scope, aliases, items, window_base)?
+        found = first_of(found, arg_found)
+      }
+      for term in call.order_by {
+        let term_found = find_window_alias(term.expr, source_scope, aliases, items, window_base)?
+        found = first_of(found, term_found)
+      }
+      if call.filter != null {
+        let filter_found = find_window_alias(call.filter ?? ast.Literal(value.SqlNull), source_scope, aliases, items, window_base)?
+        found = first_of(found, filter_found)
+      }
+      Ok(found)
+    },
+    ast.RowValue(list) => {
+      var found: Str? = null
+      for item in list {
+        let item_found = find_window_alias(item, source_scope, aliases, items, window_base)?
+        found = first_of(found, item_found)
+      }
+      Ok(found)
+    },
+    ast.Raise(_, payload) => {
+      if payload == null { return Ok(null) }
+      find_window_alias(payload ?? ast.Literal(value.SqlNull), source_scope, aliases, items, window_base)
+    },
+    else => Ok(null),
   }
+}
+
+proc compile_offset_value(ctx: CompileContext, source_scope: relation.Scope, expr: ast.Expr) -> Result[value.Value, failure.DbError] {
+  let compiled = compile_expr(ctx, 0, expr, [source_scope], false, false)?
+  match evaluate_compiled_constant(ctx, compiled.expr, compiled.subs) {
+    Ok(item) => Ok(item),
+    Err(_) => Ok(value.SqlNull),
+  }
+}
+
+proc compile_frame_bound(ctx: CompileContext, source_scope: relation.Scope, bound: ast.FrameBound) -> Result[window_ops.FrameBound, failure.DbError] {
+  match bound {
+    ast.UnboundedPreceding => Ok(window_ops.UnboundedPreceding),
+    ast.UnboundedFollowing => Ok(window_ops.UnboundedFollowing),
+    ast.CurrentRow => Ok(window_ops.CurrentRow),
+    ast.Preceding(expr) => {
+      let offset = compile_offset_value(ctx, source_scope, expr)?
+      Ok(window_ops.Preceding(offset))
+    },
+    ast.Following(expr) => {
+      let offset = compile_offset_value(ctx, source_scope, expr)?
+      Ok(window_ops.Following(offset))
+    },
+  }
+}
+
+proc compile_window_frame(ctx: CompileContext, source_scope: relation.Scope, frame_opt: ast.Frame?) -> Result[window_ops.Frame?, failure.DbError] {
+  if frame_opt == null { return Ok(null) }
+  let frame = frame_opt ?? ast.Frame(unit: ast.Rows, start: ast.CurrentRow, end: ast.CurrentRow, exclude: ast.ExcludeNoOthers)
+  let start = compile_frame_bound(ctx, source_scope, frame.start)?
+  let end = compile_frame_bound(ctx, source_scope, frame.end)?
+  let built = window_ops.Frame(unit: window_support.frame_unit(frame.unit), start: start, end: end, exclude: window_support.frame_exclude(frame.exclude))
+  let out: window_ops.Frame? = built
+  Ok(out)
+}
+
+proc compile_window_call(ctx: CompileContext, base_in: Int, source_scope: relation.Scope, definition: window_support.WindowCallDef) -> Result[CompiledWindowPass, failure.DbError] {
+  let call = definition.call
+  let kind = window_support.call_kind(call)?
+  var subs: List[SubqueryEntry] = []
+  var args: List[ast.Expr] = []
+  for arg in call.args {
+    let compiled = compile_expr(ctx, base_in + subs.len(), arg, [source_scope], true, false)?
+    subs = subs + compiled.subs
+    args += [compiled.expr]
+  }
+  var filter_expr: ast.Expr? = null
+  if call.filter != null {
+    let compiled = compile_expr(ctx, base_in + subs.len(), call.filter ?? ast.Literal(value.SqlNull), [source_scope], true, false)?
+    subs = subs + compiled.subs
+    filter_expr = compiled.expr
+  }
+  let full = [source_scope] + ctx.outer_scopes
+  var partitions: List[window_support.PartitionPlan] = []
+  for item in definition.spec.partition_by {
+    let compiled = compile_expr(ctx, base_in + subs.len(), item, [source_scope], true, false)?
+    subs = subs + compiled.subs
+    let info = expr_collation_info(compiled.expr, full)?
+    let collation = if info.has { info.kind } else { value.Binary }
+    partitions += [window_support.PartitionPlan(expr: compiled.expr, collation: collation)]
+  }
+  var orders: List[window_support.OrderPlan] = []
+  for term in definition.spec.order_by {
+    let compiled = compile_expr(ctx, base_in + subs.len(), term.expr, [source_scope], true, false)?
+    subs = subs + compiled.subs
+    let direction = if term.descending { sort.Descending } else { sort.Ascending }
+    let nulls = if term.nulls_first != null {
+      if term.nulls_first ?? false { sort.NullsFirst } else { sort.NullsLast }
+    } else {
+      sort.default_nulls(direction)
+    }
+    let info = expr_collation_info(compiled.expr, full)?
+    let collation = if info.has { info.kind } else { value.Binary }
+    orders += [window_support.OrderPlan(expr: compiled.expr, collation: collation, direction: direction, nulls: nulls)]
+  }
+  let frame = compile_window_frame(ctx, source_scope, definition.spec.frame)?
+  let collation = if args.len() > 0 { result_collation(args[0], full)? } else { value.Binary }
+  let call_plan = window_support.WindowCallPlan(kind: kind, args: args, collation: collation, filter: filter_expr)
+  let pass = window_support.WindowPassPlan(partitions: partitions, orders: orders, frame: frame, call: call_plan)
+  Ok(CompiledWindowPass(pass: pass, subs: subs))
+}
+
+proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
+  let limits_parameters = ctx.limits.parameters
+  let parameter_count = if limits_parameters > ctx.parameters.len() { limits_parameters } else { ctx.parameters.len() }
+  let hidden_base = parameter_count + 1
+  let prepared = window_support.prepare_select(core.windows, core.columns, select.order_by, hidden_base)?
   let source = compile_source(ctx, 0, core.source, null)?
-  let base_source = source.subs.len()
-  let output = compile_output(ctx, base_source, source, core.columns)?
+  var total_subs = source.subs
+  var base = total_subs.len()
+  var window_passes: List[window_support.WindowPassPlan] = []
+  for definition in prepared.calls {
+    let compiled = compile_window_call(ctx, base, source.scope, definition)?
+    window_passes += [compiled.pass]
+    total_subs = total_subs + compiled.subs
+    base = total_subs.len()
+  }
+  let output = compile_output(ctx, base, source, prepared.columns)?
   let result_exprs = result_exprs_from_output(output.items, source.scope)
   let result_has_collation = output.has_collation
-  var total_subs = source.subs + output.subs
-  var base = total_subs.len()
+  total_subs = total_subs + output.subs
+  base = total_subs.len()
   let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases))
   var sf_aggregate = core.group_by.len() > 0
   for item in output.items {
@@ -1894,10 +2108,19 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
       else => {},
     }
   }
+  var output_pass_index = 0
+  while output_pass_index < prepared.output_calls {
+    if window_support.pass_has_aggregate(window_passes[output_pass_index]) { sf_aggregate = true }
+    output_pass_index += 1
+  }
   var having_expr: ast.Expr? = null
   if core.having != null {
     if !sf_aggregate {
       return Err(failure.DbError.Sql(message: "HAVING clause on a non-aggregate query"))
+    }
+    let having_alias = find_window_alias(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
+    if having_alias != null {
+      return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (having_alias ?? "")))
     }
     let substituted = substitute_aliases_expr(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
     let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
@@ -1907,6 +2130,10 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
   }
   var filter_expr: ast.Expr? = null
   if core.filter != null {
+    let filter_alias = find_window_alias(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
+    if filter_alias != null {
+      return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (filter_alias ?? "")))
+    }
     let substituted = substitute_aliases_expr(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
     let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], sf_aggregate, false)?
     base += compiled.subs.len()
@@ -1928,7 +2155,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     }
     return Err(failure.DbError.Sql(message: f"misuse of aggregate function {term}()"))
   }
-  let order = compile_order(alias_ctx, base, select.order_by, source.scope, output.columns, output.aliases, output.named_outputs, output.items)?
+  let order = compile_order(alias_ctx, base, prepared.order_by, source.scope, output.columns, output.aliases, output.named_outputs, output.items)?
   base += order.subs.len()
   total_subs = total_subs + order.subs
   if !sf_aggregate {
@@ -1943,6 +2170,15 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
         },
         else => {},
       }
+    }
+    var order_pass_index = prepared.output_calls
+    while order_pass_index < window_passes.len() {
+      let found_name = window_support.pass_first_aggregate(window_passes[order_pass_index])
+      if found_name != null {
+        let term = found_name ?? ""
+        return Err(failure.DbError.Sql(message: f"misuse of aggregate: {term}()"))
+      }
+      order_pass_index += 1
     }
   }
   var group_keys: List[grouping.GroupKeyPlan] = []
@@ -1968,12 +2204,22 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
         match output.items[number - 1].source {
           OutputColumn(index) => group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyColumn(index), collation: coll)],
           OutputCompute(expr) => {
+            let window_index = window_support.first_window_parameter(expr, hidden_base)
+            if window_index != null {
+              let call_index = window_index ?? 0
+              let call_name = if call_index >= 0 and call_index < prepared.calls.len() { prepared.calls[call_index].call.name } else { "window" }
+              return Err(failure.DbError.Sql(message: f"misuse of window function {call_name}()"))
+            }
             if grouping.expr_has_aggregate(expr) { group_has_aggregate = true }
             group_keys += [grouping.GroupKeyPlan(source: grouping.GroupKeyExpr(expr), collation: coll)]
           },
           OutputGroupKey(_) => {},
         }
       } else {
+        let group_alias = find_window_alias(term, source.scope, output.aliases, output.items, hidden_base)?
+        if group_alias != null {
+          return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (group_alias ?? "")))
+        }
         let substituted = substitute_aliases_expr(term, source.scope, output.aliases, output.items)?
         let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
         base += compiled.subs.len()
@@ -2014,6 +2260,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     if having_expr != null {
       specs = grouping.collect_aggregates(having_expr ?? ast.Literal(value.SqlNull), specs)
     }
+    var pass_collect_index = 0
+    while pass_collect_index < window_passes.len() {
+      specs = window_support.collect_pass_aggregates(window_passes[pass_collect_index], specs)
+      pass_collect_index += 1
+    }
     var aggregate_plans: List[grouping.AggregatePlan] = []
     for call in specs {
       let lower = ascii_fold(call.name)
@@ -2039,9 +2290,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
       }
       aggregate_plans += [grouping.AggregatePlan(call: call, args: call.args, distinct: call.distinct, distinct_collations: distinct_collations, filter: call.filter, order_by: order_specs, is_minmax: is_minmax, is_max: is_max)]
     }
-    let limits_parameters = ctx.limits.parameters
-    let parameter_count = if limits_parameters > ctx.parameters.len() { limits_parameters } else { ctx.parameters.len() }
-    parameter_base = parameter_count + 1
+    parameter_base = hidden_base + window_passes.len()
     var key_override: List[Int] = []
     var output_converted: List[Bool] = []
     for _ in output.items {
@@ -2109,6 +2358,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     if having_expr != null {
       plan_having = grouping.rewrite_aggregates(having_expr ?? ast.Literal(value.SqlNull), specs, parameter_base)
     }
+    var rewritten_passes: List[window_support.WindowPassPlan] = []
+    for pass in window_passes {
+      rewritten_passes += [window_support.rewrite_pass_aggregates(pass, specs, parameter_base)]
+    }
+    window_passes = rewritten_passes
     group_plan = grouping.GroupPlan(keys: group_keys, aggregates: aggregate_plans)
   }
   let source_plan = match source.base {
@@ -2137,6 +2391,8 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     having: plan_having,
     group: group_plan,
     parameter_base: parameter_base,
+    window_base: hidden_base,
+    windows: window_passes,
     distinct: core.distinct,
     order_keys: plan_order_keys,
     sort_keys: order.sort_keys,
@@ -2555,6 +2811,8 @@ proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundO
     having: null,
     group: null,
     parameter_base: 0,
+    window_base: 0,
+    windows: [],
     distinct: false,
     order_keys: order.keys,
     sort_keys: order.sort_keys,
@@ -3920,6 +4178,224 @@ pure extended_parameters(plan: QueryPlan, values: List[value.Value]) -> List[val
   out
 }
 
+pure window_parameters(plan: QueryPlan, group_values: List[value.Value], window_values: List[value.Value]) -> List[value.Value] {
+  var out: List[value.Value] = []
+  var index = 0
+  while index < plan.parameters.len() {
+    out += [plan.parameters[index]]
+    index += 1
+  }
+  let base = if plan.window_base > 0 { plan.window_base } else { plan.parameter_base }
+  while out.len() < base - 1 {
+    out += [value.SqlNull]
+  }
+  for item in window_values { out += [item] }
+  for item in group_values { out += [item] }
+  out
+}
+
+pure check_window_collect_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
+  if held >= limits.sort_rows {
+    return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"window would hold {held + 1} rows, exceeding the limit of {limits.sort_rows}"))
+  }
+  Ok(())
+}
+
+stream window_rows_of(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  for row in rows {
+    yield row
+  }
+}
+
+stream sort_window_input(rows: List[List[value.Value]], keys: List[sort.SortKey], limits: transaction.Limits) -> Stream[List[value.Value]] {
+  if keys.len() == 0 {
+    for row in rows {
+      yield row
+    }
+  } else {
+    for row in sort.sort(window_rows_of(rows), keys, limits) {
+      yield row
+    }
+  }
+}
+
+proc compute_window_results(records: List[List[value.Value]], group_values_in: List[List[value.Value]], grouped: Bool, plan: QueryPlan, runtime: SourceRuntime) -> Result[List[List[value.Value]], failure.DbError] {
+  let count = records.len()
+  var envs: List[relation.Env] = []
+  var record_index = 0
+  while record_index < count {
+    var selected_group: List[value.Value] = []
+    if grouped { selected_group = group_values_in[record_index] }
+    let parameters = if grouped { extended_parameters(plan, selected_group) } else { plan.parameters }
+    let split_rows = env_split_rows(plan.source_env, records[record_index])
+    envs += [plan_env(plan.source_env.scopes, split_rows, parameters, runtime)]
+    record_index += 1
+  }
+  var per_pass: List[List[value.Value]] = []
+  var pass_index = 0
+  while pass_index < plan.windows.len() {
+    let pass = plan.windows[pass_index]
+    let part_count = pass.partitions.len()
+    let order_count = pass.orders.len()
+    let arg_count = pass.call.args.len()
+    let has_filter = pass.call.filter != null
+    let arg_base = 1 + part_count + order_count
+    var arg_columns: List[Int] = []
+    var arg_index = 0
+    while arg_index < arg_count {
+      arg_columns += [arg_base + arg_index]
+      arg_index += 1
+    }
+    var filter_column: Int? = null
+    if has_filter {
+      let column: Int? = arg_base + arg_count
+      filter_column = column
+    }
+    let op_call = window_ops.WindowCall(kind: pass.call.kind, args: arg_columns, collation: pass.call.collation, filter: filter_column)
+    var partitions: List[window_ops.PartitionKey] = []
+    var sort_keys: List[sort.SortKey] = []
+    var part_index = 0
+    while part_index < part_count {
+      let collation = pass.partitions[part_index].collation
+      partitions += [window_ops.PartitionKey(column: 1 + part_index, collation: collation)]
+      sort_keys += [sort.SortKey(column: 1 + part_index, collation: collation, direction: sort.Ascending, nulls: sort.NullsFirst)]
+      part_index += 1
+    }
+    var order_keys: List[sort.SortKey] = []
+    var order_index = 0
+    while order_index < order_count {
+      let spec = pass.orders[order_index]
+      let key = sort.SortKey(column: 1 + part_count + order_index, collation: spec.collation, direction: spec.direction, nulls: spec.nulls)
+      order_keys += [key]
+      sort_keys += [key]
+      order_index += 1
+    }
+    let input_width = 1 + part_count + order_count + arg_count + (if has_filter { 1 } else { 0 })
+    var window_input: List[List[value.Value]] = []
+    var row_index = 0
+    while row_index < count {
+      let environment = envs[row_index]
+      var window_row: List[value.Value] = [value.SqlInt(row_index)]
+      var pi = 0
+      while pi < part_count {
+        window_row += [evaluate_expr_scalar(pass.partitions[pi].expr, environment, runtime)?]
+        pi += 1
+      }
+      var oi = 0
+      while oi < order_count {
+        window_row += [evaluate_expr_scalar(pass.orders[oi].expr, environment, runtime)?]
+        oi += 1
+      }
+      var ai = 0
+      while ai < arg_count {
+        window_row += [evaluate_expr_scalar(pass.call.args[ai], environment, runtime)?]
+        ai += 1
+      }
+      if has_filter {
+        window_row += [evaluate_expr_scalar(pass.call.filter ?? ast.Literal(value.SqlNull), environment, runtime)?]
+      }
+      window_input += [window_row]
+      row_index += 1
+    }
+    let op_spec = window_ops.WindowSpec(partition_by: partitions, order_by: order_keys, frame: pass.frame)
+    var by_row: Map[value.Value] = {}
+    let attempt = try {
+      for out_row in window_ops.window(sort_window_input(window_input, sort_keys, plan.limits), op_spec, [op_call], plan.limits) {
+        let id = match out_row[0] {
+          value.SqlInt(integer) => integer,
+          else => 0,
+        }
+        if input_width < out_row.len() {
+          by_row[f"{id}"] = out_row[input_width]
+        }
+      }
+      Ok(())
+    }
+    match attempt {
+      Ok(_) => (),
+      Err(error) => return Err(to_db_error(error)),
+    }
+    var ordered: List[value.Value] = []
+    var fill_index = 0
+    while fill_index < count {
+      ordered += [by_row.get(f"{fill_index}") ?? value.SqlNull]
+      fill_index += 1
+    }
+    per_pass += [ordered]
+    pass_index += 1
+  }
+  var result_rows: List[List[value.Value]] = []
+  var row_position = 0
+  while row_position < count {
+    var values: List[value.Value] = []
+    var pass_position = 0
+    while pass_position < per_pass.len() {
+      values += [per_pass[pass_position][row_position]]
+      pass_position += 1
+    }
+    result_rows += [values]
+    row_position += 1
+  }
+  Ok(result_rows)
+}
+
+proc window_output_value(item: OutputItem, source_row: List[value.Value], environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
+  match item.source {
+    OutputColumn(index) => Ok(source_row[index]),
+    OutputCompute(expr) => evaluate_expr_scalar(expr, environment, runtime),
+    OutputGroupKey(_) => Err(failure.DbError.Mismatch(message: "group key outside a grouped query")),
+  }
+}
+
+proc grouped_output_value(item: OutputItem, result: grouping.GroupResult, environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
+  match item.source {
+    OutputColumn(index) => Ok(result.source_row[index]),
+    OutputCompute(expr) => evaluate_expr_scalar(expr, environment, runtime),
+    OutputGroupKey(index) => Ok(result.keys[index]),
+  }
+}
+
+proc window_order_value(key: OrderKeyPlan, output: List[value.Value], environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
+  match key.source {
+    OrderOutput(index) => Ok(output[index]),
+    OrderExpression(expr) => evaluate_expr_scalar(expr, environment, runtime),
+  }
+}
+
+stream window_projected_rows(records: List[List[value.Value]], window_values: List[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  var index = 0
+  while index < records.len() {
+    let parameters = window_parameters(plan, [], window_values[index])
+    let split_rows = env_split_rows(plan.source_env, records[index])
+    let environment = plan_env(plan.source_env.scopes, split_rows, parameters, runtime)
+    var output: List[value.Value] = []
+    for item in plan.output {
+      output += [window_output_value(item, records[index], environment, runtime)?]
+    }
+    yield output
+    index += 1
+  }
+}
+
+stream window_extended_rows(records: List[List[value.Value]], window_values: List[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  var index = 0
+  while index < records.len() {
+    let parameters = window_parameters(plan, [], window_values[index])
+    let split_rows = env_split_rows(plan.source_env, records[index])
+    let environment = plan_env(plan.source_env.scopes, split_rows, parameters, runtime)
+    var output: List[value.Value] = []
+    for item in plan.output {
+      output += [window_output_value(item, records[index], environment, runtime)?]
+    }
+    var extended = output
+    for key in plan.order_keys {
+      extended += [window_order_value(key, output, environment, runtime)?]
+    }
+    yield extended
+    index += 1
+  }
+}
+
 pure keys_equal(left: List[value.Value], right: List[value.Value], keys: List[grouping.GroupKeyPlan]) -> Bool {
   var index = 0
   while index < keys.len() {
@@ -4276,6 +4752,48 @@ pure normalized_value(item: value.Value) -> value.Value {
   }
 }
 
+stream grouped_window_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let group_plan = plan.group ?? grouping.GroupPlan(keys: [], aggregates: [])
+  let shape = grouping.EnvShape(scopes: plan.source_env.scopes, groups: plan.source_env.groups, identity: plan.source_env.identity)
+  var groups: List[grouping.GroupResult] = []
+  for result in group_rows(rows, group_plan, shape, runtime) {
+    if plan.having != null {
+      let group_parameters = extended_parameters(plan, result.values)
+      let split_rows = env_split_rows(plan.source_env, result.source_row)
+      let environment = plan_env(plan.source_env.scopes, split_rows, group_parameters, runtime)
+      let having_operand = evaluate_expr_scalar(plan.having ?? ast.Literal(value.SqlNull), environment, runtime)?
+      if arithmetic.truth_of(having_operand) != value.IsTrue {
+        continue
+      }
+    }
+    groups += [result]
+  }
+  var records: List[List[value.Value]] = []
+  var group_values: List[List[value.Value]] = []
+  for result in groups {
+    records += [result.source_row]
+    group_values += [result.values]
+  }
+  let window_results = compute_window_results(records, group_values, true, plan, runtime)?
+  var index = 0
+  while index < groups.len() {
+    let result = groups[index]
+    let parameters = window_parameters(plan, result.values, window_results[index])
+    let split_rows = env_split_rows(plan.source_env, result.source_row)
+    let environment = plan_env(plan.source_env.scopes, split_rows, parameters, runtime)
+    var output_values: List[value.Value] = []
+    for item in plan.output {
+      output_values += [grouped_output_value(item, result, environment, runtime)?]
+    }
+    var extended = output_values
+    for key in plan.order_keys {
+      extended += [window_order_value(key, output_values, environment, runtime)?]
+    }
+    yield extended
+    index += 1
+  }
+}
+
 stream grouped_extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   let group_plan = plan.group ?? grouping.GroupPlan(keys: [], aggregates: [])
   let shape = grouping.EnvShape(scopes: plan.source_env.scopes, groups: plan.source_env.groups, identity: plan.source_env.identity)
@@ -4486,7 +5004,10 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
     let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
     let collations = column_collations(plan)
     if plan.group != null {
-      let extended = grouped_extended_rows(filtered, plan, runtime)
+      var extended: Stream[List[value.Value]] = grouped_extended_rows(filtered, plan, runtime)
+      if plan.windows.len() > 0 {
+        extended = grouped_window_extended_rows(filtered, plan, runtime)
+      }
       if plan.order_keys.len() == 0 {
         let width = plan.columns.len()
         if plan.distinct {
@@ -4497,6 +5018,36 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
           yield @take_rows(extended, plan.offset, plan.limit)
         }
       } else {
+        if plan.distinct {
+          let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
+          let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
+          let stripped = strip_key_rows(sorted, plan.columns.len())
+          yield @take_rows(stripped, plan.offset, plan.limit)
+        } else {
+          let sorted = sort.sort_limit(extended, plan.sort_keys, plan.sort_limit, plan.limits)
+          let stripped = strip_key_rows(sorted, plan.columns.len())
+          yield @take_rows(stripped, plan.offset, plan.limit)
+        }
+      }
+    } else if plan.windows.len() > 0 {
+      var records: List[List[value.Value]] = []
+      for row in filtered {
+        let _capacity = check_window_collect_capacity(records.len(), plan.limits)?
+        records += [row]
+      }
+      var empty_groups: List[List[value.Value]] = []
+      let window_results = compute_window_results(records, empty_groups, false, plan, runtime)?
+      if plan.order_keys.len() == 0 {
+        if plan.distinct {
+          let projected = window_projected_rows(records, window_results, plan, runtime)
+          let unique = sort.distinct(projected, collations, plan.limits)
+          yield @take_rows(unique, plan.offset, plan.limit)
+        } else {
+          let projected = window_projected_rows(records, window_results, plan, runtime)
+          yield @take_rows(projected, plan.offset, plan.limit)
+        }
+      } else {
+        let extended = window_extended_rows(records, window_results, plan, runtime)
         if plan.distinct {
           let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
           let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
