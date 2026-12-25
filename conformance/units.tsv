@@ -39,7 +39,7 @@ select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/que
 select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
-select-compound	B	select-core,op-compound	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
+select-compound	B	select-core,op-compound	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
 ddl-create	E	catalog,table-write,index-write	landed	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
