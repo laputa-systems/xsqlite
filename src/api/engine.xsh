@@ -195,6 +195,9 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       let current = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
       let run_value = pragma.execute(current, item)?
       var next = run_value.state.connection
+      if next.foreign_keys and !connection.foreign_keys {
+        return Err(unsupported("PRAGMA foreign_keys = ON"))
+      }
       next.pragmas = pragma.encode(run_value.state.settings)
       Ok(conn.Execution(connection: next, cursor: run_value.cursor))
     },
