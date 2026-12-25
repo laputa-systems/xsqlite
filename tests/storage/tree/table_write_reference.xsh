@@ -272,9 +272,6 @@ proc walk_tree(snapshot: cpage.Snapshot, root: Int) -> Result[WalkStats] {
       pagecodec.InteriorTable => {
         let n = decoded.cells.len()
         let right = decoded.right_child ?? 0
-        if n == 0 {
-          return Err(failure.DbError.Corrupt(page: frame.page, message: "interior table page has no cells"))
-        }
         if right <= 0 {
           return Err(failure.DbError.Corrupt(page: frame.page, message: "interior table page has no right child"))
         }
@@ -296,7 +293,9 @@ proc walk_tree(snapshot: cpage.Snapshot, root: Int) -> Result[WalkStats] {
           prev_key = ic.key
           has_prev_key = true
         }
-        stack += [Frame(page: right, depth: frame.depth + 1, has_lo: true, lo: prev_key, has_hi: frame.has_hi, hi: frame.hi, reach_hi: frame.reach_hi)]
+        let right_has_lo = if n > 0 { true } else { frame.has_lo }
+        let right_lo = if n > 0 { prev_key } else { frame.lo }
+        stack += [Frame(page: right, depth: frame.depth + 1, has_lo: right_has_lo, lo: right_lo, has_hi: frame.has_hi, hi: frame.hi, reach_hi: frame.reach_hi)]
         var i = lefts.len()
         while i > 0 {
           i -= 1
@@ -738,12 +737,20 @@ proc base_overlay() -> Result[Map[Bytes]] {
 }
 
 pure make_snapshot(overlay: Map[Bytes], page_count: Int) -> cpage.Snapshot {
+  var patched = overlay
+  let first = overlay.get("1")
+  match first {
+    Ok(image) => {
+      patched["1"] = patched_byte(patched_byte(patched_byte(patched_byte(image, 28, (page_count / 16777216) % 256), 29, (page_count / 65536) % 256), 30, (page_count / 256) % 256), 31, page_count % 256)
+    },
+    Err(_) => {},
+  }
   cpage.Snapshot(
     path: null,
     base: cpage.Generation(change_counter: 1, page_count: page_count, wal_salt: null, wal_frame: 0),
     format: cpage.PageFormat(page_size: 512, usable_size: 512),
     page_count: page_count,
-    overlay: overlay,
+    overlay: patched,
     frames: {},
     wal_path: null,
   )
@@ -811,9 +818,12 @@ proc check_corrupt(dir: Path) -> Result[Int] {
   empty_interior_overlay["2"] = interior_image(2, [], 3)?
   empty_interior_overlay["3"] = leaf_image(3, [local_cell(5, 2, 1)])?
   let empty_interior = make_snapshot(empty_interior_overlay, 3)
-  assert table_write.insert(empty_interior, 2, 7, record2, limits) is Err(failure.DbError.Corrupt {page: 2, ..}), "insert refuses an interior page with no cells"
-  assert table_write.delete(empty_interior, 2, 5, limits) is Err(failure.DbError.Corrupt {page: 2, ..}), "delete refuses an interior page with no cells"
-  assert walk_tree(empty_interior, 2) is Err(failure.DbError.Corrupt {page: 2, ..}), "the structure walk detects an interior page with no cells"
+  let empty_walk = walk_tree(empty_interior, 2)?
+  assert empty_walk.rows == 1, "a zero-cell interior page with a right child is a valid b-tree"
+  let empty_inserted = table_write.insert(empty_interior, 2, 7, record2, limits)?
+  assert walk_tree(empty_inserted, 2)?.rows == 2, "insert reaches the right child of a zero-cell interior page"
+  let empty_deleted = table_write.delete(empty_inserted, 2, 5, limits)?
+  assert walk_tree(empty_deleted, 2)?.rows == 1, "delete reaches the right child of a zero-cell interior page"
   checks += 1
 
   var null_right_overlay = base_overlay()?
@@ -889,12 +899,64 @@ proc check_corrupt(dir: Path) -> Result[Int] {
   Ok(checks)
 }
 
+proc check_vacuum_root(dir: Path) -> Result[Int] {
+  let base_path = dir / "vacuum_root.db"
+  {
+    let db = sqlite.open(base_path)?
+    let _ = db.execute("PRAGMA page_size=512")?
+    let _ = db.execute("VACUUM")?
+    for sql in [
+      "CREATE TABLE t(id INTEGER PRIMARY KEY, a INT, b TEXT, c TEXT, r REAL)",
+      "CREATE TABLE u(a INT, b INT)",
+      "CREATE TABLE dup(a INT)",
+      "CREATE TABLE w(k TEXT PRIMARY KEY, v INT, u TEXT UNIQUE) WITHOUT ROWID",
+      "CREATE TABLE intpk(a INTEGER PRIMARY KEY, b TEXT)",
+      "CREATE TABLE real_t(r REAL)",
+    ] {
+      let _ = db.execute(sql)?
+    }
+    db.close()
+  }
+  let limits = lim(1000000)
+  var snapshot = space.open(source.open_quiescent(base_path)?)?
+  let first = pagecodec.decode(source.read_page(snapshot, 1)?, 1, snapshot.format.usable_size)?
+  assert first.kind is pagecodec.InteriorTable and first.cells.len() == 0, "SQLite leaves a zero-cell interior sqlite_schema root at page 1"
+  let rec = record.encode([
+    value.SqlText(bytes.from_text("view") ?? bytes.from_text("")),
+    value.SqlText(bytes.from_text("v") ?? bytes.from_text("")),
+    value.SqlText(bytes.from_text("v") ?? bytes.from_text("")),
+    value.SqlInt(0),
+    value.SqlText(bytes.from_text("CREATE VIEW v AS SELECT 1") ?? bytes.from_text("")),
+  ])?
+  snapshot = table_write.insert(snapshot, 1, 8, rec, limits)?
+  let out_path = dir / "vacuum_root_out.db"
+  materialize(snapshot, out_path)?
+  let lines = integrity_lines(out_path)?
+  assert lines.len() == 1 and lines[0] == "ok", f"SQLite integrity_check after inserting into a zero-cell interior root: {joined(lines)}"
+  {
+    let db = sqlite.open(out_path)?
+    let view = db.query("SELECT name FROM sqlite_schema WHERE type='view'")?
+    let count = db.query("SELECT count(*) FROM sqlite_schema")?
+    db.close()
+    assert view.rows.len() == 1, "the view row is visible through SQLite"
+    let any_count: Any = count.rows[0][0]
+    if any_count is Int { let n: Int = any_count
+      assert n == 8, f"sqlite_schema has 8 rows after the insert, got {n}" }
+  }
+  snapshot = table_write.delete(snapshot, 1, 8, limits)?
+  materialize(snapshot, out_path)?
+  let after = integrity_lines(out_path)?
+  assert after.len() == 1 and after[0] == "ok", f"SQLite integrity_check after deleting from a zero-cell interior root: {joined(after)}"
+  Ok(1)
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
   let root = fs.tempdir_in(base)?
   defer { root.close()? }
   let dir = root.host_path()?
+  let vacuum_root = check_vacuum_root(dir)?
 
   let basic = check_basic(dir)?
   let split = check_split_and_clear(dir)?
@@ -909,6 +971,6 @@ proc main() {
     print f"random page_size={page_size} operations={stats.ops} checks={stats.checks}"
   }
   assert random_ops > 0 and random_checks >= 10, "the random oracle ran"
-  print f"reference basic_checks={basic} split_checks={split} corrupt_checks={corrupt} random_operations={random_ops} integrity_checks={random_checks} disagreements=0"
+  print f"reference basic_checks={basic} split_checks={split} corrupt_checks={corrupt} vacuum_root_checks={vacuum_root} random_operations={random_ops} integrity_checks={random_checks} disagreements=0"
   print "reference ok"
 }
