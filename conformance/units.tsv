@@ -42,7 +42,7 @@ select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
 select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/window_reference.xsh
-ddl-create	E	catalog,table-write,index-write	pending	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
+ddl-create	E	catalog,table-write,index-write	active	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
 ddl-change	E	ddl-create	pending	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
 driver	E	expr	pending	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
