@@ -1,0 +1,825 @@
+hash-threshold 8
+
+# schema_alter_drop: ALTER TABLE rename/add/drop, DROP of tables, indexes, views and triggers, and dependents.
+
+# Rename table moves data, indexes, views and triggers.
+
+statement ok
+CREATE TABLE sa_r(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_r VALUES(1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+ALTER TABLE sa_r RENAME TO sa_r2
+
+query IT nosort
+SELECT id, v FROM sa_r2 ORDER BY id
+----
+1
+a
+2
+b
+3
+c
+
+statement error
+SELECT * FROM sa_r
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name IN ('sa_r', 'sa_r2') ORDER BY name
+----
+table
+sa_r2
+
+query II nosort
+SELECT id, rowid FROM sa_r2 WHERE v = 'b'
+----
+2
+2
+
+statement ok
+CREATE TABLE sa_ri(id INTEGER PRIMARY KEY, a INTEGER, b TEXT)
+
+statement ok
+INSERT INTO sa_ri VALUES(1, 10, 'x'), (2, 20, 'y')
+
+statement ok
+CREATE INDEX sa_ri_a ON sa_ri(a)
+
+statement ok
+ALTER TABLE sa_ri RENAME TO sa_ri2
+
+query TTT nosort
+SELECT name, tbl_name, sql FROM sqlite_schema WHERE name = 'sa_ri_a'
+----
+sa_ri_a
+sa_ri2
+CREATE INDEX sa_ri_a ON "sa_ri2"(a)
+
+query IT nosort
+SELECT id, a FROM sa_ri2 WHERE a = 20
+----
+2
+20
+
+statement ok
+CREATE TABLE sa_rv(id INTEGER PRIMARY KEY, a INTEGER)
+
+statement ok
+INSERT INTO sa_rv VALUES(1, 5)
+
+statement ok
+CREATE VIEW sa_rv_view AS SELECT id, a FROM sa_rv
+
+statement ok
+ALTER TABLE sa_rv RENAME TO sa_rv2
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_rv_view'
+----
+CREATE VIEW sa_rv_view AS SELECT id, a FROM "sa_rv2"
+
+query II nosort
+SELECT id, a FROM sa_rv_view
+----
+1
+5
+
+statement ok
+CREATE TABLE sa_rt(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+CREATE TABLE sa_rt_log(msg TEXT)
+
+statement ok
+CREATE TRIGGER sa_rt_trg AFTER INSERT ON sa_rt BEGIN INSERT INTO sa_rt_log VALUES('ins:' || NEW.v); END
+
+statement ok
+ALTER TABLE sa_rt RENAME TO sa_rt2
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_rt_trg'
+----
+CREATE TRIGGER sa_rt_trg AFTER INSERT ON "sa_rt2" BEGIN INSERT INTO sa_rt_log VALUES('ins:' || NEW.v); END
+
+statement ok
+INSERT INTO sa_rt2 VALUES(1, 'x')
+
+query T nosort
+SELECT msg FROM sa_rt_log
+----
+ins:x
+
+statement ok
+CREATE TABLE sa_fk_p(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE sa_fk_c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES sa_fk_p(id))
+
+statement ok
+ALTER TABLE sa_fk_p RENAME TO sa_fk_p2
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_fk_c'
+----
+CREATE TABLE sa_fk_c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES "sa_fk_p2"(id))
+
+statement error
+ALTER TABLE sa_missing RENAME TO sa_x
+
+statement error
+ALTER TABLE sa_r2 RENAME TO sa_ri2
+
+statement error
+ALTER TABLE sa_r2 RENAME TO sa_r2
+
+statement ok
+ALTER TABLE sa_r2 RENAME TO sa_r3
+
+statement ok
+CREATE TABLE sa_r2(x INTEGER)
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name IN ('sa_r2', 'sa_r3') ORDER BY name
+----
+table
+sa_r2
+table
+sa_r3
+
+statement ok
+INSERT INTO sa_r2 VALUES(9)
+
+# Rename column rewrites indexes, views, triggers and constraints.
+
+statement ok
+CREATE TABLE sa_c(id INTEGER PRIMARY KEY, old TEXT, n INTEGER)
+
+statement ok
+INSERT INTO sa_c VALUES(1, 'x', 10), (2, 'y', 20)
+
+statement ok
+ALTER TABLE sa_c RENAME COLUMN old TO new
+
+query ITI nosort
+SELECT id, new, n FROM sa_c ORDER BY id
+----
+1
+x
+10
+2
+y
+20
+
+statement error
+SELECT old FROM sa_c
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sa_c') ORDER BY cid
+----
+0
+id
+1
+new
+2
+n
+
+statement ok
+CREATE INDEX sa_c_idx ON sa_c(n)
+
+statement ok
+ALTER TABLE sa_c RENAME COLUMN n TO num
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_c_idx'
+----
+CREATE INDEX sa_c_idx ON sa_c(num)
+
+query IT nosort
+SELECT id, num FROM sa_c WHERE num = 20
+----
+2
+20
+
+statement ok
+CREATE VIEW sa_c_view AS SELECT id, new AS nm FROM sa_c
+
+statement ok
+ALTER TABLE sa_c RENAME COLUMN new TO label
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_c_view'
+----
+CREATE VIEW sa_c_view AS SELECT id, label AS nm FROM sa_c
+
+query IT nosort
+SELECT id, nm FROM sa_c_view ORDER BY id
+----
+1
+x
+2
+y
+
+statement ok
+CREATE TABLE sa_ct(id INTEGER PRIMARY KEY, a TEXT)
+
+statement ok
+CREATE TABLE sa_ct_log(v TEXT)
+
+statement ok
+CREATE TRIGGER sa_ct_trg AFTER UPDATE OF a ON sa_ct BEGIN INSERT INTO sa_ct_log VALUES(NEW.a); END
+
+statement ok
+ALTER TABLE sa_ct RENAME COLUMN a TO b
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_ct_trg'
+----
+CREATE TRIGGER sa_ct_trg AFTER UPDATE OF b ON sa_ct BEGIN INSERT INTO sa_ct_log VALUES(NEW.b); END
+
+statement ok
+INSERT INTO sa_ct VALUES(1, 'x')
+
+statement ok
+UPDATE sa_ct SET b = 'y'
+
+query T nosort
+SELECT v FROM sa_ct_log
+----
+y
+
+statement ok
+CREATE TABLE sa_cc(id INTEGER PRIMARY KEY, q INTEGER CHECK (q > 0))
+
+statement ok
+ALTER TABLE sa_cc RENAME COLUMN q TO qty
+
+statement error
+INSERT INTO sa_cc VALUES(1, 0)
+
+statement ok
+INSERT INTO sa_cc VALUES(1, 5)
+
+query IT nosort
+SELECT id, qty FROM sa_cc
+----
+1
+5
+
+statement ok
+CREATE TABLE sa_cu(id INTEGER PRIMARY KEY, k TEXT UNIQUE)
+
+statement ok
+INSERT INTO sa_cu VALUES(1, 'a')
+
+statement ok
+ALTER TABLE sa_cu RENAME COLUMN k TO kk
+
+statement error
+INSERT INTO sa_cu VALUES(2, 'a')
+
+query IT nosort
+SELECT id, kk FROM sa_cu
+----
+1
+a
+
+statement ok
+CREATE TABLE sa_cpk(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_cpk(v) VALUES('a')
+
+statement ok
+ALTER TABLE sa_cpk RENAME COLUMN id TO ident
+
+statement ok
+INSERT INTO sa_cpk(v) VALUES('b')
+
+query IIT nosort
+SELECT ident, rowid, typeof(ident) FROM sa_cpk ORDER BY ident
+----
+1
+1
+integer
+2
+2
+integer
+
+statement error
+ALTER TABLE sa_cpk RENAME COLUMN missing TO x
+
+statement error
+ALTER TABLE sa_cpk RENAME COLUMN v TO ident
+
+statement error
+ALTER TABLE sa_missing RENAME COLUMN a TO b
+
+# ADD COLUMN backfills existing rows and records defaults.
+
+statement ok
+CREATE TABLE sa_a(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_a VALUES(1, 'one'), (2, 'two')
+
+statement ok
+ALTER TABLE sa_a ADD COLUMN n INTEGER
+
+query ITI nosort
+SELECT id, v, n FROM sa_a ORDER BY id
+----
+1
+one
+NULL
+2
+two
+NULL
+
+query ITT nosort
+SELECT cid, name, type FROM pragma_table_info('sa_a') ORDER BY cid
+----
+9 values hashing to 7226a793e23d9a93e1d2bd54a4c2d202
+
+statement ok
+ALTER TABLE sa_a ADD COLUMN d TEXT NOT NULL DEFAULT 'dx'
+
+query ITT nosort
+SELECT id, v, d FROM sa_a ORDER BY id
+----
+1
+one
+dx
+2
+two
+dx
+
+statement error
+ALTER TABLE sa_a ADD COLUMN bad INTEGER NOT NULL
+
+statement error
+ALTER TABLE sa_a ADD COLUMN bad2 TEXT UNIQUE
+
+statement error
+ALTER TABLE sa_a ADD COLUMN bad3 TEXT PRIMARY KEY
+
+statement error
+ALTER TABLE sa_a ADD COLUMN v TEXT
+
+statement error
+ALTER TABLE sa_a ADD COLUMN nonconst TEXT DEFAULT (lower('A'))
+
+statement error
+ALTER TABLE sa_a ADD COLUMN nonconst2 TEXT DEFAULT CURRENT_TIMESTAMP
+
+statement ok
+ALTER TABLE sa_a ADD COLUMN ck INTEGER CHECK(ck > 0)
+
+statement error
+INSERT INTO sa_a(id, v, ck) VALUES(3, 'three', 0)
+
+statement ok
+INSERT INTO sa_a(id, v, ck) VALUES(3, 'three', 5)
+
+query III nosort
+SELECT id, n, ck FROM sa_a WHERE id = 3
+----
+3
+NULL
+5
+
+statement ok
+CREATE TABLE sa_ad(id INTEGER PRIMARY KEY, a INTEGER)
+
+statement ok
+INSERT INTO sa_ad VALUES(1, 10)
+
+statement ok
+ALTER TABLE sa_ad ADD COLUMN b INTEGER DEFAULT 7
+
+query II nosort
+SELECT id, b FROM sa_ad
+----
+1
+7
+
+statement ok
+INSERT INTO sa_ad(id) VALUES(2)
+
+query II nosort
+SELECT id, b FROM sa_ad ORDER BY id
+----
+1
+7
+2
+7
+
+statement ok
+CREATE TABLE sa_wr(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID
+
+statement ok
+INSERT INTO sa_wr VALUES('a', 1)
+
+statement ok
+ALTER TABLE sa_wr ADD COLUMN extra TEXT DEFAULT 'e'
+
+query TIT nosort
+SELECT k, v, extra FROM sa_wr
+----
+a
+1
+e
+
+statement ok
+CREATE TABLE sa_str(i INT PRIMARY KEY, t TEXT) STRICT
+
+statement ok
+INSERT INTO sa_str VALUES(1, 'a')
+
+statement ok
+ALTER TABLE sa_str ADD COLUMN n INT DEFAULT 0
+
+query IIT nosort
+SELECT i, t, n FROM sa_str
+----
+1
+0
+0
+
+statement error
+ALTER TABLE sa_str ADD COLUMN bad VARCHAR
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_str'
+----
+CREATE TABLE sa_str(i INT PRIMARY KEY, t TEXT, n INT DEFAULT 0) STRICT
+
+# DROP COLUMN removes a column and preserves rowids.
+
+statement ok
+CREATE TABLE sa_d(id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c REAL)
+
+statement ok
+INSERT INTO sa_d VALUES(1, 10, 'x', 1.5), (2, 20, 'y', 2.5)
+
+statement ok
+ALTER TABLE sa_d DROP COLUMN b
+
+query IIR nosort
+SELECT id, a, c FROM sa_d ORDER BY id
+----
+1
+10
+1.500
+2
+20
+2.500
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sa_d') ORDER BY cid
+----
+0
+id
+1
+a
+2
+c
+
+query II nosort
+SELECT id, rowid FROM sa_d ORDER BY id
+----
+1
+1
+2
+2
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sa_d'
+----
+CREATE TABLE sa_d(id INTEGER PRIMARY KEY, a INTEGER, c REAL)
+
+statement ok
+INSERT INTO sa_d VALUES(3, 30, 3.5)
+
+query IIR nosort
+SELECT id, a, c FROM sa_d WHERE id = 3
+----
+3
+30
+3.500
+
+statement error
+ALTER TABLE sa_d DROP COLUMN nope
+
+statement error
+ALTER TABLE sa_missing DROP COLUMN a
+
+statement ok
+CREATE TABLE sa_dp(a INTEGER PRIMARY KEY, b TEXT)
+
+statement error
+ALTER TABLE sa_dp DROP COLUMN a
+
+statement ok
+CREATE TABLE sa_du(a INTEGER, b TEXT UNIQUE)
+
+statement error
+ALTER TABLE sa_du DROP COLUMN b
+
+statement ok
+CREATE TABLE sa_dc(a INTEGER, b INTEGER, CHECK (b > 0))
+
+statement error
+ALTER TABLE sa_dc DROP COLUMN b
+
+statement ok
+CREATE TABLE sa_dcol(a INTEGER, b INTEGER CHECK (b > 0))
+
+statement ok
+ALTER TABLE sa_dcol DROP COLUMN b
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sa_dcol')
+----
+0
+a
+
+statement ok
+CREATE TABLE sa_dx(a INTEGER, b INTEGER)
+
+statement ok
+CREATE INDEX sa_dx_b ON sa_dx(b)
+
+statement error
+ALTER TABLE sa_dx DROP COLUMN b
+
+statement ok
+DROP INDEX sa_dx_b
+
+statement ok
+ALTER TABLE sa_dx DROP COLUMN b
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sa_dx')
+----
+0
+a
+
+statement ok
+CREATE TABLE sa_d1(a INTEGER)
+
+statement error
+ALTER TABLE sa_d1 DROP COLUMN a
+
+statement ok
+CREATE TABLE sa_dv(a INTEGER, b INTEGER)
+
+statement ok
+CREATE VIEW sa_dv_view AS SELECT a FROM sa_dv
+
+statement error
+ALTER TABLE sa_dv DROP COLUMN a
+
+statement ok
+CREATE TABLE sa_dt2(id INTEGER PRIMARY KEY, a TEXT)
+
+statement ok
+CREATE TRIGGER sa_dt2_trg AFTER UPDATE OF a ON sa_dt2 BEGIN SELECT NEW.a; END
+
+statement error
+ALTER TABLE sa_dt2 DROP COLUMN a
+
+statement ok
+CREATE TABLE sa_dw(k TEXT PRIMARY KEY, a TEXT, b INTEGER) WITHOUT ROWID
+
+statement ok
+INSERT INTO sa_dw VALUES('x', 'y', 1)
+
+statement ok
+ALTER TABLE sa_dw DROP COLUMN a
+
+query TI nosort
+SELECT k, b FROM sa_dw
+----
+x
+1
+
+# DROP TABLE removes its indexes and triggers, leaving views broken.
+
+statement ok
+CREATE TABLE sa_dt(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_dt VALUES(1, 'a')
+
+statement ok
+CREATE INDEX sa_dt_i ON sa_dt(v)
+
+statement ok
+CREATE TRIGGER sa_dt_trg AFTER INSERT ON sa_dt BEGIN SELECT 1; END
+
+statement ok
+DROP TABLE sa_dt
+
+statement error
+SELECT * FROM sa_dt
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE tbl_name = 'sa_dt'
+----
+0
+
+statement ok
+DROP TABLE IF EXISTS sa_dt
+
+statement error
+DROP TABLE sa_missing
+
+statement ok
+CREATE TABLE sa_dv2(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_dv2 VALUES(1, 'x')
+
+statement ok
+CREATE VIEW sa_dv2_view AS SELECT id, v FROM sa_dv2
+
+statement ok
+DROP TABLE sa_dv2
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name = 'sa_dv2_view'
+----
+view
+sa_dv2_view
+
+statement error
+SELECT * FROM sa_dv2_view
+
+statement ok
+CREATE TABLE sa_dfk_p(id INTEGER PRIMARY KEY)
+
+statement ok
+CREATE TABLE sa_dfk_c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES sa_dfk_p(id))
+
+statement ok
+INSERT INTO sa_dfk_p VALUES(1)
+
+statement ok
+INSERT INTO sa_dfk_c VALUES(1, 1)
+
+statement error
+DROP TABLE sa_dfk_p
+
+statement ok
+DROP TABLE sa_dfk_c
+
+statement ok
+DROP TABLE sa_dfk_p
+
+# DROP INDEX, DROP VIEW and DROP TRIGGER.
+
+statement ok
+CREATE TABLE sa_di(id INTEGER PRIMARY KEY, a INTEGER)
+
+statement ok
+INSERT INTO sa_di VALUES(1, 10)
+
+statement ok
+CREATE INDEX sa_di_a ON sa_di(a)
+
+statement ok
+DROP INDEX sa_di_a
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name = 'sa_di_a'
+----
+0
+
+query IT nosort
+SELECT id, a FROM sa_di
+----
+1
+10
+
+statement ok
+DROP INDEX IF EXISTS sa_di_a
+
+statement error
+DROP INDEX sa_di_a
+
+statement ok
+CREATE TABLE sa_ai(id INTEGER PRIMARY KEY, k TEXT UNIQUE)
+
+statement error
+DROP INDEX sqlite_autoindex_sa_ai_1
+
+statement ok
+CREATE TABLE sa_dv3(id INTEGER PRIMARY KEY, a TEXT)
+
+statement ok
+INSERT INTO sa_dv3 VALUES(1, 'x')
+
+statement ok
+CREATE VIEW sa_dv3_view AS SELECT id FROM sa_dv3
+
+statement ok
+DROP VIEW sa_dv3_view
+
+statement error
+SELECT * FROM sa_dv3_view
+
+statement ok
+DROP VIEW IF EXISTS sa_dv3_view
+
+statement error
+DROP VIEW sa_dv3_view
+
+statement ok
+CREATE TABLE sa_t(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+CREATE TABLE sa_t_log(msg TEXT)
+
+statement ok
+CREATE TRIGGER sa_t_trg AFTER INSERT ON sa_t BEGIN INSERT INTO sa_t_log VALUES('ins'); END
+
+statement ok
+INSERT INTO sa_t VALUES(1, 'a')
+
+statement ok
+DROP TRIGGER sa_t_trg
+
+statement ok
+INSERT INTO sa_t VALUES(2, 'b')
+
+query I nosort
+SELECT count(*) FROM sa_t_log
+----
+1
+
+statement ok
+DROP TRIGGER IF EXISTS sa_t_trg
+
+statement error
+DROP TRIGGER sa_t_trg
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name = 'sa_t_trg'
+----
+0
+
+# Views depending on dropped views break while remaining in the schema.
+
+statement ok
+CREATE TABLE sa_base(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sa_base VALUES(1, 'x')
+
+statement ok
+CREATE VIEW sa_v1 AS SELECT id, v FROM sa_base
+
+statement ok
+CREATE VIEW sa_v2 AS SELECT id FROM sa_v1
+
+query IT nosort
+SELECT id, v FROM sa_v1
+----
+1
+x
+
+query I nosort
+SELECT id FROM sa_v2
+----
+1
+
+statement ok
+DROP VIEW sa_v1
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name = 'sa_v2'
+----
+view
+sa_v2
+
+statement error
+SELECT * FROM sa_v2
+
+statement ok
+CREATE TABLE sa_re(id INTEGER PRIMARY KEY, a INTEGER)
+
+statement ok
+CREATE INDEX sa_re_i ON sa_re(a)
+
+statement ok
+DROP INDEX sa_re_i
+
+statement ok
+CREATE INDEX sa_re_i ON sa_re(id)
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name = 'sa_re_i'
+----
+1

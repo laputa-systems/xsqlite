@@ -1,0 +1,990 @@
+hash-threshold 8
+
+# schema_create: column constraints, table constraints, indexes, views, WITHOUT ROWID, STRICT, CREATE TABLE AS, sqlite_schema.
+
+# Column affinity converts stored values.
+
+statement ok
+CREATE TABLE sc_aff(i INTEGER, t TEXT, r REAL, n NUMERIC, b BLOB)
+
+statement ok
+INSERT INTO sc_aff VALUES (1, 1, 1, 1, 1), ('2', 'x', '2.5', '2.5', 'y'), (3.0, 3, 3, 3, 3), (NULL, NULL, NULL, NULL, NULL)
+
+query ITTTTT nosort
+SELECT rowid, typeof(i), typeof(t), typeof(r), typeof(n), typeof(b) FROM sc_aff ORDER BY rowid
+----
+24 values hashing to 8e690873da7f699426a448f56a3ede7c
+
+query I nosort
+SELECT i FROM sc_aff WHERE t = 'x'
+----
+2
+
+query RT nosort
+SELECT r, typeof(n) FROM sc_aff WHERE rowid = 2
+----
+2.500
+real
+
+query T nosort
+SELECT typeof(n) FROM sc_aff WHERE rowid = 3
+----
+integer
+
+query T nosort
+SELECT typeof(b) FROM sc_aff WHERE rowid = 2
+----
+text
+
+query T nosort
+SELECT typeof(b) FROM sc_aff WHERE rowid = 3
+----
+integer
+
+# NOT NULL and DEFAULT expressions.
+
+statement ok
+CREATE TABLE sc_nn(id INTEGER PRIMARY KEY, v TEXT NOT NULL DEFAULT 'd', n INTEGER NOT NULL DEFAULT 0, e TEXT DEFAULT (lower('AB') || 'c'), f INTEGER DEFAULT -3, g INTEGER DEFAULT (2 + 3))
+
+statement ok
+INSERT INTO sc_nn(id) VALUES(1)
+
+query ITITII nosort
+SELECT id, v, n, e, f, g FROM sc_nn ORDER BY id
+----
+1
+d
+0
+abc
+-3
+5
+
+statement error
+INSERT INTO sc_nn(id, v) VALUES(2, NULL)
+
+statement ok
+INSERT INTO sc_nn(id, v, n, e, f, g) VALUES(2, 'x', -1, 'z', 9, 10)
+
+query ITITII nosort
+SELECT id, v, n, e, f, g FROM sc_nn ORDER BY id
+----
+12 values hashing to 7664cf1f6548c14f7595e71611a2be4b
+
+statement ok
+CREATE TABLE sc_nn_defnull(a INTEGER NOT NULL DEFAULT NULL)
+
+statement error
+INSERT INTO sc_nn_defnull(a) VALUES(DEFAULT)
+
+statement error
+INSERT INTO sc_nn_defnull DEFAULT VALUES
+
+query I nosort
+SELECT count(*) FROM sc_nn_defnull
+----
+0
+
+# CHECK constraints, column-level and table-level.
+
+statement ok
+CREATE TABLE sc_ck(id INTEGER PRIMARY KEY, age INTEGER CHECK(age >= 0), score INTEGER CONSTRAINT score_cap CHECK (score <= 100), code TEXT CHECK (code IN ('a', 'b')), lo INTEGER, hi INTEGER, CHECK (lo <= hi))
+
+statement ok
+INSERT INTO sc_ck VALUES(1, 0, 0, 'a', 1, 1)
+
+statement ok
+INSERT INTO sc_ck VALUES(2, 30, 100, 'b', 2, 5)
+
+statement error
+INSERT INTO sc_ck VALUES(3, -1, 10, 'a', 1, 1)
+
+statement error
+INSERT INTO sc_ck VALUES(3, 1, 101, 'a', 1, 1)
+
+statement error
+INSERT INTO sc_ck VALUES(3, 1, 10, 'c', 1, 1)
+
+statement error
+INSERT INTO sc_ck VALUES(3, 1, 10, 'a', 5, 1)
+
+query IIIT nosort
+SELECT id, age, score, code FROM sc_ck ORDER BY id
+----
+1
+0
+0
+a
+2
+30
+100
+b
+
+statement ok
+INSERT INTO sc_ck VALUES(3, NULL, NULL, NULL, NULL, 1)
+
+query IIIT nosort
+SELECT id, age, score, code FROM sc_ck WHERE id = 3
+----
+3
+NULL
+NULL
+NULL
+
+statement ok
+CREATE TABLE sc_ckf(id INTEGER PRIMARY KEY, name TEXT CHECK (length(name) BETWEEN 1 AND 5), flag TEXT CHECK (flag LIKE 'x%'))
+
+statement ok
+INSERT INTO sc_ckf VALUES(1, 'abc', 'xyz')
+
+statement error
+INSERT INTO sc_ckf VALUES(2, '', 'xyz')
+
+statement error
+INSERT INTO sc_ckf VALUES(2, 'abcdef', 'xyz')
+
+statement error
+INSERT INTO sc_ckf VALUES(2, 'abc', 'abc')
+
+query IT nosort
+SELECT id, name FROM sc_ckf ORDER BY id
+----
+1
+abc
+
+statement ok
+CREATE TABLE sc_ck2(a INTEGER, b INTEGER, CONSTRAINT c_ab CHECK (a + b < 10))
+
+statement error
+INSERT INTO sc_ck2 VALUES(6, 5)
+
+query I nosort
+SELECT count(*) FROM sc_ck2
+----
+0
+
+# UNIQUE column and composite table constraints.
+
+statement ok
+CREATE TABLE sc_un(id INTEGER PRIMARY KEY, email TEXT UNIQUE, a INTEGER, b INTEGER, UNIQUE(a, b))
+
+statement ok
+INSERT INTO sc_un VALUES(1, 'a@x', 1, 1), (2, 'b@x', 1, 2), (3, NULL, 3, 1)
+
+statement error
+INSERT INTO sc_un VALUES(4, 'a@x', 2, 2)
+
+statement ok
+INSERT INTO sc_un VALUES(4, NULL, 2, 2)
+
+statement ok
+INSERT INTO sc_un VALUES(5, NULL, NULL, 5), (6, NULL, NULL, 5)
+
+statement error
+INSERT INTO sc_un VALUES(7, 'c@x', 1, 1)
+
+query I nosort
+SELECT count(*) FROM sc_un
+----
+6
+
+query II nosort
+SELECT id, a FROM sc_un WHERE email IS NULL ORDER BY id
+----
+3
+3
+4
+2
+5
+NULL
+6
+NULL
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'sc_un'
+----
+2
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'sc_un' AND sql IS NULL
+----
+2
+
+statement ok
+CREATE TABLE sc_uc(name TEXT UNIQUE COLLATE NOCASE, note TEXT)
+
+statement ok
+INSERT INTO sc_uc VALUES('Alice', 'one')
+
+statement error
+INSERT INTO sc_uc VALUES('alice', 'two')
+
+statement ok
+INSERT INTO sc_uc VALUES('Bob', 'three')
+
+query TT nosort
+SELECT name, note FROM sc_uc ORDER BY name COLLATE NOCASE
+----
+Alice
+one
+Bob
+three
+
+# PRIMARY KEY forms.
+
+statement ok
+CREATE TABLE sc_pk(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO sc_pk(v) VALUES('auto'), ('auto2')
+
+query IIT nosort
+SELECT id, rowid, v FROM sc_pk ORDER BY id
+----
+1
+1
+auto
+2
+2
+auto2
+
+statement ok
+INSERT INTO sc_pk VALUES(5, 'five')
+
+query IT nosort
+SELECT id, v FROM sc_pk ORDER BY id
+----
+1
+auto
+2
+auto2
+5
+five
+
+statement error
+INSERT INTO sc_pk VALUES(5, 'dup')
+
+query II nosort
+SELECT id, rowid FROM sc_pk WHERE v = 'five'
+----
+5
+5
+
+statement ok
+CREATE TABLE sc_tp(k TEXT PRIMARY KEY, v INTEGER)
+
+statement ok
+INSERT INTO sc_tp VALUES('a', 1), ('b', 2)
+
+statement error
+INSERT INTO sc_tp VALUES('a', 3)
+
+statement ok
+INSERT INTO sc_tp VALUES(NULL, 9)
+
+query IT nosort
+SELECT rowid, k FROM sc_tp ORDER BY rowid
+----
+1
+a
+2
+b
+3
+NULL
+
+statement ok
+CREATE TABLE sc_cp(a INTEGER, b TEXT, v REAL, PRIMARY KEY(a, b))
+
+statement ok
+INSERT INTO sc_cp VALUES(1, 'x', 1.5), (1, 'y', 2.5)
+
+statement error
+INSERT INTO sc_cp VALUES(1, 'x', 9.5)
+
+statement ok
+INSERT INTO sc_cp VALUES(1, NULL, 3.5), (1, NULL, 4.5)
+
+query ITR nosort
+SELECT a, b, v FROM sc_cp ORDER BY rowid
+----
+12 values hashing to fba5ff6290ba4876acdee903896a83be
+
+statement ok
+CREATE TABLE sc_dp(id INTEGER PRIMARY KEY DESC, v TEXT)
+
+statement ok
+INSERT INTO sc_dp(v) VALUES('a')
+
+query IIT nosort
+SELECT rowid, id, v FROM sc_dp
+----
+1
+NULL
+a
+
+statement ok
+CREATE TABLE sc_ai(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)
+
+statement ok
+INSERT INTO sc_ai(v) VALUES('a'), ('b')
+
+statement ok
+DELETE FROM sc_ai
+
+statement ok
+INSERT INTO sc_ai(v) VALUES('c')
+
+query IIT nosort
+SELECT id, rowid, v FROM sc_ai
+----
+3
+3
+c
+
+query TIT nosort
+SELECT name, seq, typeof(seq) FROM sqlite_sequence WHERE name = 'sc_ai'
+----
+sc_ai
+3
+integer
+
+statement error
+CREATE TABLE sc_ai_bad(id INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT PRIMARY KEY)
+
+# Column collations.
+
+statement ok
+CREATE TABLE sc_col(k TEXT COLLATE NOCASE, r TEXT COLLATE RTRIM, b TEXT COLLATE BINARY)
+
+statement ok
+INSERT INTO sc_col VALUES('Alice', 'x  ', 'y'), ('alice', 'x', 'Y')
+
+query III nosort
+SELECT k = 'ALICE', r = 'x', b = 'y' FROM sc_col WHERE rowid = 1
+----
+1
+1
+1
+
+query I nosort
+SELECT b = 'y' FROM sc_col WHERE rowid = 2
+----
+0
+
+query T nosort
+SELECT k FROM sc_col ORDER BY k, rowid
+----
+Alice
+alice
+
+query IT nosort
+SELECT rowid, k FROM sc_col WHERE k = 'ALICE' ORDER BY rowid
+----
+1
+Alice
+2
+alice
+
+query I nosort
+SELECT count(*) FROM sc_col WHERE b = 'y'
+----
+1
+
+query I nosort
+SELECT count(*) FROM sc_col WHERE k = 'alice' COLLATE BINARY
+----
+1
+
+# REFERENCES column and table constraints.
+
+statement ok
+CREATE TABLE sc_parent(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE sc_child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES sc_parent(id), tag TEXT)
+
+statement ok
+INSERT INTO sc_parent VALUES(1, 'p')
+
+statement ok
+INSERT INTO sc_child VALUES(10, 1, 'ok')
+
+statement error
+INSERT INTO sc_child VALUES(11, 99, 'orphan')
+
+query IIT nosort
+SELECT id, pid, typeof(pid) FROM sc_child ORDER BY id
+----
+10
+1
+integer
+
+statement ok
+CREATE TABLE sc_child2(id INTEGER PRIMARY KEY, pid INTEGER, FOREIGN KEY (pid) REFERENCES sc_parent(id) ON DELETE CASCADE ON UPDATE CASCADE)
+
+statement ok
+INSERT INTO sc_child2 VALUES(1, 1)
+
+query I nosort
+SELECT count(*) FROM sc_child2
+----
+1
+
+statement ok
+CREATE TABLE sc_self(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES sc_self(id))
+
+statement ok
+INSERT INTO sc_self VALUES(1, NULL), (2, 1)
+
+query II nosort
+SELECT id, parent FROM sc_self ORDER BY id
+----
+1
+NULL
+2
+1
+
+# CREATE INDEX forms.
+
+statement ok
+CREATE TABLE sc_idx(id INTEGER PRIMARY KEY, a INTEGER, b TEXT, c TEXT)
+
+statement ok
+INSERT INTO sc_idx VALUES(1, 10, 'x', 'c1'), (2, 20, 'y', 'c2'), (3, 10, 'z', 'c3'), (4, NULL, 'w', NULL), (5, 20, 'X', 'c5')
+
+statement ok
+CREATE INDEX sc_idx_a ON sc_idx(a)
+
+query IT nosort
+SELECT id, a FROM sc_idx WHERE a = 10 ORDER BY id
+----
+1
+10
+3
+10
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name = 'sc_idx_a'
+----
+index
+sc_idx_a
+
+query I nosort
+SELECT count(*) FROM sc_idx WHERE a IS NULL
+----
+1
+
+statement error
+CREATE INDEX sc_idx_a ON sc_idx(a)
+
+statement ok
+CREATE INDEX IF NOT EXISTS sc_idx_a ON sc_idx(a)
+
+statement ok
+CREATE UNIQUE INDEX sc_idx_b ON sc_idx(b)
+
+statement error
+INSERT INTO sc_idx VALUES(6, 10, 'x', 'dup')
+
+statement ok
+INSERT INTO sc_idx VALUES(6, 30, 'v', 'c6')
+
+query IT nosort
+SELECT id, a FROM sc_idx WHERE b = 'v'
+----
+6
+30
+
+statement ok
+CREATE UNIQUE INDEX sc_idx_part ON sc_idx(a) WHERE a > 100
+
+statement ok
+INSERT INTO sc_idx VALUES(7, 50, 'p1', NULL)
+
+statement ok
+INSERT INTO sc_idx VALUES(8, 50, 'p2', NULL)
+
+statement ok
+INSERT INTO sc_idx VALUES(9, 200, 'q1', NULL)
+
+statement error
+INSERT INTO sc_idx VALUES(10, 200, 'q2', NULL)
+
+query II nosort
+SELECT id, a FROM sc_idx WHERE a IN (50, 200) ORDER BY id
+----
+7
+50
+8
+50
+9
+200
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sc_idx_part'
+----
+CREATE UNIQUE INDEX sc_idx_part ON sc_idx(a) WHERE a > 100
+
+statement ok
+CREATE INDEX sc_idx_expr ON sc_idx(lower(b))
+
+statement ok
+CREATE INDEX sc_idx_expr2 ON sc_idx((a + 1))
+
+statement ok
+CREATE INDEX sc_idx_comp ON sc_idx(b COLLATE NOCASE DESC, a ASC)
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sc_idx_expr'
+----
+CREATE INDEX sc_idx_expr ON sc_idx(lower(b))
+
+query IT nosort
+SELECT id, a FROM sc_idx WHERE lower(b) = 'x' ORDER BY id
+----
+1
+10
+5
+20
+
+query IT nosort
+SELECT id, a FROM sc_idx WHERE a + 1 = 11 ORDER BY id
+----
+1
+10
+3
+10
+
+query IT nosort
+SELECT id, b FROM sc_idx WHERE a = 20 ORDER BY b COLLATE NOCASE DESC, id
+----
+2
+y
+5
+X
+
+query T nosort
+SELECT name FROM sqlite_schema WHERE type = 'index' AND tbl_name = 'sc_idx' ORDER BY name
+----
+sc_idx_a
+sc_idx_b
+sc_idx_comp
+sc_idx_expr
+sc_idx_expr2
+sc_idx_part
+
+statement error
+CREATE INDEX sc_idx_missing ON sc_idx(nope)
+
+statement error
+CREATE INDEX sc_idx_ghost ON sc_ghost(a)
+
+statement error
+CREATE INDEX IF NOT EXISTS sc_idx_ghost2 ON sc_ghost(a)
+
+statement error
+CREATE INDEX sc_idx_a ON sc_idx(b)
+
+# Views.
+
+statement ok
+CREATE VIEW sc_v AS SELECT id, a, b FROM sc_idx WHERE a = 10
+
+query ITT nosort
+SELECT id, a, b FROM sc_v ORDER BY id
+----
+1
+10
+x
+3
+10
+z
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name = 'sc_v'
+----
+view
+sc_v
+
+statement ok
+CREATE VIEW sc_v2(x, y) AS SELECT id, a * 2 FROM sc_idx WHERE id IN (1, 3)
+
+query II nosort
+SELECT x, y FROM sc_v2 ORDER BY x
+----
+1
+20
+3
+20
+
+statement ok
+CREATE VIEW sc_v_agg AS SELECT count(*) AS n, sum(a) AS s FROM sc_idx WHERE a IS NOT NULL
+
+query II nosort
+SELECT n, s FROM sc_v_agg
+----
+8
+390
+
+statement ok
+CREATE VIEW sc_v_join AS SELECT s.id AS sid, p.name AS pname FROM sc_child s JOIN sc_parent p ON p.id = s.pid
+
+query IT nosort
+SELECT sid, pname FROM sc_v_join
+----
+10
+p
+
+statement ok
+CREATE VIEW IF NOT EXISTS sc_v AS SELECT 1
+
+statement error
+CREATE VIEW sc_v AS SELECT 1
+
+statement ok
+CREATE VIEW sc_v_bad AS SELECT * FROM sc_missing
+
+statement error
+SELECT * FROM sc_v_bad
+
+statement ok
+DROP VIEW sc_v_bad
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name = 'sc_v_bad'
+----
+0
+
+statement error
+DROP VIEW sc_missing
+
+# WITHOUT ROWID tables.
+
+statement ok
+CREATE TABLE sc_wr(k TEXT PRIMARY KEY, v INTEGER) WITHOUT ROWID
+
+statement ok
+INSERT INTO sc_wr VALUES('b', 2), ('a', 1), ('c', 3)
+
+query TI nosort
+SELECT k, v FROM sc_wr WHERE k = 'b'
+----
+b
+2
+
+query T nosort
+SELECT k FROM sc_wr ORDER BY k
+----
+a
+b
+c
+
+query T nosort
+SELECT typeof(v) FROM sc_wr WHERE k = 'a'
+----
+integer
+
+statement error
+INSERT INTO sc_wr VALUES('a', 9)
+
+statement error
+INSERT INTO sc_wr VALUES(NULL, 9)
+
+statement error
+SELECT rowid FROM sc_wr
+
+statement ok
+CREATE TABLE sc_wr_comp(a TEXT, b INTEGER, v TEXT, PRIMARY KEY(a, b)) WITHOUT ROWID
+
+statement ok
+INSERT INTO sc_wr_comp VALUES('x', 1, 'one'), ('x', 2, 'two'), ('a', 1, 'three')
+
+query T nosort
+SELECT v FROM sc_wr_comp ORDER BY a DESC, b DESC
+----
+two
+one
+three
+
+statement ok
+CREATE TABLE sc_wr_int(id INTEGER PRIMARY KEY, v TEXT) WITHOUT ROWID
+
+statement error
+INSERT INTO sc_wr_int(v) VALUES('a')
+
+statement error
+INSERT INTO sc_wr_int VALUES(NULL, 'a')
+
+statement ok
+INSERT INTO sc_wr_int VALUES(3, 'three')
+
+query IT nosort
+SELECT id, v FROM sc_wr_int
+----
+3
+three
+
+statement error
+CREATE TABLE sc_wr_bad(a INTEGER) WITHOUT ROWID
+
+statement error
+CREATE TABLE sc_wr_ai(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT) WITHOUT ROWID
+
+# STRICT tables.
+
+statement ok
+CREATE TABLE sc_st(i INT, n INTEGER, r REAL, t TEXT, b BLOB, a ANY) STRICT
+
+statement ok
+INSERT INTO sc_st VALUES(1, 2, 3, 'x', x'00', 5)
+
+query TTTTTT nosort
+SELECT typeof(i), typeof(n), typeof(r), typeof(t), typeof(b), typeof(a) FROM sc_st
+----
+integer
+integer
+real
+text
+blob
+integer
+
+query RTT nosort
+SELECT r, typeof(t), t FROM sc_st
+----
+3.000
+text
+x
+
+query T nosort
+SELECT hex(b) FROM sc_st
+----
+00
+
+statement ok
+INSERT INTO sc_st VALUES('5', 5.0, 5, 5, x'ff', 'any')
+
+query TTTTTT nosort
+SELECT typeof(i), typeof(n), typeof(r), typeof(t), typeof(b), typeof(a) FROM sc_st WHERE a = 'any'
+----
+integer
+integer
+real
+text
+blob
+text
+
+statement error
+INSERT INTO sc_st(i) VALUES('x')
+
+statement error
+INSERT INTO sc_st(i) VALUES(5.5)
+
+statement error
+INSERT INTO sc_st(t) VALUES(x'ff')
+
+statement error
+INSERT INTO sc_st(b) VALUES('x')
+
+statement error
+INSERT INTO sc_st(b) VALUES(5)
+
+statement error
+CREATE TABLE sc_st_bad(x VARCHAR) STRICT
+
+statement error
+CREATE TABLE sc_st_notype(x) STRICT
+
+statement ok
+CREATE TABLE sc_st_pk(k INT PRIMARY KEY, v TEXT) STRICT
+
+statement error
+INSERT INTO sc_st_pk(k, v) VALUES(NULL, 'a')
+
+statement ok
+INSERT INTO sc_st_pk VALUES(1, 'a')
+
+statement error
+INSERT INTO sc_st_pk VALUES(1, 'b')
+
+query IT nosort
+SELECT k, v FROM sc_st_pk
+----
+1
+a
+
+statement ok
+CREATE TABLE sc_sw(id INT PRIMARY KEY, t TEXT, r REAL) STRICT, WITHOUT ROWID
+
+statement ok
+INSERT INTO sc_sw VALUES(1, 'a', 2)
+
+query ITR nosort
+SELECT id, t, r FROM sc_sw
+----
+1
+a
+2.000
+
+statement error
+INSERT INTO sc_sw VALUES(1, 'b', 3)
+
+statement error
+INSERT INTO sc_sw VALUES(2, 5, 'bad')
+
+# CREATE TABLE AS SELECT.
+
+statement ok
+CREATE TABLE sc_ct AS SELECT id, a, b FROM sc_idx WHERE a = 10
+
+query ITT nosort
+SELECT id, a, b FROM sc_ct ORDER BY id
+----
+1
+10
+x
+3
+10
+z
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name = 'sc_ct'
+----
+table
+sc_ct
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sc_ct') ORDER BY cid
+----
+0
+id
+1
+a
+2
+b
+
+query T nosort
+SELECT type FROM pragma_table_info('sc_ct') WHERE name = 'id'
+----
+INT
+
+statement ok
+CREATE TABLE sc_ct_expr AS SELECT 1 + 2 AS n, 'x' AS t, NULL AS u
+
+query ITT nosort
+SELECT n, t, u FROM sc_ct_expr
+----
+3
+x
+NULL
+
+query TTT nosort
+SELECT typeof(n), typeof(t), typeof(u) FROM sc_ct_expr
+----
+integer
+text
+null
+
+statement ok
+CREATE TABLE sc_ct_empty AS SELECT id FROM sc_idx WHERE 0
+
+query I nosort
+SELECT count(*) FROM sc_ct_empty
+----
+0
+
+statement error
+CREATE TABLE sc_ct AS SELECT 1
+
+statement error
+CREATE TABLE sc_ct_cols(x) AS SELECT 1
+
+statement ok
+CREATE TABLE sc_ct_src(id INTEGER PRIMARY KEY, v TEXT NOT NULL UNIQUE)
+
+statement ok
+INSERT INTO sc_ct_src VALUES(1, 'a')
+
+statement ok
+CREATE TABLE sc_ct_copy AS SELECT id, v FROM sc_ct_src
+
+statement ok
+INSERT INTO sc_ct_copy VALUES(1, 'a')
+
+query II nosort
+SELECT count(*), count(DISTINCT id) FROM sc_ct_copy
+----
+2
+1
+
+statement ok
+CREATE TABLE sc_ct_dup AS SELECT 1 AS a, 2 AS a
+
+query IT nosort
+SELECT cid, name FROM pragma_table_info('sc_ct_dup') ORDER BY cid
+----
+0
+a
+1
+a:1
+
+statement ok
+CREATE TABLE sc_ct_aff AS SELECT i, t, r, n, b FROM sc_aff WHERE rowid = 1
+
+query TT nosort
+SELECT name, type FROM pragma_table_info('sc_ct_aff') ORDER BY cid
+----
+10 values hashing to faade81a7d0c9c588b124792f88a54c2
+
+# Reading sqlite_schema and sqlite_master.
+
+statement ok
+CREATE TABLE sc_schema_t(a INTEGER, b TEXT)
+
+statement ok
+CREATE INDEX sc_schema_i ON sc_schema_t(a)
+
+statement ok
+CREATE VIEW sc_schema_v AS SELECT a, b FROM sc_schema_t
+
+query TT nosort
+SELECT type, name FROM sqlite_schema WHERE name LIKE 'sc_schema_%' ORDER BY name
+----
+index
+sc_schema_i
+table
+sc_schema_t
+view
+sc_schema_v
+
+query T nosort
+SELECT sql FROM sqlite_schema WHERE name = 'sc_schema_t'
+----
+CREATE TABLE sc_schema_t(a INTEGER, b TEXT)
+
+query TT nosort
+SELECT type, name FROM sqlite_master WHERE name = 'sc_schema_v'
+----
+view
+sc_schema_v
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE type = 'trigger'
+----
+0
+
+query TT nosort
+SELECT type, tbl_name FROM sqlite_schema WHERE name = 'sc_schema_i'
+----
+index
+sc_schema_t
+
+query II nosort
+SELECT count(*), count(sql) FROM sqlite_schema WHERE name LIKE 'sc_schema_%'
+----
+3
+3
+
+statement error
+CREATE VIEW sc_schema_t AS SELECT 1
+
+statement error
+CREATE TABLE sc_schema_i(a)

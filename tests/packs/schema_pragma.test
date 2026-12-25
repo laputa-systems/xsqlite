@@ -1,0 +1,596 @@
+hash-threshold 8
+
+# schema_pragma: required pragmas on an in-memory database: defaults, settings, checks and introspection.
+
+# Reading the defaults.
+
+query I nosort
+PRAGMA application_id
+----
+0
+
+query I nosort
+PRAGMA auto_vacuum
+----
+0
+
+query I nosort
+PRAGMA busy_timeout
+----
+0
+
+query I nosort
+PRAGMA cache_size
+----
+-2000
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+query I nosort
+PRAGMA ignore_check_constraints
+----
+0
+
+query I nosort
+PRAGMA legacy_alter_table
+----
+0
+
+query T nosort
+PRAGMA locking_mode
+----
+normal
+
+query I nosort
+PRAGMA max_page_count
+----
+4294967294
+
+query I nosort
+PRAGMA page_count
+----
+0
+
+query I nosort
+PRAGMA page_size
+----
+4096
+
+query I nosort
+PRAGMA synchronous
+----
+2
+
+query I nosort
+PRAGMA trusted_schema
+----
+1
+
+query I nosort
+PRAGMA user_version
+----
+0
+
+query I nosort
+PRAGMA wal_autocheckpoint
+----
+1000
+
+query T nosort
+PRAGMA journal_mode
+----
+memory
+
+query T nosort
+PRAGMA integrity_check
+----
+ok
+
+query T nosort
+PRAGMA quick_check
+----
+ok
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+query ITTITI nosort
+PRAGMA table_info(pa_absent)
+----
+
+# auto_vacuum and incremental_vacuum.
+
+statement ok
+PRAGMA auto_vacuum = INCREMENTAL
+
+query I nosort
+PRAGMA auto_vacuum
+----
+2
+
+statement ok
+CREATE TABLE pa_vac(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO pa_vac VALUES(1, 'a'), (2, 'b'), (3, 'c')
+
+statement ok
+DELETE FROM pa_vac WHERE id <> 2
+
+statement ok
+PRAGMA incremental_vacuum
+
+query I nosort
+SELECT count(*) FROM pa_vac
+----
+1
+
+# application_id round-trip.
+
+statement ok
+PRAGMA application_id = 7
+
+query I nosort
+PRAGMA application_id
+----
+7
+
+statement ok
+PRAGMA application_id = 0
+
+query I nosort
+PRAGMA application_id
+----
+0
+
+# user_version round-trip.
+
+statement ok
+PRAGMA user_version = 1
+
+query I nosort
+PRAGMA user_version
+----
+1
+
+statement ok
+PRAGMA user_version = 42
+
+query I nosort
+PRAGMA user_version
+----
+42
+
+statement ok
+PRAGMA user_version = 0
+
+query I nosort
+PRAGMA user_version
+----
+0
+
+# busy_timeout round-trip.
+
+statement ok
+PRAGMA busy_timeout = 0
+
+query I nosort
+PRAGMA busy_timeout
+----
+0
+
+statement ok
+PRAGMA busy_timeout = 1000
+
+query I nosort
+PRAGMA busy_timeout
+----
+1000
+
+statement ok
+PRAGMA busy_timeout = 5000
+
+query I nosort
+PRAGMA busy_timeout
+----
+5000
+
+statement ok
+PRAGMA busy_timeout = 0
+
+query I nosort
+PRAGMA busy_timeout
+----
+0
+
+# cache_size round-trip.
+
+statement ok
+PRAGMA cache_size = -65536
+
+query I nosort
+PRAGMA cache_size
+----
+-65536
+
+statement ok
+PRAGMA cache_size = 2000
+
+query I nosort
+PRAGMA cache_size
+----
+2000
+
+statement ok
+PRAGMA cache_size = -2000
+
+query I nosort
+PRAGMA cache_size
+----
+-2000
+
+# foreign_keys off and on, and foreign_key_check reporting violations.
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+statement ok
+PRAGMA foreign_keys = OFF
+
+query I nosort
+PRAGMA foreign_keys
+----
+0
+
+statement ok
+CREATE TABLE pa_parent(id INTEGER PRIMARY KEY, name TEXT)
+
+statement ok
+CREATE TABLE pa_child(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES pa_parent(id))
+
+statement ok
+INSERT INTO pa_child VALUES(1, 99)
+
+statement ok
+PRAGMA foreign_keys = ON
+
+query I nosort
+PRAGMA foreign_keys
+----
+1
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+pa_child
+1
+pa_parent
+0
+
+statement error
+INSERT INTO pa_child VALUES(2, 98)
+
+statement ok
+DELETE FROM pa_child WHERE id = 1
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+statement ok
+INSERT INTO pa_parent VALUES(1, 'p')
+
+statement ok
+INSERT INTO pa_child VALUES(1, 1)
+
+query TITI nosort
+PRAGMA foreign_key_check
+----
+
+# ignore_check_constraints on and off.
+
+statement ok
+CREATE TABLE pa_chk(v INTEGER CHECK(v > 0))
+
+query I nosort
+PRAGMA ignore_check_constraints
+----
+0
+
+statement ok
+PRAGMA ignore_check_constraints = ON
+
+query I nosort
+PRAGMA ignore_check_constraints
+----
+1
+
+statement ok
+INSERT INTO pa_chk VALUES(-1)
+
+query I nosort
+SELECT count(*) FROM pa_chk
+----
+1
+
+statement ok
+PRAGMA ignore_check_constraints = OFF
+
+query I nosort
+PRAGMA ignore_check_constraints
+----
+0
+
+statement error
+INSERT INTO pa_chk VALUES(-2)
+
+query I nosort
+SELECT count(*) FROM pa_chk
+----
+1
+
+statement ok
+DELETE FROM pa_chk WHERE v < 0
+
+# legacy_alter_table off and on.
+
+query I nosort
+PRAGMA legacy_alter_table
+----
+0
+
+statement ok
+PRAGMA legacy_alter_table = ON
+
+query I nosort
+PRAGMA legacy_alter_table
+----
+1
+
+statement ok
+PRAGMA legacy_alter_table = OFF
+
+query I nosort
+PRAGMA legacy_alter_table
+----
+0
+
+# locking_mode normal and exclusive.
+
+query T nosort
+PRAGMA locking_mode
+----
+normal
+
+query T nosort
+PRAGMA locking_mode = EXCLUSIVE
+----
+exclusive
+
+query T nosort
+PRAGMA locking_mode
+----
+exclusive
+
+query T nosort
+PRAGMA locking_mode = NORMAL
+----
+exclusive
+
+query T nosort
+PRAGMA locking_mode
+----
+normal
+
+# max_page_count, page_count and page_size.
+
+query I nosort
+PRAGMA max_page_count
+----
+4294967294
+
+query I nosort
+PRAGMA max_page_count = 1000
+----
+1000
+
+query I nosort
+PRAGMA max_page_count
+----
+1000
+
+query I nosort
+PRAGMA max_page_count = 4294967294
+----
+4294967294
+
+query I nosort
+PRAGMA page_count
+----
+6
+
+query I nosort
+PRAGMA page_size
+----
+4096
+
+# synchronous normal and full.
+
+query I nosort
+PRAGMA synchronous
+----
+2
+
+statement ok
+PRAGMA synchronous = NORMAL
+
+query I nosort
+PRAGMA synchronous
+----
+1
+
+statement ok
+PRAGMA synchronous = FULL
+
+query I nosort
+PRAGMA synchronous
+----
+2
+
+# trusted_schema off and on.
+
+query I nosort
+PRAGMA trusted_schema
+----
+1
+
+statement ok
+PRAGMA trusted_schema = OFF
+
+query I nosort
+PRAGMA trusted_schema
+----
+0
+
+statement ok
+PRAGMA trusted_schema = ON
+
+query I nosort
+PRAGMA trusted_schema
+----
+1
+
+# table_info shape, defaults, notnull and pk.
+
+statement ok
+CREATE TABLE pa_tba(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT 'x', score REAL)
+
+query ITTITI nosort
+PRAGMA table_info(pa_tba)
+----
+18 values hashing to 3a20249ea75caf870c51dae98a314547
+
+query ITTITI nosort
+PRAGMA table_info('pa_tba')
+----
+18 values hashing to 3a20249ea75caf870c51dae98a314547
+
+query ITTITI nosort
+PRAGMA table_info(pa_absent)
+----
+
+query ITI nosort
+SELECT cid, name, pk FROM pragma_table_info('pa_tba') ORDER BY cid
+----
+9 values hashing to a8447f0393939a8ac59d8ac0cdb7d6d8
+
+# integrity_check and quick_check with and without a table name.
+
+query T nosort
+PRAGMA integrity_check
+----
+ok
+
+query T nosort
+PRAGMA integrity_check(pa_tba)
+----
+ok
+
+query T nosort
+PRAGMA quick_check
+----
+ok
+
+query T nosort
+PRAGMA quick_check(pa_tba)
+----
+ok
+
+# journal_mode on an in-memory database stays memory.
+
+query T nosort
+PRAGMA journal_mode
+----
+memory
+
+query T nosort
+PRAGMA journal_mode = DELETE
+----
+memory
+
+query T nosort
+PRAGMA journal_mode
+----
+memory
+
+query T nosort
+PRAGMA journal_mode = WAL
+----
+memory
+
+query T nosort
+PRAGMA journal_mode
+----
+memory
+
+# wal_checkpoint modes.
+
+query III nosort
+PRAGMA wal_checkpoint
+----
+0
+-1
+-1
+
+query III nosort
+PRAGMA wal_checkpoint(PASSIVE)
+----
+0
+-1
+-1
+
+query III nosort
+PRAGMA wal_checkpoint(TRUNCATE)
+----
+0
+-1
+-1
+
+# wal_autocheckpoint round-trip.
+
+query I nosort
+PRAGMA wal_autocheckpoint
+----
+1000
+
+statement ok
+PRAGMA wal_autocheckpoint = 0
+
+query I nosort
+PRAGMA wal_autocheckpoint
+----
+0
+
+statement ok
+PRAGMA wal_autocheckpoint = 1000
+
+query I nosort
+PRAGMA wal_autocheckpoint
+----
+1000
+
+# optimize runs and leaves the schema intact.
+
+statement ok
+PRAGMA optimize
+
+query I nosort
+SELECT count(*) FROM sqlite_schema WHERE name LIKE 'pa_%'
+----
+5
