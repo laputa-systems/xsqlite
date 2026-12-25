@@ -1,6 +1,6 @@
 # Pinned XSH toolchain probes
 
-Evidence for what the pinned XSH pair (`release-375bafb2724aec366a0239b931fe727b291d627f`) can and cannot
+Evidence for what the pinned XSH pair (`release-aefac4c66738423eabc7269fb7cf824be13aa592`) can and cannot
 provide as the base for a database engine written purely in XSH. No probe uses or executes XSH's standard
 `sqlite` module; SQLite, Python fcntl, and the host OS are reference/oracle tools only.
 
@@ -74,14 +74,18 @@ Each reproducer below is checked by `run.sh` and must exit 2 with the recorded d
 
 Revision `375bafb2724aec366a0239b931fe727b291d627f` closed the open-handle and byte-range lock gaps through the `FsFile` primitive (`fs.open_file`; positioned `read_at`/`write_at`, `size`, `identity`, `resize`, `sync`/`sync_data`, `close`) and OFD range locks (`fs.set_range`, `fs.range_blocked`), proved by `handle_probe.xsh`. The `unix.*` reproducers (`repro_lock_range.xsh`, `repro_fsync_fd.xsh`, `repro_ftruncate_fd.xsh`, `repro_pread_pwrite.xsh`, `repro_open_fd_create.xsh`) stay checked by `run.sh` only to record that those legacy `unix.*` names are not the API; the capability is no longer missing.
 
+Revision `aefac4c66738423eabc7269fb7cf824be13aa592` (xsh PR #1637, merge `67d6607956ab44506c1e40b17725f467580d3247`) closes the mmap/shared memory gap through the generic scoped mapping primitive `fs.map_shared(file, length)` returning an opaque `SharedMap` with `length`, `read_at`, `write_at`, `load_u32`, `store_u32`, `fence` and `close`, byte and word ranges checked against the mapped length, aligned 4-byte atomic words with `fs.MemoryOrder` (`Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`), and in-process truncation refused below a live mapping; `shm_map_probe.xsh` proves the surface and refusals. A process that truncates the file below the mapped length can still cause `SIGBUS`; the caller must serialize truncation (see `dev/shm/README.md`), and `repro_mmap_shm.xsh` stays only as a record that the legacy `unix.mmap_file` name is not the API.
+
 | Missing primitive | Minimal reproducer | Observed diagnostic | Smallest general-purpose API that closes it |
 |---|---|---|---|
 | Mutable byte buffer | `repro/repro_mutable_bytes.xsh`: `let b = bytes.zero(4)?; b.set_u8(0, 1)?` | `check.unknown-method: unknown method \`set_u8\` on Bytes` | `bytes.buffer(length: Int) -> Result[ByteBuffer, Error]` with `set_u8(offset, value)`, `set_be(offset, width, value)`, `put(offset, data)`, `fill(offset, length, byte)`, `freeze() -> Bytes`; `Bytes` stays immutable and `ByteBuffer` is explicitly mutable |
 | Recursive record types | `repro/repro_recursive_record.xsh`: `type Node = {value: Int, children: List[Node]}` | `check.recursive-type: recursive or expanding application of \`Node\` is not supported` | Permit recursive nominal records with heap indirection (`Node?`, `List[Node]` or a `Box[T]` wrapper), or keep recursive enums as the AST union; arena-indexed records (`List[Node]` + `Int` ids) are the current workaround |
-| mmap / shared memory | `repro/repro_mmap_shm.xsh`: `unix.mmap_file(p"x", 0, 4096, writable: true)` | `check.unknown-module-api: unknown module API \`unix.mmap_file\`` | `unix.mmap_file(fd: Int, offset: UInt, length: Int, writable: Bool, shared: Bool) -> Result[MappedRegion, Error]` with byte `slice`/write, `msync`, and `unmap`; `MappedRegion` tied to a scope so mapping lifetime is explicit |
+| mmap / shared memory (closed at `aefac4c6`) | `repro/repro_mmap_shm.xsh`: `unix.mmap_file(p"x", 0, 4096, writable: true)` | `check.unknown-module-api: unknown module API \`unix.mmap_file\`` | Closed by `fs.map_shared(file, length)` / `SharedMap`; the reproducer records only that the legacy `unix.*` name is not the API |
 | Runtime module/process denial and no-sqlite build | Recorded in `run.sh` and `capability_probe.xsh`: `xsh --deny=sqlite SCRIPT` exits 2 `unknown xsh option`; `xsh --help` has no deny/sandbox/no-sqlite flag; `xsht api module:sqlite` matches; binary contains `sqlite3_*` symbols | Not a single XSH name error because the missing surface is CLI/build policy | Add a runtime capability profile (for example `--deny=sqlite,process` enforced by the evaluator on module resolution and `run`/`process` effects, not only the checker) and a Cargo feature/product build that omits the `sqlite` module and bundled `rusqlite` so a no-sqlite independent witness exists |
 
 ## Pinned source evidence
+
+Revision `aefac4c66738423eabc7269fb7cf824be13aa592` adds the shared-map primitive: `src/modules/fs.rs:3359` `SharedMapping`, `:3482` `map_shared` (rustix `mmap` with `MAP_SHARED` at `:3513`), `:3536` `close_map`, and `src/runtime/eval/lowered_run/module_fs.rs:792-930` the `fs.map_shared`/`SharedMap` runtime ops with range, alignment and order checks.
 
 Revision `375bafb2724aec366a0239b931fe727b291d627f`:
 
