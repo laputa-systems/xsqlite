@@ -35,7 +35,7 @@ fn-aggregate	B	values	landed	src/rel/functions/aggregate.xsh,tests/rel/functions
 op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_reference.xsh	xsh tests/rel/operators/sort_reference.xsh
 op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
 op-window	B	fn-aggregate,op-sort	active	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
-select-core	B	catalog,expr,fn-scalar,op-sort	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
+select-core	B	catalog,expr,fn-scalar,op-sort	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
 select-join	B	select-core	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
 select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
@@ -45,7 +45,7 @@ select-window	B	select-group,op-window	pending	src/rel/query/,tests/rel/query/	x
 ddl-create	E	catalog,table-write,index-write	active	src/catalog/create.xsh,tests/catalog/create_reference.xsh	xsh tests/catalog/create_reference.xsh
 ddl-change	E	ddl-create	pending	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
-driver	E	expr	pending	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
+driver	E	expr	active	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
 engine	E	driver,insert	pending	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
 update-delete	B	insert	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
