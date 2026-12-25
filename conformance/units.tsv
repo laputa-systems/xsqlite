@@ -46,7 +46,7 @@ ddl-create	E	catalog,table-write,index-write	landed	src/catalog/create.xsh,tests
 ddl-change	E	ddl-create	landed	src/catalog/change.xsh,tests/catalog/change_reference.xsh	xsh tests/catalog/change_reference.xsh
 insert	B	select-core,ddl-create	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
 driver	E	expr	landed	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
-engine	E	driver,insert	pending	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
+engine	E	driver,insert	active	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
 update-delete	B	insert	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
 foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
