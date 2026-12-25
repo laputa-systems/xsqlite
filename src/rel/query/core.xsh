@@ -1,4 +1,4 @@
-##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table, nested joins and scalar, EXISTS, IN, row-value and FROM subqueries as a pulled connection.Cursor. Compilation rewrites subqueries into plan entries, precomputes uncorrelated subqueries once per statement, and enforces limits.expression_depth and limits.sort_rows. Runtime covers lazy source scans, an equality rowid seek, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET, inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging, and executes nested plans through relation.QueryRunner. Later units' windows, compound selects, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates fail with SQLite's messages.
+##! SELECT execution over tables, views, sqlite_schema, table-valued json_each, VALUES, no table, nested joins, scalar, EXISTS, IN, row-value and FROM subqueries, and UNION, UNION ALL, INTERSECT and EXCEPT compounds as a pulled connection.Cursor. Compilation rewrites subqueries into plan entries, precomputes uncorrelated subqueries once per statement, and enforces limits.expression_depth, limits.compound_terms and limits.sort_rows. Runtime covers lazy source scans, an equality rowid seek, output naming, GROUP BY, HAVING, aggregates with FILTER, DISTINCT arguments, ORDER BY inside aggregates and min/max bare-column selection, DISTINCT, ORDER BY, LIMIT, OFFSET, inner, cross, left, right, full, NATURAL, USING and comma joins with SQLite column merging, compounds through compound operators, and executes nested plans through relation.QueryRunner. Later units' windows, WITH and JSON scalar functions fail Unsupported by name, and misplaced aggregates and compound shape errors fail with SQLite's messages.
 
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -13,6 +13,7 @@ use src.catalog.catalog
 use src.rel.expr as rel_expr
 use src.rel.functions.aggregate
 use src.rel.functions.json as fn_json
+use src.rel.operators.compound as compound_ops
 use src.rel.operators.sort
 use src.rel.query.functions as function_dispatch
 use src.rel.query.group as grouping
@@ -56,6 +57,7 @@ type GroupAccum = {keys: List[value.Value], source_row: List[value.Value], row_c
 type StepResult = {group: GroupAccum, buffered: Int}
 type TableSourcePlan = {table: schema.Table, seek_rowid: Int?}
 enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan) }
+enum CompoundMember { CompoundRoot(QueryPlan), CompoundNext(ast.CompoundOp, QueryPlan) }
 type BaseTableData = {table: schema.Table}
 type BaseViewData = {inner: QueryPlan}
 enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan) }
@@ -90,9 +92,12 @@ type QueryPlan = {
   max_payload: Int,
   snapshot: cpage.Snapshot,
   subqueries: List[SubqueryEntry],
+  result_exprs: List[ast.Expr],
+  result_has_collation: List[Bool],
+  compound_members: List[CompoundMember]?,
 }
 type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue]}
-type CompiledOutput = {columns: List[ColumnMeta], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
+type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
 type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
 type LimitsCompiled = {limit: Int, offset: Int}
 type StarPart = {columns: List[ColumnMeta], items: List[OutputItem]}
@@ -877,6 +882,7 @@ proc add_named_outputs(named: List[AliasBinding], columns: List[ColumnMeta], bas
 
 proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, output_columns: List[ast.OutputColumn]) -> Result[CompiledOutput, failure.DbError] {
   var metas: List[ColumnMeta] = []
+  var has_collation: List[Bool] = []
   var items: List[OutputItem] = []
   var aliases: List[AliasBinding] = []
   var named_outputs: List[AliasBinding] = []
@@ -892,6 +898,7 @@ proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, o
         let part = compile_star_entries(source, source.star_all)?
         let base_index = metas.len()
         named_outputs = add_named_outputs(named_outputs, part.columns, base_index)
+        for _column in part.columns { has_collation += [true] }
         metas = metas + part.columns
         items = items + part.items
       },
@@ -900,6 +907,7 @@ proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, o
         let part = compile_star_entries(source, entries)?
         let base_index = metas.len()
         named_outputs = add_named_outputs(named_outputs, part.columns, base_index)
+        for _column in part.columns { has_collation += [true] }
         metas = metas + part.columns
         items = items + part.items
       },
@@ -915,9 +923,11 @@ proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, o
         }
         let full = scopes + ctx.outer_scopes
         let column_affinity = expr_affinity(compiled.expr, full)?
-        let column_collation = result_collation(compiled.expr, full)?
+        let info = expr_collation_info(compiled.expr, full)?
+        let column_collation = if info.has { info.kind } else { value.Binary }
         let output_index = metas.len()
         metas += [ColumnMeta(name: name, affinity: column_affinity, collation: column_collation)]
+        has_collation += [info.has]
         items += [OutputItem(source: OutputCompute(compiled.expr))]
         if out.alias != null {
           let alias_name = out.alias ?? ""
@@ -934,7 +944,7 @@ proc compile_output(ctx: CompileContext, base_in: Int, source: CompiledSource, o
   if metas.len() > ctx.limits.columns {
     return Err(failure.DbError.ResourceLimit(limit: "columns", message: "too many columns"))
   }
-  Ok(CompiledOutput(columns: metas, items: items, aliases: aliases, named_outputs: named_outputs, subs: subs))
+  Ok(CompiledOutput(columns: metas, has_collation: has_collation, items: items, aliases: aliases, named_outputs: named_outputs, subs: subs))
 }
 
 pure peel_collates(expr: ast.Expr) -> PeeledOrdinal {
@@ -963,6 +973,7 @@ pure ordinal_value(core: ast.Expr) -> Int? {
       },
       else => null,
     },
+    ast.Unary(ast.Identity, inner) => ordinal_value(inner),
     else => null,
   }
 }
@@ -1232,6 +1243,16 @@ proc compile_limits(ctx: CompileContext, select: ast.Select) -> Result[LimitsCom
   Ok(LimitsCompiled(limit: limit_value, offset: offset_value))
 }
 
+pure sort_cap(limits: LimitsCompiled) -> Int {
+  if limits.limit < 0 {
+    -1
+  } else if limits.offset > 9223372036854775807 - limits.limit {
+    9223372036854775807
+  } else {
+    limits.offset + limits.limit
+  }
+}
+
 proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast.Expr]]) -> Result[QueryPlan, failure.DbError] {
   if rows.len() == 0 {
     return Err(failure.DbError.Sql(message: "all VALUES must have the same number of terms"))
@@ -1258,12 +1279,21 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     compiled_rows += [compiled_row]
   }
   var columns: List[ColumnMeta] = []
+  var has_collation: List[Bool] = []
+  let full_scopes: List[relation.Scope] = [empty_scope()] + ctx.outer_scopes
   var index = 0
   while index < width {
     let position = index + 1
-    columns += [ColumnMeta(name: f"column{position}", affinity: value.NoAffinity, collation: value.Binary)]
+    var info = no_coll_info()
+    if compiled_rows.len() > 0 and index < compiled_rows[0].len() {
+      info = expr_collation_info(compiled_rows[0][index], full_scopes)?
+    }
+    let coll = if info.has { info.kind } else { value.Binary }
+    columns += [ColumnMeta(name: f"column{position}", affinity: value.NoAffinity, collation: coll)]
+    has_collation += [info.has]
     index += 1
   }
+  let result_exprs: List[ast.Expr] = if compiled_rows.len() > 0 { compiled_rows[0] } else { [] }
   Ok(QueryPlan(
     columns: columns,
     output: [],
@@ -1287,6 +1317,9 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
     subqueries: subs,
+    result_exprs: result_exprs,
+    result_has_collation: has_collation,
+    compound_members: null,
   ))
 }
 
@@ -1821,6 +1854,27 @@ pure source_plan_first_aggregate(plan: SourcePlan) -> Str? {
   }
 }
 
+pure scope_column_expr(scope: relation.Scope, index: Int) -> ast.Expr {
+  if index < scope.columns.len() {
+    let column = scope.columns[index]
+    ast.Column(ast.ColumnRef(schema: null, table: column.source, name: column.name, double_quoted: false))
+  } else {
+    ast.Literal(value.SqlNull)
+  }
+}
+
+pure result_exprs_from_output(items: List[OutputItem], scope: relation.Scope) -> List[ast.Expr] {
+  var out: List[ast.Expr] = []
+  for item in items {
+    match item.source {
+      OutputCompute(expr) => out += [expr],
+      OutputColumn(index) => out += [scope_column_expr(scope, index)],
+      OutputGroupKey(_) => out += [ast.Literal(value.SqlNull)],
+    }
+  }
+  out
+}
+
 proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
   if core.windows.len() > 0 {
     return Err(failure.DbError.Unsupported(feature: "named window", message: "WINDOW clause is not supported"))
@@ -1828,6 +1882,8 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
   let source = compile_source(ctx, 0, core.source, null)?
   let base_source = source.subs.len()
   let output = compile_output(ctx, base_source, source, core.columns)?
+  let result_exprs = result_exprs_from_output(output.items, source.scope)
+  let result_has_collation = output.has_collation
   var total_subs = source.subs + output.subs
   var base = total_subs.len()
   let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases))
@@ -1935,13 +1991,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     }
   }
   let limits = compile_limits(ctx, select)?
-  let cap = if limits.limit < 0 {
-    -1
-  } else if limits.offset > 9223372036854775807 - limits.limit {
-    9223372036854775807
-  } else {
-    limits.offset + limits.limit
-  }
+  let cap = sort_cap(limits)
   var group_plan: grouping.GroupPlan? = null
   var parameter_base = 0
   var plan_output = output.items
@@ -2099,6 +2149,427 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
     subqueries: total_subs,
+    result_exprs: result_exprs,
+    result_has_collation: result_has_collation,
+    compound_members: null,
+  ))
+}
+
+type CompoundShape = {bodies: List[ast.SelectBody], ops: List[ast.CompoundOp]}
+
+pure flatten_compound_body(body: ast.SelectBody) -> CompoundShape {
+  match body {
+    ast.Compound(op, left, right) => {
+      let left_shape = flatten_compound_body(left)
+      let right_shape = flatten_compound_body(right)
+      CompoundShape(bodies: left_shape.bodies + right_shape.bodies, ops: left_shape.ops + [op] + right_shape.ops)
+    },
+    else => CompoundShape(bodies: [body], ops: []),
+  }
+}
+
+pure canonical_column(reference: ast.ColumnRef, scope: relation.Scope) -> ast.Expr? {
+  match resolve_column_ref(reference, [scope]) {
+    Ok(found) => match found {
+      ColumnFound(depth, position, _) => {
+        let marker = ast.ColumnRef(schema: null, table: "@scope", name: f"{depth}:{position}", double_quoted: false)
+        let out: ast.Expr? = ast.Column(marker)
+        out
+      },
+      else => null,
+    },
+    Err(_) => null,
+  }
+}
+
+pure canonical_expr_list(items: List[ast.Expr], scope: relation.Scope) -> List[ast.Expr]? {
+  var out: List[ast.Expr] = []
+  for item in items {
+    let canonical = canonical_expr(item, scope)
+    if canonical == null { return null }
+    out += [canonical ?? ast.Literal(value.SqlNull)]
+  }
+  let result: List[ast.Expr]? = out
+  result
+}
+
+pure canonical_order_terms(terms: List[ast.OrderTerm], scope: relation.Scope) -> List[ast.OrderTerm]? {
+  var out: List[ast.OrderTerm] = []
+  for term in terms {
+    let canonical = canonical_expr(term.expr, scope)
+    if canonical == null { return null }
+    out += [ast.OrderTerm(expr: canonical ?? ast.Literal(value.SqlNull), descending: term.descending, nulls_first: term.nulls_first)]
+  }
+  let result: List[ast.OrderTerm]? = out
+  result
+}
+
+pure canonical_function(call: ast.FunctionCall, scope: relation.Scope) -> ast.FunctionCall? {
+  if call.over != null { return null }
+  let args = canonical_expr_list(call.args, scope)
+  if args == null { return null }
+  let order_by = canonical_order_terms(call.order_by, scope)
+  if order_by == null { return null }
+  var filter: ast.Expr? = null
+  if call.filter != null {
+    let canonical = canonical_expr(call.filter ?? ast.Literal(value.SqlNull), scope)
+    if canonical == null { return null }
+    filter = canonical ?? ast.Literal(value.SqlNull)
+  }
+  let out: ast.FunctionCall? = ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args ?? [], order_by: order_by ?? [], filter: filter, over: null)
+  out
+}
+
+pure canonical_expr(expr: ast.Expr, scope: relation.Scope) -> ast.Expr? {
+  match expr {
+    ast.Literal(_) => {
+      let out: ast.Expr? = expr
+      out
+    },
+    ast.Boolean(_) => {
+      let out: ast.Expr? = expr
+      out
+    },
+    ast.Parameter(_) => {
+      let out: ast.Expr? = expr
+      out
+    },
+    ast.Column(reference) => canonical_column(reference, scope),
+    ast.Unary(op, inner) => {
+      let canonical = canonical_expr(inner, scope)
+      if canonical == null { return null }
+      let out: ast.Expr? = ast.Unary(op, canonical ?? ast.Literal(value.SqlNull))
+      out
+    },
+    ast.Binary(op, left, right) => {
+      let canonical_left = canonical_expr(left, scope)
+      if canonical_left == null { return null }
+      let canonical_right = canonical_expr(right, scope)
+      if canonical_right == null { return null }
+      let out: ast.Expr? = ast.Binary(op, canonical_left ?? ast.Literal(value.SqlNull), canonical_right ?? ast.Literal(value.SqlNull))
+      out
+    },
+    ast.Pattern(test) => {
+      let subject = canonical_expr(test.subject, scope)
+      if subject == null { return null }
+      let pattern = canonical_expr(test.pattern, scope)
+      if pattern == null { return null }
+      var escape: ast.Expr? = null
+      if test.escape != null {
+        let canonical = canonical_expr(test.escape ?? ast.Literal(value.SqlNull), scope)
+        if canonical == null { return null }
+        escape = canonical ?? ast.Literal(value.SqlNull)
+      }
+      let out: ast.Expr? = ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject ?? ast.Literal(value.SqlNull), pattern: pattern ?? ast.Literal(value.SqlNull), escape: escape))
+      out
+    },
+    ast.Between(range) => {
+      let subject = canonical_expr(range.subject, scope)
+      if subject == null { return null }
+      let low = canonical_expr(range.low, scope)
+      if low == null { return null }
+      let high = canonical_expr(range.high, scope)
+      if high == null { return null }
+      let out: ast.Expr? = ast.Between(ast.RangeTest(negated: range.negated, subject: subject ?? ast.Literal(value.SqlNull), low: low ?? ast.Literal(value.SqlNull), high: high ?? ast.Literal(value.SqlNull)))
+      out
+    },
+    ast.In(test) => match test.source {
+      ast.InList(items) => {
+        let subject = canonical_expr(test.subject, scope)
+        if subject == null { return null }
+        let canonical_items = canonical_expr_list(items, scope)
+        if canonical_items == null { return null }
+        let out: ast.Expr? = ast.In(ast.InTest(negated: test.negated, subject: subject ?? ast.Literal(value.SqlNull), source: ast.InList(canonical_items ?? [])))
+        out
+      },
+      else => null,
+    },
+    ast.Collate(inner, _) => canonical_expr(inner, scope),
+    ast.Cast(inner, declared) => {
+      let canonical = canonical_expr(inner, scope)
+      if canonical == null { return null }
+      let out: ast.Expr? = ast.Cast(canonical ?? ast.Literal(value.SqlNull), declared)
+      out
+    },
+    ast.Case(node) => {
+      var subject: ast.Expr? = null
+      if node.subject != null {
+        let canonical = canonical_expr(node.subject ?? ast.Literal(value.SqlNull), scope)
+        if canonical == null { return null }
+        subject = canonical ?? ast.Literal(value.SqlNull)
+      }
+      var arms: List[ast.CaseArm] = []
+      for arm in node.arms {
+        let condition = canonical_expr(arm.condition, scope)
+        if condition == null { return null }
+        let result = canonical_expr(arm.result, scope)
+        if result == null { return null }
+        arms += [ast.CaseArm(condition: condition ?? ast.Literal(value.SqlNull), result: result ?? ast.Literal(value.SqlNull))]
+      }
+      var otherwise: ast.Expr? = null
+      if node.otherwise != null {
+        let canonical = canonical_expr(node.otherwise ?? ast.Literal(value.SqlNull), scope)
+        if canonical == null { return null }
+        otherwise = canonical ?? ast.Literal(value.SqlNull)
+      }
+      let out: ast.Expr? = ast.Case(ast.CaseExpr(subject: subject, arms: arms, otherwise: otherwise))
+      out
+    },
+    ast.Function(call) => {
+      let canonical = canonical_function(call, scope)
+      if canonical == null { return null }
+      let out: ast.Expr? = ast.Function(canonical ?? call)
+      out
+    },
+    ast.RowValue(items) => {
+      let canonical_items = canonical_expr_list(items, scope)
+      if canonical_items == null { return null }
+      let out: ast.Expr? = ast.RowValue(canonical_items ?? [])
+      out
+    },
+    ast.Raise(action, payload) => {
+      var canonical_payload: ast.Expr? = null
+      if payload != null {
+        let canonical = canonical_expr(payload ?? ast.Literal(value.SqlNull), scope)
+        if canonical == null { return null }
+        canonical_payload = canonical ?? ast.Literal(value.SqlNull)
+      }
+      let out: ast.Expr? = ast.Raise(action, canonical_payload)
+      out
+    },
+    else => null,
+  }
+}
+
+pure single_row_values(plan: QueryPlan) -> Bool {
+  if plan.values_rows == null { return false }
+  let rows = plan.values_rows ?? []
+  rows.len() == 1
+}
+
+pure match_order_against_plan(core: ast.Expr, plan: QueryPlan) -> Int? {
+  let simple = simple_output_name(core)
+  if simple != null and !single_row_values(plan) {
+    let name = simple ?? ""
+    var index = 0
+    while index < plan.columns.len() {
+      if ident_eq(plan.columns[index].name, name) {
+        let out: Int? = index
+        return out
+      }
+      index += 1
+    }
+  }
+  let canonical = canonical_expr(core, plan.source_scope)
+  if canonical == null { return null }
+  let left = canonical ?? ast.Literal(value.SqlNull)
+  var position = 0
+  while position < plan.result_exprs.len() and position < plan.columns.len() {
+    let right_canonical = canonical_expr(plan.result_exprs[position], plan.source_scope)
+    if right_canonical != null and grouping.expr_equal(left, right_canonical ?? ast.Literal(value.SqlNull)) {
+      let out: Int? = position
+      return out
+    }
+    position += 1
+  }
+  null
+}
+
+pure match_order_core(core: ast.Expr, plans: List[QueryPlan]) -> Int? {
+  var index = 0
+  while index < plans.len() {
+    let found = match_order_against_plan(core, plans[index])
+    if found != null { return found }
+    index += 1
+  }
+  null
+}
+
+proc compile_compound_order(ctx: CompileContext, plans: List[QueryPlan], columns: List[ColumnMeta], terms: List[ast.OrderTerm]) -> Result[OrderCompiled, failure.DbError] {
+  let width = columns.len()
+  var matches: List[Int] = []
+  var has_collates: List[Bool] = []
+  var collate_names: List[Str?] = []
+  var directions: List[sort.Direction] = []
+  var nulls_orders: List[sort.NullsOrder] = []
+  var term_position = 0
+  for term in terms {
+    let direction = if term.descending { sort.Descending } else { sort.Ascending }
+    let nulls = if term.nulls_first != null {
+      if term.nulls_first ?? false { sort.NullsFirst } else { sort.NullsLast }
+    } else {
+      sort.default_nulls(direction)
+    }
+    let peeled = peel_collates(term.expr)
+    let ordinal = ordinal_value(peeled.core)
+    var matched = -1
+    if ordinal != null {
+      let number = ordinal ?? 0
+      if number < 1 or number > width {
+        let suffix = ordinal_suffix(term_position + 1)
+        let message = f"{term_position + 1}{suffix} ORDER BY term out of range - should be between 1 and {width}"
+        return Err(failure.DbError.Sql(message: message))
+      }
+      matched = number - 1
+    } else {
+      let found = match_order_core(peeled.core, plans)
+      if found != null { matched = found ?? -1 }
+    }
+    matches += [matched]
+    has_collates += [peeled.has_collate]
+    let collate_opt: Str? = if peeled.has_collate { peeled.collation } else { null }
+    collate_names += [collate_opt]
+    directions += [direction]
+    nulls_orders += [nulls]
+    term_position += 1
+  }
+  var unresolved = -1
+  var index = 0
+  while index < matches.len() {
+    if matches[index] < 0 and unresolved < 0 { unresolved = index }
+    index += 1
+  }
+  if unresolved >= 0 {
+    let suffix = ordinal_suffix(unresolved + 1)
+    let message = f"{unresolved + 1}{suffix} ORDER BY term does not match any column in the result set"
+    return Err(failure.DbError.Sql(message: message))
+  }
+  var keys: List[OrderKeyPlan] = []
+  var sort_keys: List[sort.SortKey] = []
+  var last_error: failure.DbError? = null
+  var key_index = 0
+  while key_index < terms.len() {
+    let matched_index = matches[key_index]
+    var collation = value.Binary
+    if matched_index >= 0 and matched_index < columns.len() {
+      collation = columns[matched_index].collation
+    }
+    if has_collates[key_index] {
+      let name = collate_names[key_index] ?? ""
+      match parse_collation(name) {
+        Ok(kind) => { collation = kind },
+        Err(error_value) => { last_error = error_value },
+      }
+    }
+    keys += [OrderKeyPlan(source: OrderOutput(matched_index), collation: collation, direction: directions[key_index], nulls: nulls_orders[key_index])]
+    sort_keys += [sort.SortKey(column: width + key_index, collation: collation, direction: directions[key_index], nulls: nulls_orders[key_index])]
+    key_index += 1
+  }
+  if last_error != null {
+    return Err(last_error ?? failure.DbError.Sql(message: "invalid collation"))
+  }
+  Ok(OrderCompiled(keys: keys, sort_keys: sort_keys, subs: []))
+}
+
+pure compound_op_sql(op: ast.CompoundOp) -> Str {
+  match op {
+    ast.UnionDistinct => "UNION",
+    ast.UnionAll => "UNION ALL",
+    ast.Intersect => "INTERSECT",
+    ast.Except => "EXCEPT",
+  }
+}
+
+proc compile_compound_term(ctx: CompileContext, body: ast.SelectBody) -> Result[QueryPlan, failure.DbError] {
+  let empty = ast.Select(with_clause: null, body: body, order_by: [], limit: null, offset: null)
+  match body {
+    ast.Core(core) => compile_core(ctx, empty, core),
+    ast.Values(rows) => compile_values(ctx, empty, rows),
+    ast.Compound(_, _, _) => Err(failure.DbError.Mismatch(message: "compound term was not flattened")),
+  }
+}
+
+proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundOp, left: ast.SelectBody, right: ast.SelectBody) -> Result[QueryPlan, failure.DbError] {
+  let shape = flatten_compound_body(ast.Compound(op, left, right))
+  if shape.bodies.len() > ctx.limits.compound_terms {
+    return Err(failure.DbError.ResourceLimit(limit: "compound_terms", message: "too many terms in compound SELECT"))
+  }
+  let limits = compile_limits(ctx, select)?
+  var reverse_plans: List[QueryPlan] = []
+  var offset = shape.bodies.len()
+  while offset > 0 {
+    offset -= 1
+    let plan = compile_compound_term(ctx, shape.bodies[offset])?
+    reverse_plans += [plan]
+  }
+  var term_plans: List[QueryPlan] = []
+  var reversed = reverse_plans.len()
+  while reversed > 0 {
+    reversed -= 1
+    term_plans += [reverse_plans[reversed]]
+  }
+  if term_plans.len() == 0 {
+    return Err(failure.DbError.Mismatch(message: "compound has no terms"))
+  }
+  let width = term_plans[0].columns.len()
+  var term_index = 1
+  while term_index < term_plans.len() {
+    if term_plans[term_index].columns.len() != width {
+      if term_plans[term_index].values_rows != null {
+        return Err(failure.DbError.Sql(message: "all VALUES must have the same number of terms"))
+      }
+      let op_index = term_index - 1
+      let op_name = if op_index < shape.ops.len() { compound_op_sql(shape.ops[op_index]) } else { compound_op_sql(op) }
+      let message = "SELECTs to the left and right of " + op_name + " do not have the same number of result columns"
+      return Err(failure.DbError.Sql(message: message))
+    }
+    term_index += 1
+  }
+  var columns: List[ColumnMeta] = []
+  var merged_has: List[Bool] = []
+  var col = 0
+  while col < width {
+    let base = term_plans[0].columns[col]
+    var collation = value.Binary
+    var found = false
+    var term_lookup = 0
+    while term_lookup < term_plans.len() and !found {
+      let candidate = term_plans[term_lookup]
+      if col < candidate.result_has_collation.len() and candidate.result_has_collation[col] and col < candidate.columns.len() {
+        collation = candidate.columns[col].collation
+        found = true
+      }
+      term_lookup += 1
+    }
+    columns += [ColumnMeta(name: base.name, affinity: base.affinity, collation: collation)]
+    merged_has += [found]
+    col += 1
+  }
+  let order = compile_compound_order(ctx, term_plans, columns, select.order_by)?
+  let cap = sort_cap(limits)
+  var members: List[CompoundMember] = [CompoundRoot(term_plans[0])]
+  var member_index = 1
+  while member_index < term_plans.len() {
+    let member_op = if member_index - 1 < shape.ops.len() { shape.ops[member_index - 1] } else { op }
+    members += [CompoundNext(member_op, term_plans[member_index])]
+    member_index += 1
+  }
+  Ok(QueryPlan(
+    columns: columns,
+    output: [],
+    source: PlanNone,
+    source_scope: empty_scope(),
+    source_env: make_env_split(empty_scope()),
+    values_rows: null,
+    filter: null,
+    having: null,
+    group: null,
+    parameter_base: 0,
+    distinct: false,
+    order_keys: order.keys,
+    sort_keys: order.sort_keys,
+    sort_limit: cap,
+    limit: limits.limit,
+    offset: limits.offset,
+    parameters: ctx.parameters,
+    facts: ctx.facts,
+    limits: ctx.limits,
+    max_payload: ctx.max_payload,
+    snapshot: ctx.snapshot,
+    subqueries: [],
+    result_exprs: term_plans[0].result_exprs,
+    result_has_collation: merged_has,
+    compound_members: members,
   ))
 }
 
@@ -2110,7 +2581,7 @@ proc compile_select_with(ctx: CompileContext, select: ast.Select) -> Result[Quer
   match normalized.body {
     ast.Core(core) => compile_core(ctx, normalized, core),
     ast.Values(rows) => compile_values(ctx, normalized, rows),
-    ast.Compound(_, _, _) => Err(failure.DbError.Unsupported(feature: "compound select", message: "compound SELECT is not supported")),
+    ast.Compound(op, left, right) => compile_compound(ctx, normalized, op, left, right),
   }
 }
 
@@ -3857,8 +4328,77 @@ stream execute_values(plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[va
   }
 }
 
+pure compound_term_plans(members: List[CompoundMember]) -> List[QueryPlan] {
+  var out: List[QueryPlan] = []
+  for member in members {
+    match member {
+      CompoundRoot(plan) => out += [plan],
+      CompoundNext(_, plan) => out += [plan],
+    }
+  }
+  out
+}
+
+pure compound_term_ops(members: List[CompoundMember]) -> List[ast.CompoundOp] {
+  var out: List[ast.CompoundOp] = []
+  for member in members {
+    match member {
+      CompoundNext(op, _) => out += [op],
+      else => {},
+    }
+  }
+  out
+}
+
+stream compound_chain(terms: List[QueryPlan], ops: List[ast.CompoundOp], index: Int, collations: List[value.Collation], limits: transaction.Limits, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  if index == 0 {
+    for row in execute_plan(terms[0], outer_scopes, outer_rows) {
+      yield row
+    }
+  } else {
+    let left = compound_chain(terms, ops, index - 1, collations, limits, outer_scopes, outer_rows)
+    let right = execute_plan(terms[index], outer_scopes, outer_rows)
+    let merged = match ops[index - 1] {
+      ast.UnionAll => compound_ops.union_all(left, right, collations),
+      ast.UnionDistinct => compound_ops.union(left, right, collations, limits),
+      ast.Intersect => compound_ops.intersect(left, right, collations, limits),
+      ast.Except => compound_ops.except(left, right, collations, limits),
+    }
+    for row in merged {
+      yield row
+    }
+  }
+}
+
+stream compound_extended_rows(rows: Stream[List[value.Value]], keys: List[OrderKeyPlan]) -> Stream[List[value.Value]] {
+  for row in rows {
+    var extended = row
+    for key in keys {
+      match key.source {
+        OrderOutput(index) => extended += [row[index]],
+        OrderExpression(_) => {},
+      }
+    }
+    yield extended
+  }
+}
+
 proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[Bool, failure.DbError] {
   if plan.limit == 0 { return Ok(false) }
+  if plan.compound_members != null {
+    var found = false
+    let attempt = try {
+      for _row in execute_plan(plan, outer_scopes, outer_rows) {
+        found = true
+        break
+      }
+      Ok(())
+    }
+    match attempt {
+      Ok(_) => { return Ok(found) },
+      Err(error) => { return Err(to_db_error(error)) },
+    }
+  }
   if plan.values_rows != null {
     let rows = plan.values_rows ?? []
     var count = 0
@@ -3924,6 +4464,21 @@ proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
 }
 
 stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+  if plan.compound_members != null {
+    let members = plan.compound_members ?? []
+    let terms = compound_term_plans(members)
+    let ops = compound_term_ops(members)
+    let collations = column_collations(plan)
+    let combined = compound_chain(terms, ops, terms.len() - 1, collations, plan.limits, outer_scopes, outer_rows)
+    if plan.order_keys.len() == 0 {
+      yield @take_rows(combined, plan.offset, plan.limit)
+    } else {
+      let extended = compound_extended_rows(combined, plan.order_keys)
+      let sorted = sort.sort_limit(extended, plan.sort_keys, plan.sort_limit, plan.limits)
+      let stripped = strip_key_rows(sorted, plan.columns.len())
+      yield @take_rows(stripped, plan.offset, plan.limit)
+    }
+  } else {
   let runtime = runtime_of(plan, outer_scopes, outer_rows)
   if plan.values_rows != null {
     yield @execute_values(plan, runtime)
@@ -3976,9 +4531,10 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
       }
     }
   }
+  }
 }
 
-## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.
+## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES, or a UNION, UNION ALL, INTERSECT or EXCEPT compound and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.
 export proc run_select(connection: conn.Connection, select: ast.Select, parameters: List[value.Value]) -> Result[conn.Cursor, failure.DbError] {
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)

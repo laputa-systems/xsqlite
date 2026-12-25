@@ -1346,8 +1346,6 @@ proc main() {
     RefusalCase(sql: "SELECT sum(qty) OVER () FROM items", feature: "window function"),
     RefusalCase(sql: "SELECT qty FROM items WHERE row_number() OVER () = 1", feature: "window function"),
     RefusalCase(sql: "SELECT qty FROM items WINDOW w AS (ORDER BY qty)", feature: "named window"),
-    RefusalCase(sql: "SELECT 1 UNION SELECT 2", feature: "compound select"),
-    RefusalCase(sql: "SELECT 1 UNION ALL SELECT 2", feature: "compound select"),
     RefusalCase(sql: "WITH c AS (SELECT 1) SELECT * FROM c", feature: "common table expression"),
     RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
     RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
