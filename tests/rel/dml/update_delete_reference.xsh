@@ -936,6 +936,9 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     "UPDATE parent SET name = 'p1x' WHERE id = 1",
     "UPDATE refchild SET p = 1 WHERE id = 1",
     "DELETE FROM colref WHERE id = 1",
+    "DELETE FROM trig_t",
+    "DELETE FROM trig_del_other",
+    "DELETE FROM vdel",
   ]
   let ran = run_statements(stats, "ref", odb, connection, compare_statements)?
   stats = ran.stats
@@ -953,11 +956,8 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) DELETE FROM base", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "UPDATE trig_t SET x = 1", feature: "trigger", part: "trig_u"),
-    RefusalCase(sql: "DELETE FROM trig_t", feature: "trigger", part: "trig_d"),
     RefusalCase(sql: "UPDATE trig_upd_only SET x = 1", feature: "trigger", part: "trig_upd_only_u"),
-    RefusalCase(sql: "DELETE FROM trig_del_other", feature: "trigger", part: "trig_del_other_d"),
     RefusalCase(sql: "UPDATE vupd SET a = 1", feature: "trigger", part: "vupd_u"),
-    RefusalCase(sql: "DELETE FROM vdel", feature: "trigger", part: "vdel_d"),
     RefusalCase(sql: "UPDATE partial SET a = 1", feature: "partial index", part: "partial"),
     RefusalCase(sql: "DELETE FROM partial", feature: "partial index", part: "partial"),
     RefusalCase(sql: "UPDATE expr_idx SET a = 1", feature: "expression index", part: "expression"),

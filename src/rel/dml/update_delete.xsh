@@ -9,6 +9,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.rel.dml.conflict as dml_conflict
 use src.rel.dml.foreign_key as foreign_key
 use src.rel.expr as rel_expr
 use src.rel.query.functions as function_dispatch
@@ -1190,83 +1191,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   finish_execution(connection, snapshot, return_names, return_rows, changed, action_changes, connection.last_rowid)
 }
 
-## Applies one parsed DELETE statement to a connection and returns the next connection with its RETURNING cursor. Failed statements return an error without changing the caller's connection or snapshot.
+## Applies one parsed DELETE statement to a connection and returns the next connection with its RETURNING cursor.
 export proc run_delete(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
-  if deletion.with_clause != null {
-    return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
-  }
-  let stmt_now = time.now()
-  let limits = connection.limits
-  let cap = max_payload(limits)
-  let facts_pre = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-  let writable = space.open(connection.snapshot)?
-  let cat = catalog.load_catalog(writable, limits)?
-  let table = resolve_target(cat, deletion.target.table, false)?
-  check_index_hint(deletion.target.hint)?
-  validate_table_indexes(table, cat)?
-  let target_name = if deletion.target.alias != null { deletion.target.alias ?? table.name } else { table.name }
-  let target_scope = table_scope(table, target_name)
-  let returning_scope = table_scope(table, table.name)
-  if deletion.filter != null {
-    let filter = deletion.filter ?? ast.Literal(value.SqlNull)
-    validate_expr(filter, [target_scope])?
-  }
-  var return_plan: ReturnPlanOption = NoReturnPlan
-  var return_names: List[Str] = []
-  if deletion.returning.len() > 0 {
-    let compiled_return = compile_returning(table, returning_scope, deletion.returning)?
-    return_names = compiled_return.names
-    return_plan = HasReturnPlan(compiled_return)
-  }
-  let target_rows = collect_scan_rows(connection.snapshot, table, cap)?
-  var matches: List[TargetMatch] = []
-  for row in target_rows {
-    let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
-    let matched = filter_accepts(deletion.filter, target_scope, old_extended, parameters, facts_pre, limits)?
-    if matched {
-      matches += [TargetMatch(old_rowid: row.rowid, old_values: row.values, source_values: [])]
-    }
-  }
-  var current = writable
-  var changed = 0
-  var return_rows: List[List[value.Value]] = []
-  var changes: List[foreign_key.RowChange] = []
-  for item in matches {
-    let old_rowid = item.old_rowid ?? 0
-    let old_extended = extended_row(item.old_values, item.old_rowid, table.body.without_rowid)
-    changes += [foreign_key.deleted_change(table.name, schema.Row(rowid: item.old_rowid, values: item.old_values))]
-    if table.body.without_rowid {
-      current = delete_without_rowid_row(current, table, item.old_values, limits)?
-      current = delete_without_rowid_indexes(current, table, item.old_values, limits)?
-    } else {
-      current = delete_rowid_row(current, table, old_rowid, limits)?
-      current = delete_rowid_indexes(current, table, item.old_values, old_rowid, limits)?
-    }
-    changed += 1
-    match return_plan {
-      HasReturnPlan(plan) => {
-        return_rows += [eval_returning(plan, returning_scope, old_extended, parameters, facts_pre, limits)?]
-      },
-      NoReturnPlan => {},
-    }
-  }
-  var snapshot = if changed == 0 { connection.snapshot } else { current }
-  var action_changes = 0
-  if connection.foreign_keys {
-    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: matches.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
-      Ok(found) => found,
-      Err(error) => {
-        match error {
-          foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => {
-            let _ = ignored
-            return Err(cause)
-          },
-        }
-      },
-    }
-    snapshot = enforced.snapshot
-    action_changes = enforced.action_changes
-  }
-  finish_execution(connection, snapshot, return_names, return_rows, changed, action_changes, connection.last_rowid)
+  dml_conflict.run_delete(connection, deletion, parameters)
 }

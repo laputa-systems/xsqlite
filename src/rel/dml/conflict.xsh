@@ -10,6 +10,7 @@ use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
 use src.rel.dml.foreign_key as foreign_key
+use src.rel.dml.trigger as trig
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
 use src.rel.query.functions as function_dispatch
@@ -120,20 +121,6 @@ type CompiledAssignment = {targets: List[AssignTarget], expr: ast.Expr}
 type TableSourcePlan = {scope: relation.Scope, rows: List[List[value.Value]]}
 enum SourcePlan { NoSourcePlan, HasSourcePlan(TableSourcePlan) }
 type NewRow = {rowid: Int?, values: List[value.Value], extended: List[value.Value], modified_columns: List[Int], rowid_modified: Bool}
-
-proc check_no_insert_triggers(cat: catalog.Catalog, table_name: Str) -> Result[Unit, failure.DbError] {
-  for {key: ignored, value: trigger} in cat.schema.triggers {
-    match trigger.definition.event {
-      ast.OnInsert => {
-        if ident_eq(trigger.definition.table.name, table_name) {
-          return Err(failure.DbError.Unsupported(feature: "trigger", message: f"trigger {trigger.name} is not supported"))
-        }
-      },
-      else => {},
-    }
-  }
-  Ok(())
-}
 
 proc check_unsupported_objects(cat: catalog.Catalog, table: schema.Table) -> Result[Unit, failure.DbError] {
   for {key: ignored, value: object} in cat.unsupported {
@@ -302,50 +289,72 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
   Ok(ColumnMissing)
 }
 
+proc resolve_column_ref_ctx(reference: ast.ColumnRef, scopes: List[relation.Scope], context: trig.TriggerContext) -> Result[ColumnResolution, failure.DbError] {
+  if context.frame != null {
+    match trig.check_frame_column(context.frame, reference) {
+      Ok(handled) => if handled { return Ok(ColumnFound(0, 0, false)) },
+      Err(error) => return Err(error),
+    }
+  }
+  resolve_column_ref(reference, scopes)
+}
+
+proc with_frame_scopes(scopes: List[relation.Scope], context: trig.TriggerContext) -> List[relation.Scope] {
+  scopes + trig.frame_scopes(context.frame)
+}
+
+proc with_frame_rows(rows: List[List[value.Value]], context: trig.TriggerContext) -> List[List[value.Value]] {
+  rows + trig.frame_rows(context.frame)
+}
+
 proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope]) -> Result[Unit, failure.DbError] {
+  validate_expr_ctx(expr, scopes, trig.no_trigger_context())
+}
+
+proc validate_expr_ctx(expr: ast.Expr, scopes: List[relation.Scope], context: trig.TriggerContext) -> Result[Unit, failure.DbError] {
   match expr {
     ast.Literal(_) => Ok(()),
     ast.Boolean(_) => Ok(()),
     ast.Parameter(_) => Ok(()),
     ast.Column(reference) => {
-      let resolved = resolve_column_ref(reference, scopes)?
+      let resolved = resolve_column_ref_ctx(reference, scopes, context)?
       match resolved {
         ColumnFound(_, _, _) => Ok(()),
         ColumnString => Ok(()),
         ColumnMissing => Err(failure.DbError.Sql(message: "no such column: " + column_display(reference))),
       }
     },
-    ast.Unary(_, inner) => validate_expr(inner, scopes),
+    ast.Unary(_, inner) => validate_expr_ctx(inner, scopes, context),
     ast.Binary(op, left, right) => {
       match op {
         ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
         ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
         else => {
-          validate_expr(left, scopes)?
-          validate_expr(right, scopes)
+          validate_expr_ctx(left, scopes, context)?
+          validate_expr_ctx(right, scopes, context)
         },
       }
     },
     ast.Pattern(test) => {
-      validate_expr(test.subject, scopes)?
-      validate_expr(test.pattern, scopes)?
+      validate_expr_ctx(test.subject, scopes, context)?
+      validate_expr_ctx(test.pattern, scopes, context)?
       if test.escape != null {
         let inner = test.escape ?? ast.Literal(value.SqlNull)
-        validate_expr(inner, scopes)?
+        validate_expr_ctx(inner, scopes, context)?
       }
       Ok(())
     },
     ast.Between(range) => {
-      validate_expr(range.subject, scopes)?
-      validate_expr(range.low, scopes)?
-      validate_expr(range.high, scopes)
+      validate_expr_ctx(range.subject, scopes, context)?
+      validate_expr_ctx(range.low, scopes, context)?
+      validate_expr_ctx(range.high, scopes, context)
     },
     ast.In(test) => {
-      validate_expr(test.subject, scopes)?
+      validate_expr_ctx(test.subject, scopes, context)?
       match test.source {
         ast.InList(items) => {
           for item in items {
-            validate_expr(item, scopes)?
+            validate_expr_ctx(item, scopes, context)?
           }
           Ok(())
         },
@@ -355,34 +364,34 @@ proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope]) -> Result[Unit,
     },
     ast.Collate(inner, name) => {
       let _ = parse_collation(name)?
-      validate_expr(inner, scopes)
+      validate_expr_ctx(inner, scopes, context)
     },
-    ast.Cast(inner, _) => validate_expr(inner, scopes),
+    ast.Cast(inner, _) => validate_expr_ctx(inner, scopes, context),
     ast.Case(node) => {
       if node.subject != null {
         let subject = node.subject ?? ast.Literal(value.SqlNull)
-        validate_expr(subject, scopes)?
+        validate_expr_ctx(subject, scopes, context)?
       }
       for arm in node.arms {
-        validate_expr(arm.condition, scopes)?
-        validate_expr(arm.result, scopes)?
+        validate_expr_ctx(arm.condition, scopes, context)?
+        validate_expr_ctx(arm.result, scopes, context)?
       }
       if node.otherwise != null {
         let other = node.otherwise ?? ast.Literal(value.SqlNull)
-        validate_expr(other, scopes)?
+        validate_expr_ctx(other, scopes, context)?
       }
       Ok(())
     },
     ast.Function(call) => {
       for arg in call.args {
-        validate_expr(arg, scopes)?
+        validate_expr_ctx(arg, scopes, context)?
       }
       for term in call.order_by {
-        validate_expr(term.expr, scopes)?
+        validate_expr_ctx(term.expr, scopes, context)?
       }
       if call.filter != null {
         let filter = call.filter ?? ast.Literal(value.SqlNull)
-        validate_expr(filter, scopes)?
+        validate_expr_ctx(filter, scopes, context)?
       }
       let _ = function_dispatch.check_call(call.name, call.args.len(), call.star, call.distinct, call.order_by.len() > 0, call.filter != null, call.over != null)?
       Ok(())
@@ -391,7 +400,7 @@ proc validate_expr(expr: ast.Expr, scopes: List[relation.Scope]) -> Result[Unit,
     ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
     ast.RowValue(items) => {
       for item in items {
-        validate_expr(item, scopes)?
+        validate_expr_ctx(item, scopes, context)?
       }
       Ok(())
     },
@@ -474,6 +483,13 @@ proc evaluate_default(column: schema.Column, facts: relation.Facts, parameters: 
 }
 
 pure contains_int(items: List[Int], target: Int) -> Bool {
+  for item in items {
+    if item == target { return true }
+  }
+  false
+}
+
+pure contains_str(items: List[Str], target: Str) -> Bool {
   for item in items {
     if item == target { return true }
   }
@@ -840,22 +856,6 @@ stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Val
   }
 }
 
-proc check_target_triggers(cat: catalog.Catalog, table_name: Str, is_update: Bool) -> Result[Unit, failure.DbError] {
-  for {key: ignored, value: trigger} in cat.schema.triggers {
-    if ident_eq(trigger.definition.table.name, table_name) {
-      let fires = match trigger.definition.event {
-        ast.OnInsert => false,
-        ast.OnDelete => !is_update,
-        ast.OnUpdate(_) => is_update,
-      }
-      if fires {
-        return Err(failure.DbError.Unsupported(feature: "trigger", message: f"trigger {trigger.name} is not supported"))
-      }
-    }
-  }
-  Ok(())
-}
-
 proc resolve_target(cat: catalog.Catalog, name: ast.TableName) -> Result[schema.Table, failure.DbError] {
   let schema_name = name.schema
   if schema_name != null and !ident_eq(schema_name ?? "", "main") {
@@ -868,7 +868,6 @@ proc resolve_target(cat: catalog.Catalog, name: ast.TableName) -> Result[schema.
   match cat.unsupported.get(key) {
     Ok(object) => {
       if object.kind == "view" {
-        check_no_insert_triggers(cat, object.name)?
         return Err(failure.DbError.Sql(message: f"cannot modify {object.name} because it is a view"))
       }
       if object.kind == "table" {
@@ -878,15 +877,11 @@ proc resolve_target(cat: catalog.Catalog, name: ast.TableName) -> Result[schema.
     Err(_) => {},
   }
   match cat.schema.tables.get(key) {
-    Ok(table) => {
-      check_no_insert_triggers(cat, table.name)?
-      return Ok(table)
-    },
+    Ok(table) => { return Ok(table) },
     Err(_) => {},
   }
   match cat.schema.views.get(key) {
     Ok(view) => {
-      check_no_insert_triggers(cat, view.name)?
       return Err(failure.DbError.Sql(message: f"cannot modify {view.name} because it is a view"))
     },
     Err(_) => {},
@@ -908,7 +903,6 @@ proc resolve_update_target(cat: catalog.Catalog, name: ast.TableName, is_update:
   match cat.unsupported.get(key) {
     Ok(object) => {
       if object.kind == "view" {
-        check_target_triggers(cat, object.name, is_update)?
         return Err(failure.DbError.Sql(message: f"cannot modify {object.name} because it is a view"))
       }
       if object.kind == "table" {
@@ -918,15 +912,11 @@ proc resolve_update_target(cat: catalog.Catalog, name: ast.TableName, is_update:
     Err(_) => {},
   }
   match cat.schema.tables.get(key) {
-    Ok(table) => {
-      check_target_triggers(cat, table.name, is_update)?
-      return Ok(table)
-    },
+    Ok(table) => { return Ok(table) },
     Err(_) => {},
   }
   match cat.schema.views.get(key) {
     Ok(view) => {
-      check_target_triggers(cat, view.name, is_update)?
       return Err(failure.DbError.Sql(message: f"cannot modify {view.name} because it is a view"))
     },
     Err(_) => {},
@@ -1075,7 +1065,7 @@ proc resolve_update_source(snapshot: cpage.Snapshot, cat: catalog.Catalog, sourc
   }
 }
 
-proc compile_assignments(table: schema.Table, target_scope: relation.Scope, assignments: List[ast.Assignment], expr_scope: relation.Scope) -> Result[List[CompiledAssignment], failure.DbError] {
+proc compile_assignments(table: schema.Table, target_scope: relation.Scope, assignments: List[ast.Assignment], expr_scope: relation.Scope, context: trig.TriggerContext) -> Result[List[CompiledAssignment], failure.DbError] {
   var out: List[CompiledAssignment] = []
   for assignment in assignments {
     let count = assignment.columns.len()
@@ -1101,7 +1091,7 @@ proc compile_assignments(table: schema.Table, target_scope: relation.Scope, assi
         },
       }
     }
-    validate_expr(assignment.expr, [expr_scope])?
+    validate_expr_ctx(assignment.expr, [expr_scope], context)?
     match assignment.expr {
       ast.RowValue(items) => {
         if count == 1 {
@@ -1714,7 +1704,7 @@ proc resolve_target_specs(upsert: ast.Upsert, table: schema.Table) -> Result[Lis
   Ok(specs)
 }
 
-proc compile_upsert_assignments(table: schema.Table, target_scope: relation.Scope, expr_scopes: List[relation.Scope], assignments: List[ast.Assignment]) -> Result[List[CompiledAssignment], failure.DbError] {
+proc compile_upsert_assignments(table: schema.Table, target_scope: relation.Scope, expr_scopes: List[relation.Scope], assignments: List[ast.Assignment], context: trig.TriggerContext) -> Result[List[CompiledAssignment], failure.DbError] {
   var out: List[CompiledAssignment] = []
   for assignment in assignments {
     let count = assignment.columns.len()
@@ -1736,7 +1726,7 @@ proc compile_upsert_assignments(table: schema.Table, target_scope: relation.Scop
         ColumnMissing  => { return Err(failure.DbError.Sql(message: "no such column: " + column_display(reference))) },
       }
     }
-    validate_expr(assignment.expr, expr_scopes)?
+    validate_expr_ctx(assignment.expr, expr_scopes, context)?
     match assignment.expr {
       ast.RowValue(items) => {
         if count == 1 {
@@ -1757,7 +1747,7 @@ proc compile_upsert_assignments(table: schema.Table, target_scope: relation.Scop
   Ok(out)
 }
 
-proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scope: relation.Scope, excluded: relation.Scope) -> Result[List[CompiledUpsert], failure.DbError] {
+proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scope: relation.Scope, excluded: relation.Scope, context: trig.TriggerContext) -> Result[List[CompiledUpsert], failure.DbError] {
   let expr_scopes = [target_scope, excluded]
   var out: List[CompiledUpsert] = []
   for upsert in upserts {
@@ -1789,11 +1779,11 @@ proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scop
     var assignments: List[CompiledAssignment]? = null
     if upsert.assignments != null {
       let listed = upsert.assignments ?? []
-      assignments = compile_upsert_assignments(table, target_scope, expr_scopes, listed)?
+      assignments = compile_upsert_assignments(table, target_scope, expr_scopes, listed, context)?
     }
     if upsert.filter != null {
       let filter = upsert.filter ?? ast.Literal(value.SqlNull)
-      validate_expr(filter, expr_scopes)?
+      validate_expr_ctx(filter, expr_scopes, context)?
     }
     out += [CompiledUpsert(targets: targets, wildcard: wildcard, assignments: assignments, filter: upsert.filter)]
   }
@@ -1893,7 +1883,7 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
   Ok(RowUpdated(UpdatedRow(snapshot: current, extended: final_extended, old_row: old_row, new_row: final_row, modified_columns: new_row.modified_columns, rowid_modified: new_row.rowid_modified, replaced: pending)))
 }
 
-proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
+proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
   var excluded_base = clone_values(row_values)
   if ref_is_rowid {
     excluded_base = clone_values(raw_values)
@@ -1919,8 +1909,8 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
   } else {
     clone_values(existing.values)
   }
-  let scopes = [target_scope, excluded_scope]
-  let rows = [old_extended, excluded_extended]
+  let scopes = with_frame_scopes([target_scope, excluded_scope], context)
+  let rows = with_frame_rows([old_extended, excluded_extended], context)
   if upsert.filter != null {
     let filter = upsert.filter ?? ast.Literal(value.SqlNull)
     let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
@@ -1945,7 +1935,7 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
   }
 }
 
-proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
+proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
   var values = clone_values(row_values_in)
   var raw = clone_values(raw_values_in)
   match resolve_not_null(table, pk_columns, values, raw, statement_conflict, facts, parameters, limits)? {
@@ -1987,7 +1977,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
           if uses_rowid {
             let conflict = find_rowid_conflict(snapshot_in, table, rowid_value, facts, parameters, limits, max_payload)?
             if conflict != null {
-              return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+              return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, context)
             }
           }
         },
@@ -1995,7 +1985,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
           let index = table.indexes[position]
           let conflict = find_index_conflict(snapshot_in, table, index, values, facts, parameters, limits, max_payload)?
           if conflict != null {
-            return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+            return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, context)
           }
         },
       }
@@ -2013,7 +2003,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
     if conflict != null {
       let hit = conflict ?? schema.Row(rowid: 0, values: [])
       if wildcard_upsert != null {
-        return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+        return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, context)
       }
       let action = effective_conflict(statement_conflict, rowid_conflict_clause(table))
       let error = rowid_conflict_error(table)
@@ -2041,7 +2031,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
       if conflict != null {
         let hit = conflict ?? schema.Row(rowid: 0, values: [])
         if wildcard_upsert != null {
-          return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload)
+          return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, context)
         }
         let action = effective_conflict(statement_conflict, index_conflict_clause(table, i, origins))
         let error = unique_conflict_error(table, index, origins)
@@ -2126,15 +2116,66 @@ proc sequence_pending(seq_present: Bool, seq_value: Int, seq_old: Int) -> Bool {
   !seq_present or seq_value > seq_old
 }
 
-## Applies one parsed INSERT statement with conflict clauses and upserts to a connection, returning the next connection and its RETURNING cursor. Constraint failures return DmlFailure carrying the connection that SQLite leaves behind: FAIL keeps rows changed before the violation, ROLLBACK rolls back the transaction, ABORT and validation errors leave the snapshot unchanged.
-export proc run_insert(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+proc trigger_connection(connection: conn.Connection, snapshot: cpage.Snapshot, last_rowid: Int, total_changes: Int) -> conn.Connection {
+  conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: connection.changes, total_changes: total_changes, pragmas: connection.pragmas)
+}
+
+proc outer_stop(base: conn.Connection, stop: trig.DmlStop, modified: Int, live_last_rowid: Int) -> trig.DmlStop {
+  match stop.action {
+    trig.StopAbort => {
+      var next = abort_connection(base, live_last_rowid)
+      next.total_changes = stop.connection.total_changes
+      trig.DmlStop(action: trig.StopAbort, connection: next, cause: stop.cause)
+    },
+    trig.StopFail => {
+      var partial = stop.connection
+      partial.last_rowid = live_last_rowid
+      partial.changes = modified
+      partial.total_changes = stop.connection.total_changes + modified
+      trig.DmlStop(action: trig.StopFail, connection: partial, cause: stop.cause)
+    },
+    trig.StopRollback => {
+      var next = rolled_back_connection(base, live_last_rowid)
+      next.total_changes = stop.connection.total_changes
+      trig.DmlStop(action: trig.StopRollback, connection: next, cause: stop.cause)
+    },
+  }
+}
+
+proc host_insert_rows(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
+  run_insert_core(connection, insert, parameters, context)
+}
+
+proc host_update_rows(connection: conn.Connection, update: ast.Update, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
+  run_update_core(connection, update, parameters, context)
+}
+
+proc host_delete_rows(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
+  run_delete_core(connection, deletion, parameters, context)
+}
+
+proc trigger_host() -> trig.TriggerHost {
+  trig.TriggerHost(insert_rows: host_insert_rows, update_rows: host_update_rows, delete_rows: host_delete_rows)
+}
+
+pure column_names_for_positions(table: schema.Table, positions: List[Int]) -> List[Str] {
+  var out: List[Str] = []
+  for position in positions {
+    if position >= 0 and position < table.columns.len() {
+      out += [table.columns[position].definition.name]
+    }
+  }
+  out
+}
+
+proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
   if insert.with_clause != null {
-    return Err(make_failure(connection, failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
   }
   match insert.source {
     ast.InsertDefaults => {
       if insert.upserts.len() > 0 {
-        return Err(make_failure(connection, failure.DbError.Sql(message: "near \"ON\": syntax error")))
+        return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: "near \"ON\": syntax error")))
       }
     },
     else => {},
@@ -2145,44 +2186,47 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   let facts_pre = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
   let writable = match space.open(connection.snapshot) {
     Ok(snapshot) => snapshot,
-    Err(error)  => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   let cat = match catalog.load_catalog(writable, limits) {
     Ok(loaded) => loaded,
-    Err(error)  => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let schema_name = insert.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(insert.table.name)) {
+      Ok(view) => {
+        return trig.view_insert(trigger_host(), connection, cat, view, insert, parameters, context, limits)
+      },
+      Err(_) => {},
+    }
   }
   let table = match resolve_target(cat, insert.table) {
     Ok(found) => found,
-    Err(error)  => { return Err(make_failure(connection, error)) },
-  }
-  if insert.upserts.len() > 0 {
-    match check_target_triggers(cat, table.name, true) {
-      Ok(_) => {},
-      Err(error)  => { return Err(make_failure(connection, error)) },
-    }
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   match validate_table_indexes(table, cat) {
     Ok(_) => {},
-    Err(error)  => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   let mapping = match build_column_mapping(table, insert.columns) {
-    Ok(mapping) => mapping,
-    Err(error)  => { return Err(make_failure(connection, error)) },
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   let check_scope = table_scope(table, table.name)
   let target_name = if insert.alias != null { insert.alias ?? table.name } else { table.name }
   let upsert_scope = table_scope(table, target_name)
   let excluded_scope = table_scope(table, "excluded")
-  let compiled_upserts = match compile_upserts(insert.upserts, table, upsert_scope, excluded_scope) {
+  let compiled_upserts = match compile_upserts(insert.upserts, table, upsert_scope, excluded_scope, context) {
     Ok(compiled) => compiled,
-    Err(error)  => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   var return_plan: ReturnPlanOption = NoReturnPlan
   var return_names: List[Str] = []
   if insert.returning.len() > 0 {
     let compiled_return = match compile_returning(table, check_scope, insert.returning) {
       Ok(plan) => plan,
-      Err(error)  => { return Err(make_failure(connection, error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
     return_names = compiled_return.names
     return_plan = HasReturnPlan(compiled_return)
@@ -2192,40 +2236,67 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   match insert.source {
     ast.InsertDefaults => {
       if insert.columns.len() > 0 {
-        return Err(make_failure(connection, failure.DbError.Sql(message: f"0 values for {insert.columns.len()} columns")))
+        return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"0 values for {insert.columns.len()} columns")))
       }
       defaults_row = true
       source_rows += [[]]
     },
     ast.InsertSelect(select) => {
-      let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
-      let cursor = match query.run_select(source_connection, select, parameters) {
-        Ok(cursor) => cursor,
-        Err(error)  => { return Err(make_failure(connection, error)) },
-      }
-      let actual = cursor.columns.len()
-      let expected = if insert.columns.len() > 0 { insert.columns.len() } else { table.columns.len() }
-      if actual != expected {
-        if insert.columns.len() > 0 {
-          return Err(make_failure(connection, failure.DbError.Sql(message: f"{actual} values for {expected} columns")))
+      if context.frame != null {
+        let frame = context.frame ?? trig.make_frame(table, false, [], false, [])
+        source_rows = match trig.eval_insert_source_rows(connection, select, frame, limits) {
+          Ok(rows) => rows,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
         }
-        return Err(make_failure(connection, failure.DbError.Sql(message: f"table {table.name} has {expected} columns but {actual} values were supplied")))
-      }
-      source_rows = match collect_value_rows(cursor.rows) {
-        Ok(rows) => rows,
-        Err(error)  => { return Err(make_failure(connection, error)) },
+        let expected = if insert.columns.len() > 0 { insert.columns.len() } else { table.columns.len() }
+        for row in source_rows {
+          if row.len() != expected {
+            if insert.columns.len() > 0 {
+              return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"{row.len()} values for {expected} columns")))
+            }
+            return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"table {table.name} has {expected} columns but {row.len()} values were supplied")))
+          }
+        }
+      } else {
+        let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
+        let cursor = match query.run_select(source_connection, select, parameters) {
+          Ok(found) => found,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+        }
+        let actual = cursor.columns.len()
+        let expected = if insert.columns.len() > 0 { insert.columns.len() } else { table.columns.len() }
+        if actual != expected {
+          if insert.columns.len() > 0 {
+            return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"{actual} values for {expected} columns")))
+          }
+          return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"table {table.name} has {expected} columns but {actual} values were supplied")))
+        }
+        source_rows = match collect_value_rows(cursor.rows) {
+          Ok(rows) => rows,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+        }
       }
     },
   }
+  let before_insert = match trig.triggers_for(writable, cat, table.name, ast.Before, ast.OnInsert, limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let after_insert = match trig.triggers_for(writable, cat, table.name, ast.After, ast.OnInsert, limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let host = trigger_host()
   let origins = cat.origins
   let pk_columns = primary_key_columns(table, origins)
   var current = writable
+  var body_total = connection.total_changes
   var max_present = false
   var max_rowid = 0
   if !table.body.without_rowid {
     let maybe_max = match max_existing_rowid(current, table.root_page, cap) {
       Ok(found) => found,
-      Err(error)  => { return Err(make_failure(connection, error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
     if maybe_max != null {
       max_present = true
@@ -2239,8 +2310,8 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   var seq_value = 0
   if autoinc {
     let loaded = match load_sequence(current, cat, table.name, cap) {
-      Ok(loaded) => loaded,
-      Err(error)  => { return Err(make_failure(connection, error)) },
+      Ok(found) => found,
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
     seq_present = loaded.present
     seq_rowid = loaded.rowid
@@ -2251,6 +2322,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   var last_rowid = connection.last_rowid
   var return_rows: List[List[value.Value]] = []
   var changes: List[foreign_key.RowChange] = []
+  let uses_rowid = !table.body.without_rowid
   for source_row in source_rows {
     var raw_values: List[value.Value] = []
     var j = 0
@@ -2261,7 +2333,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       } else if defaults_row or mapping.column_sources[j] < 0 {
         let raw_default = match evaluate_default(column, facts_pre, parameters, limits) {
           Ok(found) => found,
-          Err(error) => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
         }
         raw_values += [raw_default]
       } else {
@@ -2269,7 +2341,6 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       }
       j += 1
     }
-    let uses_rowid = !table.body.without_rowid
     var rowid_value = 0
     var explicit_rowid = false
     var chosen_auto = false
@@ -2286,20 +2357,20 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
           explicit_rowid = true
           rowid_value = number
         },
-        else  => { return Err(make_failure(abort_connection(connection, last_rowid), failure.DbError.Mismatch(message: "datatype mismatch"))) },
+        else => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: failure.DbError.Mismatch(message: "datatype mismatch"))) },
       }
       if !explicit_rowid {
         if autoinc {
           let chosen = match choose_autoincrement_rowid(max_present, max_rowid, seq_value) {
-            Ok(value_found) => value_found,
-            Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+            Ok(found) => found,
+            Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
           }
           rowid_value = chosen
           chosen_auto = true
         } else {
           let chosen = match choose_plain_rowid(current, table.root_page, max_present, max_rowid, cap) {
-            Ok(value_found) => value_found,
-            Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+            Ok(found) => found,
+            Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
           }
           rowid_value = chosen
         }
@@ -2322,9 +2393,30 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
         if rowid_value > tentative_seq { tentative_seq = rowid_value }
       }
     }
-    let resolution = match resolve_insert_candidate(current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap) {
+    if before_insert.len() > 0 {
+      var before_values = clone_values(row_values)
+      var before_rowid = rowid_value
+      if uses_rowid and !explicit_rowid {
+        before_rowid = -1
+        if table.rowid_alias != null {
+          before_values[table.rowid_alias ?? 0] = value.SqlInt(-1)
+        }
+      }
+      let before_extended = if uses_rowid { extended_row(before_values, before_rowid, false) } else { clone_values(before_values) }
+      let frame = trig.make_frame(table, true, before_extended, false, [])
+      let trig_conn = trigger_connection(connection, current, last_rowid, body_total)
+      match trig.run_triggers(host, trig_conn, before_insert, frame, context, limits) {
+        Ok(run_result) => {
+          current = run_result.connection.snapshot
+          body_total = run_result.connection.total_changes
+          if run_result.skip { continue }
+        },
+        Err(stop) => { return Err(outer_stop(connection, stop, modified, last_rowid)) },
+      }
+    }
+    let resolution = match resolve_insert_candidate(current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap, context) {
       Ok(found) => found,
-      Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
     }
     match resolution {
       RowInserted(written) => {
@@ -2354,11 +2446,22 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
             let ret_facts = relation.Facts(last_rowid: if uses_rowid { written.rowid ?? connection.last_rowid } else { connection.last_rowid }, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
             let out_row = match eval_returning(plan, check_scope, written.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
-              Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+              Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
             return_rows += [out_row]
           },
           NoReturnPlan => {},
+        }
+        if after_insert.len() > 0 {
+          let frame = trig.make_frame(table, true, written.extended, false, [])
+          let trig_conn = trigger_connection(connection, current, last_rowid, body_total)
+          match trig.run_triggers(host, trig_conn, after_insert, frame, context, limits) {
+            Ok(run_result) => {
+              current = run_result.connection.snapshot
+              body_total = run_result.connection.total_changes
+            },
+            Err(stop) => { return Err(outer_stop(connection, stop, modified, last_rowid)) },
+          }
         }
       },
       RowUpdated(updated) => {
@@ -2376,11 +2479,44 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
             let ret_facts = relation.Facts(last_rowid: last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
             let out_row = match eval_returning(plan, check_scope, updated.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
-              Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+              Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
             return_rows += [out_row]
           },
           NoReturnPlan => {},
+        }
+        let assigned_names = column_names_for_positions(table, updated.modified_columns)
+        let before_update = match trig.triggers_for(current, cat, table.name, ast.Before, ast.OnUpdate(assigned_names), limits) {
+          Ok(found) => found,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
+        }
+        let after_update = match trig.triggers_for(current, cat, table.name, ast.After, ast.OnUpdate(assigned_names), limits) {
+          Ok(found) => found,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
+        }
+        if before_update.len() > 0 or after_update.len() > 0 {
+          let old_extended = if uses_rowid { extended_row(updated.old_row.values, updated.old_row.rowid, false) } else { clone_values(updated.old_row.values) }
+          let frame = trig.make_frame(table, true, updated.extended, true, old_extended)
+          if before_update.len() > 0 {
+            let trig_conn = trigger_connection(connection, current, last_rowid, body_total)
+            match trig.run_triggers(host, trig_conn, before_update, frame, context, limits) {
+              Ok(run_result) => {
+                current = run_result.connection.snapshot
+                body_total = run_result.connection.total_changes
+              },
+              Err(stop) => { return Err(outer_stop(connection, stop, modified, last_rowid)) },
+            }
+          }
+          if after_update.len() > 0 {
+            let trig_conn = trigger_connection(connection, current, last_rowid, body_total)
+            match trig.run_triggers(host, trig_conn, after_update, frame, context, limits) {
+              Ok(run_result) => {
+                current = run_result.connection.snapshot
+                body_total = run_result.connection.total_changes
+              },
+              Err(stop) => { return Err(outer_stop(connection, stop, modified, last_rowid)) },
+            }
+          }
         }
       },
       RowSkipped => {
@@ -2390,13 +2526,15 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       },
       RowFailed(stop) => {
         let failed = fail_snapshot_connection(connection, current, modified, last_rowid)
-        return Err(make_failure(failed, stop.error))
+        var partial = failed
+        partial.total_changes = body_total + modified
+        return Err(trig.DmlStop(action: trig.StopFail, connection: partial, cause: stop.error))
       },
       RowAborted(stop) => {
-        return Err(make_failure(abort_connection(connection, last_rowid), stop.error))
+        return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: stop.error))
       },
       RowRolledBack(stop) => {
-        return Err(make_failure(rolled_back_connection(connection, last_rowid), stop.error))
+        return Err(trig.DmlStop(action: trig.StopRollback, connection: rolled_back_connection(connection, last_rowid), cause: stop.error))
       },
     }
   }
@@ -2405,7 +2543,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
     if seq_present { existing_rowid = seq_rowid }
     current = match write_sequence(current, cat, table.name, existing_rowid, seq_value, limits, cap) {
       Ok(snapshot) => snapshot,
-      Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
     }
   }
   var action_changes = 0
@@ -2413,11 +2551,11 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
     let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
-      Err(error)  => {
+      Err(error) => {
         match error {
           foreign_key.FkEnforcementError.Rejected {cause, deferred_commit} => {
             let keep_rowid = if deferred_commit { last_rowid } else { connection.last_rowid }
-            return Err(make_failure(abort_connection(connection, keep_rowid), cause))
+            return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, keep_rowid), cause: cause))
           },
         }
       },
@@ -2425,23 +2563,30 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
     current = enforced.snapshot
     action_changes = enforced.action_changes
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: connection.total_changes + modified + action_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: body_total + modified + action_changes, pragmas: connection.pragmas)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
 
-proc filter_accepts(filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[Bool, failure.DbError] {
+## Applies one parsed INSERT statement with conflict clauses and upserts to a connection, returning the next connection and its RETURNING cursor. Constraint failures return DmlFailure carrying the connection that SQLite leaves behind: FAIL keeps rows changed before the violation, ROLLBACK rolls back the transaction, ABORT and validation errors leave the snapshot unchanged.
+export proc run_insert(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+  match run_insert_core(connection, insert, parameters, trig.no_trigger_context()) {
+    Ok(execution) => Ok(execution),
+    Err(stop) => Err(DmlFailure.Failed(connection: stop.connection, cause: stop.cause)),
+  }
+}
+
+proc filter_accepts(filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext) -> Result[Bool, failure.DbError] {
   if filter == null { return Ok(true) }
   let expr = filter ?? ast.Literal(value.SqlNull)
-  let env = relation.Env(scopes: [scope], rows: [row], parameters: parameters, facts: facts, limits: limits)
+  let env = relation.Env(scopes: with_frame_scopes([scope], context), rows: with_frame_rows([row], context), parameters: parameters, facts: facts, limits: limits)
   let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
   Ok(arithmetic.truth_of(operand.value) == value.IsTrue)
 }
 
-## Applies one parsed UPDATE statement with conflict clauses over the initial set of matched row identifiers: conflicting REPLACE deletions and rowid moves let a later identifier address the row now at that position, matching SQLite. Constraint failures return DmlFailure with the connection SQLite leaves behind.
-export proc run_update(connection: conn.Connection, update: ast.Update, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+proc run_update_core(connection: conn.Connection, update: ast.Update, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
   if update.with_clause != null {
-    return Err(make_failure(connection, failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
   }
   let stmt_now = time.now()
   let limits = connection.limits
@@ -2449,23 +2594,32 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   let facts_pre = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
   let writable = match space.open(connection.snapshot) {
     Ok(snapshot) => snapshot,
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   let cat = match catalog.load_catalog(writable, limits) {
     Ok(loaded) => loaded,
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let schema_name = update.target.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(update.target.table.name)) {
+      Ok(view) => {
+        return trig.view_update(trigger_host(), connection, cat, view, update, parameters, context, limits)
+      },
+      Err(_) => {},
+    }
   }
   let table = match resolve_update_target(cat, update.target.table, true) {
     Ok(found) => found,
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   match check_index_hint(update.target.hint) {
     Ok(_) => {},
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   match validate_table_indexes(table, cat) {
     Ok(_) => {},
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   let target_name = if update.target.alias != null { update.target.alias ?? table.name } else { table.name }
   let target_scope = table_scope(table, target_name)
@@ -2473,7 +2627,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   let check_scope = table_scope(table, table.name)
   let source_plan = match resolve_update_source(connection.snapshot, cat, update.source, cap) {
     Ok(plan) => plan,
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   var combined_scope = target_scope
   match source_plan {
@@ -2484,24 +2638,32 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   }
   if update.filter != null {
     let filter = update.filter ?? ast.Literal(value.SqlNull)
-    match validate_expr(filter, [combined_scope]) {
+    match validate_expr_ctx(filter, [combined_scope], context) {
       Ok(_) => {},
-      Err(error) => { return Err(make_failure(connection, error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
   }
-  let compiled = match compile_assignments(table, target_scope, update.assignments, combined_scope) {
-    Ok(compiled) => compiled,
-    Err(error) => { return Err(make_failure(connection, error)) },
+  let compiled = match compile_assignments(table, target_scope, update.assignments, combined_scope, context) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   var return_plan: ReturnPlanOption = NoReturnPlan
   var return_names: List[Str] = []
   if update.returning.len() > 0 {
     let compiled_return = match compile_returning(table, returning_scope, update.returning) {
       Ok(plan) => plan,
-      Err(error) => { return Err(make_failure(connection, error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
     return_names = compiled_return.names
     return_plan = HasReturnPlan(compiled_return)
+  }
+  var assigned_names: List[Str] = []
+  for assignment in update.assignments {
+    for name in assignment.columns {
+      if !contains_str(assigned_names, ascii_fold(name)) {
+        assigned_names += [name]
+      }
+    }
   }
   var touch_columns: List[Int] = []
   var touch_rowid_modified = false
@@ -2520,19 +2682,28 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
       }
     }
   }
+  let before_update = match trig.triggers_for(writable, cat, table.name, ast.Before, ast.OnUpdate(assigned_names), limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let after_update = match trig.triggers_for(writable, cat, table.name, ast.After, ast.OnUpdate(assigned_names), limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let host = trigger_host()
   let origins = cat.origins
   let pk_columns = primary_key_columns(table, origins)
   var primary_positions: List[Int] = []
   if table.body.without_rowid {
     let primary = match find_synthetic_primary(table) {
       Ok(found) => found,
-      Err(error) => { return Err(make_failure(connection, error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
     primary_positions = primary_key_positions(primary)
   }
   let target_rows = match collect_scan_rows(connection.snapshot, table, cap) {
     Ok(rows) => rows,
-    Err(error) => { return Err(make_failure(connection, error)) },
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
   var refs: List[UpdateTargetRef] = []
   for row in target_rows {
@@ -2541,18 +2712,18 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     var matched_source: List[value.Value] = []
     match source_plan {
       NoSourcePlan => {
-        let accepted = match filter_accepts(update.filter, combined_scope, old_extended, parameters, facts_pre, limits) {
+        let accepted = match filter_accepts(update.filter, combined_scope, old_extended, parameters, facts_pre, limits, context) {
           Ok(found) => found,
-          Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
         }
         matched = accepted
       },
       HasSourcePlan(plan) => {
         for source_row in plan.rows {
           let combined_row = old_extended + source_row
-          let accepted = match filter_accepts(update.filter, combined_scope, combined_row, parameters, facts_pre, limits) {
+          let accepted = match filter_accepts(update.filter, combined_scope, combined_row, parameters, facts_pre, limits, context) {
             Ok(found) => found,
-            Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+            Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
           }
           if accepted {
             matched = true
@@ -2570,23 +2741,24 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     }
   }
   var current = writable
+  var touched = false
   var changed = 0
+  var body_total = connection.total_changes
   var return_rows: List[List[value.Value]] = []
   var changes: List[foreign_key.RowChange] = []
   for ref in refs {
-    let row_base = current
     var found_row: schema.Row? = null
     if !table.body.without_rowid {
       let rowid = ref.rowid ?? 0
       let decoded = match decode_table_row(current, table, rowid, facts_pre, parameters, limits, cap) {
         Ok(found) => found,
-        Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
       found_row = decoded
     } else {
       let decoded = match find_without_rowid_row(current, table, ref.pk_values, facts_pre, parameters, limits, cap) {
         Ok(found) => found,
-        Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
       found_row = decoded
     }
@@ -2594,14 +2766,28 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     let old_row = found_row ?? schema.Row(rowid: ref.rowid, values: [])
     let old_extended = extended_row(old_row.values, old_row.rowid, table.body.without_rowid)
     let combined_row = old_extended + ref.source_values
-    let env = relation.Env(scopes: [combined_scope], rows: [combined_row], parameters: parameters, facts: facts_pre, limits: limits)
+    let env = relation.Env(scopes: with_frame_scopes([combined_scope], context), rows: with_frame_rows([combined_row], context), parameters: parameters, facts: facts_pre, limits: limits)
     let new_row = match apply_assignments(table, compiled, old_row.values, old_row.rowid, env) {
       Ok(computed) => computed,
-      Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
     }
+    if before_update.len() > 0 {
+      let frame = trig.make_frame(table, true, new_row.extended, true, old_extended)
+      let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
+      touched = true
+      match trig.run_triggers(host, trig_conn, before_update, frame, context, limits) {
+        Ok(run_result) => {
+          current = run_result.connection.snapshot
+          body_total = run_result.connection.total_changes
+          if run_result.skip { continue }
+        },
+        Err(stop) => { return Err(outer_stop(connection, stop, changed, connection.last_rowid)) },
+      }
+    }
+    let row_base = current
     let resolution = match resolve_update_row(current, table, origins, pk_columns, old_row, new_row, update.conflict, check_scope, facts_pre, parameters, limits, cap) {
       Ok(found) => found,
-      Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
     }
     match resolution {
       RowUpdated(updated) => {
@@ -2615,23 +2801,38 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
           HasReturnPlan(plan) => {
             let out_row = match eval_returning(plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
               Ok(row) => row,
-              Err(error) => { return Err(make_failure(abort_connection(connection, connection.last_rowid), error)) },
+              Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
             }
             return_rows += [out_row]
           },
           NoReturnPlan => {},
         }
+        if after_update.len() > 0 {
+          let old_frame_extended = if table.body.without_rowid { clone_values(updated.old_row.values) } else { extended_row(updated.old_row.values, updated.old_row.rowid, false) }
+          let frame = trig.make_frame(table, true, updated.extended, true, old_frame_extended)
+          let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
+          touched = true
+          match trig.run_triggers(host, trig_conn, after_update, frame, context, limits) {
+            Ok(run_result) => {
+              current = run_result.connection.snapshot
+              body_total = run_result.connection.total_changes
+            },
+            Err(stop) => { return Err(outer_stop(connection, stop, changed, connection.last_rowid)) },
+          }
+        }
       },
       RowSkipped => { current = row_base },
       RowFailed(stop) => {
         let failed = fail_snapshot_connection(connection, row_base, changed, connection.last_rowid)
-        return Err(make_failure(failed, stop.error))
+        var partial = failed
+        partial.total_changes = body_total + changed
+        return Err(trig.DmlStop(action: trig.StopFail, connection: partial, cause: stop.error))
       },
       RowAborted(stop) => {
-        return Err(make_failure(abort_connection(connection, connection.last_rowid), stop.error))
+        return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: stop.error))
       },
       RowRolledBack(stop) => {
-        return Err(make_failure(rolled_back_connection(connection, connection.last_rowid), stop.error))
+        return Err(trig.DmlStop(action: trig.StopRollback, connection: rolled_back_connection(connection, connection.last_rowid), cause: stop.error))
       },
       RowInserted(written) => {
         current = written.snapshot
@@ -2643,7 +2844,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
       },
     }
   }
-  var final_snapshot = if changed == 0 { connection.snapshot } else { current }
+  var final_snapshot = if changed == 0 and !touched { connection.snapshot } else { current }
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
@@ -2653,7 +2854,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
         match error {
           foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => {
             let _ = ignored
-            return Err(make_failure(abort_connection(connection, connection.last_rowid), cause))
+            return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: cause))
           },
         }
       },
@@ -2661,7 +2862,193 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     final_snapshot = enforced.snapshot
     action_changes = enforced.action_changes
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: connection.total_changes + changed + action_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
+}
+
+## Applies one parsed UPDATE statement with conflict clauses over the initial set of matched row identifiers: conflicting REPLACE deletions and rowid moves let a later identifier address the row now at that position, matching SQLite. Constraint failures return DmlFailure with the connection SQLite leaves behind.
+export proc run_update(connection: conn.Connection, update: ast.Update, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
+  match run_update_core(connection, update, parameters, trig.no_trigger_context()) {
+    Ok(execution) => Ok(execution),
+    Err(stop) => Err(DmlFailure.Failed(connection: stop.connection, cause: stop.cause)),
+  }
+}
+
+proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
+  if deletion.with_clause != null {
+    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+  }
+  let stmt_now = time.now()
+  let limits = connection.limits
+  let cap = max_payload(limits)
+  let facts_pre = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
+  let writable = match space.open(connection.snapshot) {
+    Ok(snapshot) => snapshot,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let cat = match catalog.load_catalog(writable, limits) {
+    Ok(loaded) => loaded,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let schema_name = deletion.target.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(deletion.target.table.name)) {
+      Ok(view) => {
+        return trig.view_delete(trigger_host(), connection, cat, view, deletion, parameters, context, limits)
+      },
+      Err(_) => {},
+    }
+  }
+  let table = match resolve_update_target(cat, deletion.target.table, false) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  match check_index_hint(deletion.target.hint) {
+    Ok(_) => {},
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  match validate_table_indexes(table, cat) {
+    Ok(_) => {},
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let target_name = if deletion.target.alias != null { deletion.target.alias ?? table.name } else { table.name }
+  let target_scope = table_scope(table, target_name)
+  let returning_scope = table_scope(table, table.name)
+  if deletion.filter != null {
+    let filter = deletion.filter ?? ast.Literal(value.SqlNull)
+    match validate_expr_ctx(filter, [target_scope], context) {
+      Ok(_) => {},
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
+  }
+  var return_plan: ReturnPlanOption = NoReturnPlan
+  var return_names: List[Str] = []
+  if deletion.returning.len() > 0 {
+    let compiled_return = match compile_returning(table, returning_scope, deletion.returning) {
+      Ok(plan) => plan,
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
+    return_names = compiled_return.names
+    return_plan = HasReturnPlan(compiled_return)
+  }
+  let before_delete = match trig.triggers_for(writable, cat, table.name, ast.Before, ast.OnDelete, limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let after_delete = match trig.triggers_for(writable, cat, table.name, ast.After, ast.OnDelete, limits) {
+    Ok(found) => found,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  let host = trigger_host()
+  let target_rows = match collect_scan_rows(connection.snapshot, table, cap) {
+    Ok(rows) => rows,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  var matches: List[schema.Row] = []
+  for row in target_rows {
+    let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
+    let matched = match filter_accepts(deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context) {
+      Ok(found) => found,
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
+    if matched {
+      matches += [row]
+    }
+  }
+  var current = writable
+  var touched = false
+  var changed = 0
+  var body_total = connection.total_changes
+  var return_rows: List[List[value.Value]] = []
+  var changes: List[foreign_key.RowChange] = []
+  for row in matches {
+    let old_rowid = row.rowid ?? 0
+    let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
+    if before_delete.len() > 0 {
+      let frame = trig.make_frame(table, false, [], true, old_extended)
+      let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
+      touched = true
+      match trig.run_triggers(host, trig_conn, before_delete, frame, context, limits) {
+        Ok(run_result) => {
+          current = run_result.connection.snapshot
+          body_total = run_result.connection.total_changes
+          if run_result.skip { continue }
+        },
+        Err(stop) => { return Err(outer_stop(connection, stop, changed, connection.last_rowid)) },
+      }
+    }
+    changes += [foreign_key.deleted_change(table.name, schema.Row(rowid: row.rowid, values: row.values))]
+    if table.body.without_rowid {
+      let removed = match delete_without_rowid_row(current, table, row.values, limits) {
+        Ok(found) => found,
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+      }
+      current = match delete_without_rowid_indexes(removed, table, row.values, limits) {
+        Ok(found) => found,
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+      }
+    } else {
+      let removed = match delete_rowid_row(current, table, old_rowid, limits) {
+        Ok(found) => found,
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+      }
+      current = match delete_rowid_indexes(removed, table, row.values, old_rowid, limits) {
+        Ok(found) => found,
+        Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+      }
+    }
+    changed += 1
+    match return_plan {
+      HasReturnPlan(plan) => {
+        let out_row = match eval_returning(plan, returning_scope, old_extended, parameters, facts_pre, limits) {
+          Ok(found) => found,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+        }
+        return_rows += [out_row]
+      },
+      NoReturnPlan => {},
+    }
+    if after_delete.len() > 0 {
+      let frame = trig.make_frame(table, false, [], true, old_extended)
+      let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
+      touched = true
+      match trig.run_triggers(host, trig_conn, after_delete, frame, context, limits) {
+        Ok(run_result) => {
+          current = run_result.connection.snapshot
+          body_total = run_result.connection.total_changes
+        },
+        Err(stop) => { return Err(outer_stop(connection, stop, changed, connection.last_rowid)) },
+      }
+    }
+  }
+  var final_snapshot = if changed == 0 and !touched { connection.snapshot } else { current }
+  var action_changes = 0
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: matches.len() > 1)
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+      Ok(found) => found,
+      Err(error) => {
+        match error {
+          foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => {
+            let _ = ignored
+            return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: cause))
+          },
+        }
+      },
+    }
+    final_snapshot = enforced.snapshot
+    action_changes = enforced.action_changes
+  }
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas)
+  let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
+  Ok(conn.Execution(connection: updated, cursor: cursor))
+}
+
+## Applies one parsed DELETE statement to a connection and returns the next connection with its RETURNING cursor.
+export proc run_delete(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  match run_delete_core(connection, deletion, parameters, trig.no_trigger_context()) {
+    Ok(execution) => Ok(execution),
+    Err(stop) => Err(stop.cause),
+  }
 }
