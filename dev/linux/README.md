@@ -7,10 +7,11 @@ from `tools.toml`. With no arguments it runs the host's architecture; pass
 `amd64 arm64` to run both.
 
 The container has no pinned contents beyond the Alpine image; `apk add` installs
-`build-base`, `git` and `curl` from the Alpine repositories, and the receipt
-records the distribution, libc, kernel, compiler and tool digests. A run whose
-target architecture differs from the host, or whose host CPU is a QEMU virtual
-CPU, is labelled `emulated`.
+`build-base`, `git`, `curl` and `su-exec` from the Alpine repositories, then
+`su-exec` drops to the invoking user so files written into the bind mounts stay
+that user's; the receipt records the distribution, libc, kernel, compiler and
+tool digests. A run whose target architecture differs from the host, or whose
+host CPU is a QEMU virtual CPU, is labelled `emulated`.
 
 Each architecture gets a receipt at `.work/tmp/linux-receipts/<arch>.tsv` (or
 `$LINUX_RECEIPT_DIR`) and the failed check log stays beside it. When no

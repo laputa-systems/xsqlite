@@ -50,9 +50,10 @@ COMMIT=$(git -C "$ROOT" rev-parse --verify "$REVISION^{commit}") || fail "unknow
 ADAPTER_STAMP=$(cat "$ROOT/dev/oracle/adapter.c" "$ROOT/dev/oracle/build.sh" | PATH="$PATH:/sbin" sha256sum | awk '{print $1}')
 mkdir -p "$RECEIPT_DIR"
 
-CONTAINER_SCRIPT=$(cat <<'EOF'
+CONTAINER_BODY=$(cat <<'EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/tmp
 export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=safe.directory
 export GIT_CONFIG_VALUE_0='*'
@@ -93,7 +94,7 @@ write_receipt() {
     cat "$receipt"
 }
 
-if ! apk add --no-cache build-base git curl > /out/$ARCH-apk.log 2>&1; then
+if [ "$APK_STATUS" -ne 0 ]; then
     cat /out/$ARCH-apk.log >&2
     write_receipt "fail (apk)"
     exit 1
@@ -141,6 +142,17 @@ fi
 exit "$failed"
 EOF
 )
+CONTAINER_SCRIPT=$(cat <<'EOF'
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+apk_status=0
+apk add --no-cache build-base git curl su-exec > /out/$ARCH-apk.log 2>&1 || apk_status=$?
+if [ "$apk_status" -eq 0 ]; then
+    APK_STATUS=0 exec su-exec "$HOST_UID:$HOST_GID" sh -c "$BODY"
+fi
+APK_STATUS=$apk_status exec sh -c "$BODY"
+EOF
+)
 
 overall=0
 for arch in $ARCHES; do
@@ -170,6 +182,7 @@ for arch in $ARCHES; do
         -e ARCH="$arch" -e PLATFORM="$platform" -e TARGET="$target" \
         -e COMMIT="$COMMIT" -e IMAGE="$IMAGE" -e EMULATED="$emulated" -e HOST_ARCH="$HOST_ARCH" \
         -e ADAPTER_STAMP="$ADAPTER_STAMP" \
+        -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e BODY="$CONTAINER_BODY" \
         -v "$scratch/src:/src" \
         -v "$scratch/cache/tools:/src/.work/tools" \
         -v "$scratch/cache/src:/src/.work/src" \
