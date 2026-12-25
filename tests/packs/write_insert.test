@@ -1,0 +1,801 @@
+hash-threshold 8
+
+# INSERT values, omitted columns, defaults, rowid choices and errors.
+
+statement ok
+CREATE TABLE t1(id INTEGER PRIMARY KEY, v TEXT, n INTEGER)
+
+statement ok
+INSERT INTO t1 VALUES(1, 'alpha', 10)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+1
+alpha
+10
+
+statement ok
+INSERT INTO t1 VALUES(2, NULL, NULL)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+1
+alpha
+10
+2
+NULL
+NULL
+
+statement ok
+INSERT INTO t1(id, n) VALUES(3, 30)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+9 values hashing to d882fdb9ea39cf19fbc1f10cd03d2acb
+
+statement ok
+INSERT INTO t1(v, id, n) VALUES('gamma', 4, 40)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+12 values hashing to 3ba845384a72ea1a6e64c9b4018dd3ea
+
+statement ok
+INSERT INTO t1 VALUES(5, 'delta', 50), (6, 'epsilon', 60), (7, 'zeta', 70)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+21 values hashing to 5872fddcf4788e58c92c419f9c780735
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+3
+7
+
+statement ok
+INSERT INTO t1 VALUES(8, 'eta', 80), (9, NULL, 90), (10, 'theta', NULL)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+30 values hashing to b1781c2f8594a66e1b31770f77b27daa
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+3
+10
+
+statement ok
+INSERT INTO t1 VALUES(11, 'expr', 1 + 2 * 3), (12, 'neg', -5)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+36 values hashing to 0eb4dacb18a61bb2096089dbea3d9000
+
+statement ok
+INSERT INTO t1 VALUES(13, 'a' || 'b', abs(-12))
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+39 values hashing to 8e8825cefd2210dd07c2a3d649974877
+
+statement ok
+INSERT INTO t1 VALUES(14, '' || NULL, length('hello'))
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+42 values hashing to de9c148c9f58bcd747339b5cc249af48
+
+statement error
+INSERT INTO t1 VALUES(1, 'dup', 0)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+42 values hashing to de9c148c9f58bcd747339b5cc249af48
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+0
+14
+
+statement error
+INSERT INTO t1 VALUES(15, 'short')
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+42 values hashing to de9c148c9f58bcd747339b5cc249af48
+
+statement error
+INSERT INTO t1(nope) VALUES(16)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+42 values hashing to de9c148c9f58bcd747339b5cc249af48
+
+statement ok
+INSERT INTO t1 VALUES(15, 'zeta2', 150)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+45 values hashing to eb5618fa07b9bd3cb8e0cacf1c527480
+
+statement ok
+INSERT INTO t1 VALUES(16, 'max', 9223372036854775807), (17, 'min', -9223372036854775808)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+51 values hashing to 594b0e5af8d6f32258aa25a10567d92f
+
+query TT nosort
+SELECT typeof(n), n FROM t1 ORDER BY id
+----
+34 values hashing to 77b7dbda5b921d7c8e4902ea1c36761c
+
+statement ok
+INSERT INTO t1(id, v, n) SELECT id + 100, 'copy-' || v, n * 2 FROM t1 WHERE n IS NOT NULL AND id BETWEEN 1 AND 3 ORDER BY id
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+57 values hashing to 2a6057820386aa393472a9cd2879195c
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+2
+103
+
+statement ok
+INSERT INTO t1(v) SELECT 'from_select' FROM t1 WHERE id = 1 UNION ALL SELECT 'from_select2' FROM t1 WHERE id = 2
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+63 values hashing to 900c1bb23ae62a6b3c2f0d248f92bbd5
+
+statement ok
+INSERT INTO t1(v, n) SELECT v, n FROM t1 WHERE id IN (1, 2) ORDER BY id
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+69 values hashing to c76dc9210d48534aa5346e9f04865bdc
+
+statement ok
+INSERT INTO t1(id, v, n) SELECT 200, 'const_select', 42 WHERE 1
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+72 values hashing to fe45ba6c6fc1de65134bfc133075a031
+
+statement ok
+INSERT INTO t1(id, v, n) SELECT 201, 'no_row', 1 WHERE 0
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+72 values hashing to fe45ba6c6fc1de65134bfc133075a031
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+0
+200
+
+statement error
+INSERT INTO t1(id, v) SELECT id, 'dup_select' FROM t1 WHERE id = 1
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+72 values hashing to fe45ba6c6fc1de65134bfc133075a031
+
+statement error
+INSERT INTO t1(id, v) SELECT id, 'multi_dup' FROM t1 WHERE id IN (1, 2)
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+72 values hashing to fe45ba6c6fc1de65134bfc133075a031
+
+statement ok
+INSERT INTO t1(id, v, n) SELECT 210 + id, CASE WHEN n IS NULL THEN 'null_n' ELSE 'has_n' END, n FROM t1 WHERE id IN (2, 9) ORDER BY id
+
+query ITI nosort
+SELECT id, v, n FROM t1 ORDER BY id
+----
+78 values hashing to c72d25b0fc036ab3dfcd7919bf91dcdd
+
+# Rowid choice on ordinary rowid tables.
+
+statement ok
+CREATE TABLE r(k TEXT, v INTEGER)
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(10, 'ten', 10)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+10
+ten
+10
+
+statement ok
+INSERT INTO r(k, v) VALUES('auto', 1)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+10
+ten
+10
+11
+auto
+1
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(5, 'five', 5)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+9 values hashing to 1d16a911fecc427ac885154722edaf7c
+
+statement error
+INSERT INTO r(rowid, k, v) VALUES(11, 'conflict', 0)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+9 values hashing to 1d16a911fecc427ac885154722edaf7c
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(-3, 'neg', -3)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+12 values hashing to 69c37541e32ef489a97a564798ed0c08
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(0, 'zero', 0)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+15 values hashing to 8738f10b74800c85a0e83684cd279de2
+
+statement ok
+INSERT INTO r(k, v) VALUES('after_zero', 7)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+18 values hashing to 7b0218c2861e4f1ed7048f3f2b251be5
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(9223372036854775807, 'maxrowid', 1)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+21 values hashing to dafd5e4838fa1e82d2c0663b7aa9e0c1
+
+statement ok
+INSERT INTO r(rowid, k, v) VALUES(-9223372036854775807, 'minrowid', 2)
+
+query ITI nosort
+SELECT rowid, k, v FROM r ORDER BY rowid
+----
+24 values hashing to 9a1dca6f5e53a36340db6a8dd5965775
+
+query III nosort
+SELECT min(rowid), max(rowid), count(*) FROM r
+----
+-9223372036854775807
+9223372036854775807
+8
+
+# Rowid alias with INTEGER PRIMARY KEY.
+
+statement ok
+CREATE TABLE ra(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO ra(rowid, v) VALUES(7, 'via_rowid')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+7
+7
+via_rowid
+
+statement error
+INSERT INTO ra(id, v) VALUES(5, 'five'), (5, 'dup')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+7
+7
+via_rowid
+
+statement ok
+INSERT INTO ra(rowid, id, v) VALUES(8, 8, 'same')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+7
+7
+via_rowid
+8
+8
+same
+
+statement error
+INSERT INTO ra(id, v) VALUES('abc', 'bad')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+7
+7
+via_rowid
+8
+8
+same
+
+statement ok
+INSERT INTO ra(id, v) VALUES('12', 'numeric_text')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+9 values hashing to 01718db151f5f1b9ac8bbb9be82a88c9
+
+statement ok
+INSERT INTO ra(id, v) VALUES(NULL, 'null_id')
+
+query IIT nosort
+SELECT id, rowid, v FROM ra ORDER BY id
+----
+12 values hashing to 38102919a942869129ae50cd0fd21db6
+
+statement ok
+CREATE TABLE ri(id INTEGER PRIMARY KEY, v TEXT)
+
+statement ok
+INSERT INTO ri(id, v) VALUES(NULL, 'null_auto')
+
+query ITT nosort
+SELECT id, typeof(id), v FROM ri ORDER BY id
+----
+1
+integer
+null_auto
+
+statement ok
+INSERT INTO ri(id, v) VALUES('12', 'text_id')
+
+query ITT nosort
+SELECT id, typeof(id), v FROM ri ORDER BY id
+----
+1
+integer
+null_auto
+12
+integer
+text_id
+
+statement ok
+INSERT INTO ri(id, v) VALUES(NULL, 'next_auto')
+
+query ITT nosort
+SELECT id, typeof(id), v FROM ri ORDER BY id
+----
+9 values hashing to 20a26b016ab916d0ed5aca156452a206
+
+# DEFAULT values and DEFAULT VALUES.
+
+statement ok
+CREATE TABLE d(id INTEGER PRIMARY KEY, a INTEGER DEFAULT 7, b TEXT DEFAULT 'x', c REAL DEFAULT 1.5, e TEXT DEFAULT (lower('Y')), f INTEGER)
+
+statement ok
+INSERT INTO d(id) VALUES(1)
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+1
+7
+x
+1.500
+y
+NULL
+
+statement ok
+INSERT INTO d(id, a) VALUES(2, 22)
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+12 values hashing to 2cebfe11784b958704d6e8a65372d788
+
+statement ok
+INSERT INTO d(id, b) VALUES(3, 'custom')
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+18 values hashing to ac6a75e0ba14b10c6e85ce3d70e2ab9a
+
+statement ok
+INSERT INTO d(id, c) VALUES(4, NULL)
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+24 values hashing to fceec48fea45b0376a6fdc89170f3f5d
+
+statement ok
+INSERT INTO d DEFAULT VALUES
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+30 values hashing to 938a83bdfb2ebc80991927f3030a1f54
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+1
+5
+
+statement ok
+INSERT INTO d(b) VALUES(NULL)
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+36 values hashing to df8a3a4ab25177b7d976cf6657ba6f10
+
+statement ok
+INSERT INTO d(id) VALUES(8), (9)
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+48 values hashing to 7d6d5cdb05875ae3ae975a787d7e04e9
+
+query II nosort
+SELECT changes(), last_insert_rowid()
+----
+2
+9
+
+statement ok
+INSERT INTO d(id, a, b) SELECT 10, a + 1, b || '_sel' FROM d WHERE id = 1
+
+query IITRTI nosort
+SELECT id, a, b, c, e, f FROM d ORDER BY id
+----
+54 values hashing to 08d4289b66aee985ef0fdd2cad7a9100
+
+statement ok
+CREATE TABLE nd(a, b)
+
+statement ok
+INSERT INTO nd DEFAULT VALUES
+
+query TT nosort
+SELECT a, b FROM nd
+----
+NULL
+NULL
+
+statement ok
+CREATE TABLE dv(a INTEGER DEFAULT 5, b TEXT DEFAULT 'z')
+
+statement ok
+INSERT INTO dv DEFAULT VALUES
+
+query TTTT nosort
+SELECT a, b, typeof(a), typeof(b) FROM dv
+----
+5
+z
+integer
+text
+
+# AUTOINCREMENT sequence and last_insert_rowid.
+
+statement ok
+CREATE TABLE au(id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT)
+
+statement ok
+INSERT INTO au(v) VALUES('a'), ('b')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+2
+
+statement ok
+INSERT INTO au(id, v) VALUES(10, 'explicit')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+10
+explicit
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+10
+
+statement ok
+DELETE FROM au WHERE id = 10
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+10
+
+statement ok
+INSERT INTO au(v) VALUES('after_delete')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+11
+after_delete
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+11
+
+statement ok
+INSERT INTO au(id, v) VALUES(5, 'low')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+5
+low
+11
+after_delete
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+11
+
+statement error
+INSERT INTO au(id, v) VALUES(11, 'dup')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+1
+a
+2
+b
+5
+low
+11
+after_delete
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+11
+
+statement ok
+INSERT INTO au(v) VALUES('next')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+10 values hashing to 74a9f0a3e99226ce7e7c75dfa53f3884
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+12
+
+statement ok
+INSERT INTO au(id, v) VALUES(100, 'bump')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+12 values hashing to 38f56378fa88a307204faecb5dc2f25e
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+100
+
+statement ok
+INSERT INTO au(v) VALUES('after_bump')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+14 values hashing to 05241e899c622b6f79d1d67b1eef8507
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+101
+
+query III nosort
+SELECT changes(), last_insert_rowid(), total_changes() > 0
+----
+1
+101
+1
+
+statement ok
+DELETE FROM au
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+101
+
+statement ok
+INSERT INTO au(v) VALUES('after_clear')
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+102
+after_clear
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+102
+
+statement ok
+INSERT INTO au DEFAULT VALUES
+
+query IT nosort
+SELECT id, v FROM au ORDER BY id
+----
+102
+after_clear
+103
+NULL
+
+query TI nosort
+SELECT name, seq FROM sqlite_sequence WHERE name = 'au'
+----
+au
+103
+
+# Storage classes after inserting into an affinity column.
+
+statement ok
+CREATE TABLE ty(id INTEGER PRIMARY KEY, n INTEGER)
+
+statement ok
+INSERT INTO ty(id, n) VALUES(1, '123')
+
+query ITT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+1
+123
+integer
+
+statement ok
+INSERT INTO ty(id, n) VALUES(2, '12.5')
+
+query ITT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+1
+123
+integer
+2
+12.5
+real
+
+statement ok
+INSERT INTO ty(id, n) VALUES(3, 'abc')
+
+query TTT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+9 values hashing to e227d9e8d72613d2f84c466154613aac
+
+statement ok
+INSERT INTO ty(id, n) VALUES(4, 12.0)
+
+query ITT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+12 values hashing to 389350a160ee290da5e5ab3ebdeef478
+
+statement ok
+INSERT INTO ty(id, n) VALUES(5, 12.5)
+
+query ITT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+15 values hashing to dabfc9367868a827e0213dcbce991192
+
+statement ok
+INSERT INTO ty(id, n) VALUES(6, NULL)
+
+query ITT nosort
+SELECT id, n, typeof(n) FROM ty ORDER BY id
+----
+18 values hashing to e6a5796ee7c2682624c041a3d7f8951c
