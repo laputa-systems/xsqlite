@@ -20,7 +20,7 @@ packs-query	F	harness	landed	tests/packs/query_	sh dev/conformance/pack.sh refer
 packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh reference write_insert write_update_delete write_constraints write_conflict write_foreign_key write_trigger
 packs-schema	F	harness	landed	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
 packs-functions	F	harness	active	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
-packs-fts	F	harness	active	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
+packs-fts	F	harness	landed	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
 grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
 ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
