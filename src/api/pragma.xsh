@@ -8,7 +8,6 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
-use src.rel.query.core as query
 use src.storage.codec.header
 use src.storage.integrity
 use src.storage.space
@@ -504,9 +503,9 @@ proc page_count_value(connection: conn.Connection) -> Result[Int, failure.DbErro
   Ok(connection.snapshot.page_count)
 }
 
-proc table_columns_data(connection: conn.Connection, name: Str, xinfo: Bool) -> Result[TableData, failure.DbError] {
+proc table_columns_data(snapshot: cpage.Snapshot, limits: transaction.Limits, name: Str, xinfo: Bool) -> Result[TableData, failure.DbError] {
   let columns = if xinfo { XINFO_COLUMNS } else { INFO_COLUMNS }
-  let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
+  let cat = catalog.load_catalog(snapshot, limits)?
   let lower = ascii_lower(name)
   let found = catalog.find_table(cat, name)?
   if found != null {
@@ -575,7 +574,7 @@ proc table_columns_data(connection: conn.Connection, name: Str, xinfo: Bool) -> 
   }
   match cat.schema.views.get(lower) {
     Ok(view) => {
-      let specs = view_column_specs(connection, view)?
+      let specs = view_column_specs(cat, view)?
       var rows: List[List[value.Value]] = []
       for index in range(specs.columns.len()) {
         let column = specs.columns[index]
@@ -688,18 +687,114 @@ pure source_table_for_source(schema_map: schema.Schema, source: ast.Source?, ref
   }
 }
 
-pure view_expr_kind(expr: ast.Expr, schema_map: schema.Schema, source: ast.Source?) -> Str {
+pure column_label(reference: ast.ColumnRef) -> Str {
+  if reference.schema != null {
+    (reference.schema ?? "") + "." + (reference.table ?? "") + "." + reference.name
+  } else if reference.table != null {
+    (reference.table ?? "") + "." + reference.name
+  } else {
+    reference.name
+  }
+}
+
+proc validate_view_columns(expr: ast.Expr, schema_map: schema.Schema, source: ast.Source?) -> Result[Unit, failure.DbError] {
   match expr {
     ast.Column(reference) => {
       let table = source_table_for_source(schema_map, source, reference)
-      if table == null { return "" }
+      if table == null {
+        return Err(failure.DbError.Sql(message: "no such column: " + column_label(reference)))
+      }
+      let resolved = table ?? ast_dummy_table()
+      if lookup_column_index(resolved, reference.name) == null {
+        return Err(failure.DbError.Sql(message: "no such column: " + column_label(reference)))
+      }
+      Ok(())
+    },
+    ast.Unary(_, inner) => validate_view_columns(inner, schema_map, source),
+    ast.Binary(_, left, right) => {
+      validate_view_columns(left, schema_map, source)?
+      validate_view_columns(right, schema_map, source)
+    },
+    ast.Pattern(test) => {
+      validate_view_columns(test.subject, schema_map, source)?
+      validate_view_columns(test.pattern, schema_map, source)?
+      if test.escape != null {
+        validate_view_columns(test.escape ?? ast.Literal(value.SqlNull), schema_map, source)?
+      }
+      Ok(())
+    },
+    ast.Between(range) => {
+      validate_view_columns(range.subject, schema_map, source)?
+      validate_view_columns(range.low, schema_map, source)?
+      validate_view_columns(range.high, schema_map, source)
+    },
+    ast.In(test) => {
+      validate_view_columns(test.subject, schema_map, source)?
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            validate_view_columns(item, schema_map, source)?
+          }
+        },
+        else => {},
+      }
+      Ok(())
+    },
+    ast.Collate(inner, _) => validate_view_columns(inner, schema_map, source),
+    ast.Cast(inner, _) => validate_view_columns(inner, schema_map, source),
+    ast.Case(node) => {
+      if node.subject != null {
+        validate_view_columns(node.subject ?? ast.Literal(value.SqlNull), schema_map, source)?
+      }
+      for arm in node.arms {
+        validate_view_columns(arm.condition, schema_map, source)?
+        validate_view_columns(arm.result, schema_map, source)?
+      }
+      if node.otherwise != null {
+        validate_view_columns(node.otherwise ?? ast.Literal(value.SqlNull), schema_map, source)?
+      }
+      Ok(())
+    },
+    ast.Function(call) => {
+      for arg in call.args {
+        validate_view_columns(arg, schema_map, source)?
+      }
+      for term in call.order_by {
+        validate_view_columns(term.expr, schema_map, source)?
+      }
+      if call.filter != null {
+        validate_view_columns(call.filter ?? ast.Literal(value.SqlNull), schema_map, source)?
+      }
+      Ok(())
+    },
+    ast.RowValue(items) => {
+      for item in items {
+        validate_view_columns(item, schema_map, source)?
+      }
+      Ok(())
+    },
+    ast.Raise(_, payload) => if payload != null {
+      validate_view_columns(payload ?? ast.Literal(value.SqlNull), schema_map, source)
+    } else {
+      Ok(())
+    },
+    else => Ok(()),
+  }
+}
+
+proc view_expr_kind(expr: ast.Expr, schema_map: schema.Schema, source: ast.Source?) -> Result[Str, failure.DbError] {
+  validate_view_columns(expr, schema_map, source)?
+  match expr {
+    ast.Column(reference) => {
+      let table = source_table_for_source(schema_map, source, reference)
+      if table == null { return Ok("") }
       let resolved = table ?? ast_dummy_table()
       let found = lookup_column_index(resolved, reference.name)
-      if found == null { return "" }
+      if found == null { return Ok("") }
       let column = resolved.columns[found ?? 0]
-      if column.definition.declared_type != null { column.definition.declared_type ?? "" } else { "BLOB" }
+      if column.definition.declared_type != null { Ok(column.definition.declared_type ?? "") } else { Ok("BLOB") }
     },
-    else => "",
+    else => Ok(""),
   }
 }
 
@@ -707,35 +802,36 @@ pure ast_dummy_table() -> schema.Table {
   schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
 }
 
-proc view_column_specs(connection: conn.Connection, view: schema.View) -> Result[ViewSpec, failure.DbError] {
+proc view_column_specs(cat: catalog.Catalog, view: schema.View) -> Result[ViewSpec, failure.DbError] {
   let select = view.definition.select
-  let cursor = query.run_select(connection, select, [])?
-  var names = cursor.columns
-  let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
+  var names: List[Str] = []
   var kinds: List[Str] = []
   match select.body {
     ast.Core(core) => {
       for output in core.columns {
         match output {
           ast.AllColumns => {
-            if core.source != null {
-              let source_value = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
-              match source_value {
-                ast.FromTable(ts) => {
-                  let table = source_table_for(cat.schema, ts.table.name)
-                  if table != null {
-                    let resolved = table ?? ast_dummy_table()
-                    for column in resolved.columns {
-                      var kind = "BLOB"
-                      if column.definition.declared_type != null { kind = column.definition.declared_type ?? "BLOB" }
-                      kinds += [kind]
-                    }
-                  }
-                },
-                else => {
-                  return Err(failure.DbError.Unsupported(feature: "view table_info", message: "table_info on a join view is not supported"))
-                },
-              }
+            if core.source == null {
+              continue
+            }
+            let source_value = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+            match source_value {
+              ast.FromTable(ts) => {
+                let table = source_table_for(cat.schema, ts.table.name)
+                if table == null {
+                  return Err(failure.DbError.Sql(message: "no such table: " + ts.table.name))
+                }
+                let resolved = table ?? ast_dummy_table()
+                for column in resolved.columns {
+                  names += [column.definition.name]
+                  var kind = "BLOB"
+                  if column.definition.declared_type != null { kind = column.definition.declared_type ?? "BLOB" }
+                  kinds += [kind]
+                }
+              },
+              else => {
+                return Err(failure.DbError.Unsupported(feature: "view table_info", message: "table_info on a join view is not supported"))
+              },
             }
           },
           ast.TableColumns(table_name) => {
@@ -752,9 +848,21 @@ proc view_column_specs(connection: conn.Connection, view: schema.View) -> Result
                 else => {},
               }
             }
+            if matched == null {
+              if core.source != null {
+                let source_value = core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+                match source_value {
+                  ast.FromTable(ts) => {
+                    return Err(failure.DbError.Sql(message: "no such table: " + ts.table.name))
+                  },
+                  else => {},
+                }
+              }
+            }
             if matched != null {
               let resolved = matched ?? ast_dummy_table()
               for column in resolved.columns {
+                names += [column.definition.name]
                 var kind = "BLOB"
                 if column.definition.declared_type != null { kind = column.definition.declared_type ?? "BLOB" }
                 kinds += [kind]
@@ -762,7 +870,16 @@ proc view_column_specs(connection: conn.Connection, view: schema.View) -> Result
             }
           },
           ast.Output(expression) => {
-            kinds += [view_expr_kind(expression.expr, cat.schema, core.source)]
+            var column_name = expression.source_text
+            match expression.expr {
+              ast.Column(reference) => { column_name = reference.name },
+              else => {},
+            }
+            if expression.alias != null {
+              column_name = expression.alias ?? column_name
+            }
+            names += [column_name]
+            kinds += [view_expr_kind(expression.expr, cat.schema, core.source)?]
           },
         }
       }
@@ -1017,7 +1134,7 @@ export pure decode(text: Str) -> Settings {
 }
 
 ## Resolves a pragma table-valued function name and its argument values to typed columns and rows; names SQLite does not know return UnknownFunction, known pragma functions the engine lacks return Unsupported.
-export proc table_function(connection: conn.Connection, name: Str, args: List[value.Value]) -> Result[TableFunctionOutcome, failure.DbError] {
+export proc table_function(snapshot: cpage.Snapshot, limits: transaction.Limits, name: Str, args: List[value.Value]) -> Result[TableFunctionOutcome, failure.DbError] {
   let lower = ascii_lower(name)
   if lower == "pragma_table_info" or lower == "pragma_table_xinfo" {
     let xinfo = lower == "pragma_table_xinfo"
@@ -1038,7 +1155,7 @@ export proc table_function(connection: conn.Connection, name: Str, args: List[va
       }
     }
     let table_name = value_text(args[0])
-    let data = table_columns_data(connection, table_name, xinfo)?
+    let data = table_columns_data(snapshot, limits, table_name, xinfo)?
     return Ok(PragmaTable(data))
   }
   if starts_with(lower, "pragma_") {
@@ -1427,7 +1544,7 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
       } else {
         let argument = pragma.argument ?? ast.Literal(value.SqlNull)
           let name_text = arg_text(argument)?
-          let data = table_columns_data(connection, name_text, false)?
+          let data = table_columns_data(connection.snapshot, connection.limits, name_text, false)?
           return Ok(done(connection, settings, data.columns, data.rows))
       }
     },
@@ -1437,7 +1554,7 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
       } else {
         let argument = pragma.argument ?? ast.Literal(value.SqlNull)
           let name_text = arg_text(argument)?
-          let data = table_columns_data(connection, name_text, true)?
+          let data = table_columns_data(connection.snapshot, connection.limits, name_text, true)?
           return Ok(done(connection, settings, data.columns, data.rows))
       }
     },

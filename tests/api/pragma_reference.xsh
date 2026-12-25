@@ -796,7 +796,7 @@ proc scenario_auto_vacuum(stats_in: Stats) -> Result[Stats] {
 proc run_tvf(stats_in: Stats, state: pragma.State, odb, label: Str, name: Str, args: List[value.Value], oracle_sql: Str) -> Result[PairResult] {
   let expected = oracle_run(odb, oracle_sql)?
   var actual = Outcome(ok: false, code: 0, message: "", columns: [], rows: [])
-  match pragma.table_function(state.connection, name, args) {
+  match pragma.table_function(state.connection.snapshot, state.connection.limits, name, args) {
     Err(error) => { actual = native_error_outcome(error) },
     Ok(outcome) => {
       match outcome {
@@ -839,8 +839,9 @@ proc scenario_tables(stats_in: Stats) -> Result[Stats] {
     "CREATE TABLE \"123\"(a)",
     "CREATE TABLE st(a INTEGER, b TEXT) STRICT",
     "CREATE INDEX t1_x ON t1(x)",
-    "CREATE VIEW v1 AS SELECT a, b FROM t1",
+    "CREATE VIEW v1 AS SELECT x, y FROM t1",
     "CREATE VIEW v2(p, q) AS SELECT a, b FROM t2",
+    "CREATE VIEW bad AS SELECT missing FROM t1",
     "PRAGMA page_count",
     "PRAGMA table_info(pa_tba)",
     "PRAGMA table_info('pa_tba')",
@@ -858,6 +859,7 @@ proc scenario_tables(stats_in: Stats) -> Result[Stats] {
     "PRAGMA table_info(st)",
     "PRAGMA table_info(v1)",
     "PRAGMA table_info(v2)",
+    "PRAGMA table_info(bad)",
     "PRAGMA table_info(sqlite_schema)",
     "PRAGMA table_xinfo(pa_tba)",
     "PRAGMA table_xinfo(t1)",
