@@ -9,6 +9,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.rel.dml.foreign_key as foreign_key
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
 use src.rel.query.functions as function_dispatch
@@ -114,19 +115,11 @@ proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Res
   Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported"))
 }
 
-pure table_has_foreign_keys(table: schema.Table) -> Bool {
-  if table.body.foreign_keys.len() > 0 { return true }
-  for column in table.columns {
-    if column.definition.references != null { return true }
-  }
-  false
-}
-
 enum AssignTarget { AssignColumn(Int), AssignRowid }
 type CompiledAssignment = {targets: List[AssignTarget], expr: ast.Expr}
 type TableSourcePlan = {scope: relation.Scope, rows: List[List[value.Value]]}
 enum SourcePlan { NoSourcePlan, HasSourcePlan(TableSourcePlan) }
-type NewRow = {rowid: Int?, values: List[value.Value], extended: List[value.Value]}
+type NewRow = {rowid: Int?, values: List[value.Value], extended: List[value.Value], modified_columns: List[Int], rowid_modified: Bool}
 
 proc check_no_insert_triggers(cat: catalog.Catalog, table_name: Str) -> Result[Unit, failure.DbError] {
   for {key: ignored, value: trigger} in cat.schema.triggers {
@@ -828,36 +821,23 @@ proc has_autoincrement(table: schema.Table) -> Bool {
   table.columns[position].definition.autoincrement
 }
 
+pure insert_is_multiwrite(insert: ast.Insert, row_count: Int) -> Bool {
+  if insert.conflict != ast.ConflictDefault { return true }
+  if insert.upserts.len() > 0 { return true }
+  if row_count > 1 { return true }
+  match insert.source {
+    ast.InsertSelect(select) => match select.body {
+      ast.Values(rows) => rows.len() > 1,
+      else => true,
+    },
+    ast.InsertDefaults => false,
+  }
+}
+
 stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   for row in rows {
     yield row
   }
-}
-
-pure table_references_name(table: schema.Table, name: Str) -> Bool {
-  for fk in table.body.foreign_keys {
-    if ident_eq(fk.table, name) { return true }
-  }
-  for column in table.columns {
-    if column.definition.references != null {
-      let fk = column.definition.references ?? ast.ForeignKey(columns: [], table: "", parent_columns: [], on_delete: ast.NoAction, on_update: ast.NoAction, deferred: false)
-      if ident_eq(fk.table, name) { return true }
-    }
-  }
-  false
-}
-
-proc refuse_foreign_key_work(enabled: Bool, cat: catalog.Catalog, table: schema.Table) -> Result[Unit, failure.DbError] {
-  if !enabled { return Ok(()) }
-  if table_has_foreign_keys(table) {
-    return Err(failure.DbError.Unsupported(feature: "foreign key", message: "foreign key enforcement is not supported"))
-  }
-  for {key: ignored, value: other} in cat.schema.tables {
-    if table_references_name(other, table.name) {
-      return Err(failure.DbError.Unsupported(feature: "foreign key", message: "foreign key enforcement is not supported"))
-    }
-  }
-  Ok(())
 }
 
 proc check_target_triggers(cat: catalog.Catalog, table_name: Str, is_update: Bool) -> Result[Unit, failure.DbError] {
@@ -1155,6 +1135,8 @@ proc apply_assignments(table: schema.Table, compiled: List[CompiledAssignment], 
   var rowid_value = old_rowid ?? 0
   var rowid_assigned = false
   var rowid_raw = value.SqlNull
+  var modified_columns: List[Int] = []
+  var rowid_modified = false
   for assignment in compiled {
     var incoming: List[value.Value] = []
     match assignment.expr {
@@ -1175,10 +1157,15 @@ proc apply_assignments(table: schema.Table, compiled: List[CompiledAssignment], 
       match assignment.targets[k] {
         AssignColumn(position) => {
           values[position] = affinity.apply_for_storage(column_affinity(table, table.columns[position]), raw)
+          if !contains_int(modified_columns, position) { modified_columns += [position] }
         },
         AssignRowid => {
           rowid_assigned = true
+          rowid_modified = true
           rowid_raw = raw
+          if table.rowid_alias != null and !contains_int(modified_columns, table.rowid_alias ?? -1) {
+            modified_columns += [table.rowid_alias ?? -1]
+          }
         },
       }
       k += 1
@@ -1196,9 +1183,9 @@ proc apply_assignments(table: schema.Table, compiled: List[CompiledAssignment], 
       values[table.rowid_alias ?? 0] = value.SqlInt(rowid_value)
     }
     let extended = extended_row(values, rowid_value, false)
-    Ok(NewRow(rowid: rowid_value, values: values, extended: extended))
+    Ok(NewRow(rowid: rowid_value, values: values, extended: extended, modified_columns: modified_columns, rowid_modified: rowid_modified))
   } else {
-    Ok(NewRow(rowid: null, values: values, extended: values))
+    Ok(NewRow(rowid: null, values: values, extended: values, modified_columns: modified_columns, rowid_modified: rowid_modified))
   }
 }
 
@@ -1571,8 +1558,8 @@ type ErrorStop = {error: failure.DbError}
 type AdjustedValues = {values: List[value.Value], raw: List[value.Value]}
 enum AdjustOutcome { AdjustOk(AdjustedValues), AdjustSkip, AdjustFail(ErrorStop), AdjustAbort(ErrorStop), AdjustRollback(ErrorStop) }
 enum ActionOutcome { ActionOk, ActionSkip, ActionFail(ErrorStop), ActionAbort(ErrorStop), ActionRollback(ErrorStop) }
-type WrittenRow = {snapshot: cpage.Snapshot, rowid: Int?, extended: List[value.Value]}
-type UpdatedRow = {snapshot: cpage.Snapshot, extended: List[value.Value]}
+type WrittenRow = {snapshot: cpage.Snapshot, rowid: Int?, extended: List[value.Value], values: List[value.Value], replaced: List[schema.Row]}
+type UpdatedRow = {snapshot: cpage.Snapshot, extended: List[value.Value], old_row: schema.Row, new_row: schema.Row, modified_columns: List[Int], rowid_modified: Bool, replaced: List[schema.Row]}
 enum RowResolution { RowInserted(WrittenRow), RowUpdated(UpdatedRow), RowSkipped, RowFailed(ErrorStop), RowAborted(ErrorStop), RowRolledBack(ErrorStop) }
 enum ConstraintRef { RowidRef, IndexRef(Int) }
 type CompiledUpsert = {targets: List[ConstraintRef], wildcard: Bool, assignments: List[CompiledAssignment]?, filter: ast.Expr?}
@@ -1900,7 +1887,10 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
   } else {
     clone_values(values)
   }
-  Ok(RowUpdated(UpdatedRow(snapshot: current, extended: final_extended)))
+  var final_rowid: Int? = null
+  if uses_rowid { final_rowid = new_rowid }
+  let final_row = schema.Row(rowid: final_rowid, values: clone_values(values))
+  Ok(RowUpdated(UpdatedRow(snapshot: current, extended: final_extended, old_row: old_row, new_row: final_row, modified_columns: new_row.modified_columns, rowid_modified: new_row.rowid_modified, replaced: pending)))
 }
 
 proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[RowResolution, failure.DbError] {
@@ -2081,7 +2071,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
   }
   var written_rowid: Int? = null
   if uses_rowid { written_rowid = rowid_value }
-  Ok(RowInserted(WrittenRow(snapshot: current, rowid: written_rowid, extended: final_extended)))
+  Ok(RowInserted(WrittenRow(snapshot: current, rowid: written_rowid, extended: final_extended, values: clone_values(values), replaced: pending)))
 }
 
 type UpdateTargetRef = {rowid: Int?, pk_values: List[value.Value], source_values: List[value.Value]}
@@ -2170,12 +2160,6 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       Ok(_) => {},
       Err(error)  => { return Err(make_failure(connection, error)) },
     }
-    match refuse_foreign_key_work(connection.foreign_keys, cat, table) {
-      Ok(_) => {},
-      Err(error)  => { return Err(make_failure(connection, error)) },
-    }
-  } else if connection.foreign_keys and table_has_foreign_keys(table) {
-    return Err(make_failure(connection, failure.DbError.Unsupported(feature: "foreign key", message: "foreign key enforcement is not supported")))
   }
   match validate_table_indexes(table, cat) {
     Ok(_) => {},
@@ -2266,6 +2250,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   var modified = 0
   var last_rowid = connection.last_rowid
   var return_rows: List[List[value.Value]] = []
+  var changes: List[foreign_key.RowChange] = []
   for source_row in source_rows {
     var raw_values: List[value.Value] = []
     var j = 0
@@ -2345,6 +2330,10 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       RowInserted(written) => {
         current = written.snapshot
         modified += 1
+        for removed_row in written.replaced {
+          changes += [foreign_key.deleted_change(table.name, removed_row)]
+        }
+        changes += [foreign_key.inserted_change(table.name, schema.Row(rowid: written.rowid, values: written.values))]
         if autoinc {
           if tentative_seq > seq_value { seq_value = tentative_seq }
           let written_id = written.rowid
@@ -2375,6 +2364,10 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       RowUpdated(updated) => {
         current = updated.snapshot
         modified += 1
+        for removed_row in updated.replaced {
+          changes += [foreign_key.deleted_change(table.name, removed_row)]
+        }
+        changes += [foreign_key.updated_change(table.name, updated.old_row, updated.new_row, updated.modified_columns, updated.rowid_modified)]
         if autoinc {
           if tentative_seq > seq_value { seq_value = tentative_seq }
         }
@@ -2415,7 +2408,24 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       Err(error)  => { return Err(make_failure(abort_connection(connection, last_rowid), error)) },
     }
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: connection.total_changes + modified)
+  var action_changes = 0
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+      Ok(found) => found,
+      Err(error)  => {
+        match error {
+          foreign_key.FkEnforcementError.Rejected {cause, deferred_commit} => {
+            let keep_rowid = if deferred_commit { last_rowid } else { connection.last_rowid }
+            return Err(make_failure(abort_connection(connection, keep_rowid), cause))
+          },
+        }
+      },
+    }
+    current = enforced.snapshot
+    action_changes = enforced.action_changes
+  }
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: connection.total_changes + modified + action_changes)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -2450,10 +2460,6 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     Err(error) => { return Err(make_failure(connection, error)) },
   }
   match check_index_hint(update.target.hint) {
-    Ok(_) => {},
-    Err(error) => { return Err(make_failure(connection, error)) },
-  }
-  match refuse_foreign_key_work(connection.foreign_keys, cat, table) {
     Ok(_) => {},
     Err(error) => { return Err(make_failure(connection, error)) },
   }
@@ -2496,6 +2502,23 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
     }
     return_names = compiled_return.names
     return_plan = HasReturnPlan(compiled_return)
+  }
+  var touch_columns: List[Int] = []
+  var touch_rowid_modified = false
+  for assignment in compiled {
+    for target in assignment.targets {
+      match target {
+        AssignColumn(position) => {
+          if !contains_int(touch_columns, position) { touch_columns += [position] }
+        },
+        AssignRowid => {
+          touch_rowid_modified = true
+          if table.rowid_alias != null and !contains_int(touch_columns, table.rowid_alias ?? -1) {
+            touch_columns += [table.rowid_alias ?? -1]
+          }
+        },
+      }
+    }
   }
   let origins = cat.origins
   let pk_columns = primary_key_columns(table, origins)
@@ -2549,6 +2572,7 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   var current = writable
   var changed = 0
   var return_rows: List[List[value.Value]] = []
+  var changes: List[foreign_key.RowChange] = []
   for ref in refs {
     let row_base = current
     var found_row: schema.Row? = null
@@ -2583,6 +2607,10 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
       RowUpdated(updated) => {
         current = updated.snapshot
         changed += 1
+        for removed_row in updated.replaced {
+          changes += [foreign_key.deleted_change(table.name, removed_row)]
+        }
+        changes += [foreign_key.updated_change(table.name, updated.old_row, updated.new_row, updated.modified_columns, updated.rowid_modified)]
         match return_plan {
           HasReturnPlan(plan) => {
             let out_row = match eval_returning(plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
@@ -2608,11 +2636,32 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
       RowInserted(written) => {
         current = written.snapshot
         changed += 1
+        for removed_row in written.replaced {
+          changes += [foreign_key.deleted_change(table.name, removed_row)]
+        }
+        changes += [foreign_key.inserted_change(table.name, schema.Row(rowid: written.rowid, values: written.values))]
       },
     }
   }
-  let final_snapshot = if changed == 0 { connection.snapshot } else { current }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: connection.total_changes + changed)
+  var final_snapshot = if changed == 0 { connection.snapshot } else { current }
+  var action_changes = 0
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+      Ok(found) => found,
+      Err(error) => {
+        match error {
+          foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => {
+            let _ = ignored
+            return Err(make_failure(abort_connection(connection, connection.last_rowid), cause))
+          },
+        }
+      },
+    }
+    final_snapshot = enforced.snapshot
+    action_changes = enforced.action_changes
+  }
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: connection.total_changes + changed + action_changes)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }

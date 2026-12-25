@@ -1,4 +1,4 @@
-##! INSERT over a snapshot: VALUES, DEFAULT VALUES and SELECT rows with column defaults, affinity, STRICT checks, NOT NULL, CHECK, UNIQUE and primary key enforcement, rowid choice, AUTOINCREMENT, index maintenance, WITHOUT ROWID, RETURNING, last_rowid and changes. Conflict clauses, upserts, triggers, foreign key enforcement, expression indexes and partial indexes fail with Unsupported before any change; a failed statement leaves the caller's snapshot untouched.
+##! INSERT over a snapshot: VALUES, DEFAULT VALUES and SELECT rows with column defaults, affinity, STRICT checks, NOT NULL, CHECK, UNIQUE and primary key enforcement, rowid choice, AUTOINCREMENT, index maintenance, WITHOUT ROWID, RETURNING, last_rowid, changes and foreign key actions and checks when the connection flag is on. Conflict clauses, upserts, triggers, expression indexes and partial indexes fail with Unsupported before any change; a failed statement leaves the caller's snapshot untouched.
 
 use src.catalog.catalog
 use src.contracts.ast
@@ -9,6 +9,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.rel.dml.foreign_key as foreign_key
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
 use src.rel.query.functions as function_dispatch
@@ -108,14 +109,6 @@ proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Fa
 
 proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
   Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported"))
-}
-
-pure table_has_foreign_keys(table: schema.Table) -> Bool {
-  if table.body.foreign_keys.len() > 0 { return true }
-  for column in table.columns {
-    if column.definition.references != null { return true }
-  }
-  false
 }
 
 pure conflict_clause_name(conflict: ast.Conflict) -> Str {
@@ -987,6 +980,19 @@ proc has_autoincrement(table: schema.Table) -> Bool {
   table.columns[position].definition.autoincrement
 }
 
+pure insert_is_multiwrite(insert: ast.Insert, row_count: Int) -> Bool {
+  if insert.conflict != ast.ConflictDefault { return true }
+  if insert.upserts.len() > 0 { return true }
+  if row_count > 1 { return true }
+  match insert.source {
+    ast.InsertSelect(select) => match select.body {
+      ast.Values(rows) => rows.len() > 1,
+      else => true,
+    },
+    ast.InsertDefaults => false,
+  }
+}
+
 stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   for row in rows {
     yield row
@@ -1015,9 +1021,6 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   let writable = space.open(connection.snapshot)?
   let cat = catalog.load_catalog(writable, limits)?
   let table = resolve_target(cat, insert.table)?
-  if connection.foreign_keys and table_has_foreign_keys(table) {
-    return Err(failure.DbError.Unsupported(feature: "foreign key", message: "foreign key enforcement is not supported"))
-  }
   refuse_conflict_clauses(insert, table)?
   validate_table_indexes(table, cat)?
   let mapping = build_column_mapping(table, insert.columns)?
@@ -1080,6 +1083,7 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   let pk_columns = primary_key_columns(table, origins)
   var inserted = 0
   var last_rowid = connection.last_rowid
+  var changes: List[foreign_key.RowChange] = []
   for source_row in source_rows {
     var raw_values: List[value.Value] = []
     var j = 0
@@ -1170,6 +1174,9 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       current = insert_without_rowid_indexes(current, table, row_values, limits)?
     }
     inserted += 1
+    var inserted_rowid: Int? = null
+    if uses_rowid { inserted_rowid = rowid_value }
+    changes += [foreign_key.inserted_change(table.name, schema.Row(rowid: inserted_rowid, values: row_values))]
     match return_plan {
       HasReturnPlan(plan) => {
         let row_facts = relation.Facts(last_rowid: if uses_rowid { rowid_value } else { connection.last_rowid }, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
@@ -1188,7 +1195,24 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
       current = write_sequence(current, cat, table.name, existing_rowid, seq_value, limits, cap)?
     }
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: inserted, total_changes: connection.total_changes + inserted)
+  var action_changes = 0
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+      Ok(found) => found,
+      Err(error) => {
+        match error {
+          foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => {
+            let _ = ignored
+            return Err(cause)
+          },
+        }
+      },
+    }
+    current = enforced.snapshot
+    action_changes = enforced.action_changes
+  }
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: inserted, total_changes: connection.total_changes + inserted + action_changes)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
