@@ -1,5 +1,6 @@
 ##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.catalog.change
 use src.catalog.create
@@ -36,7 +37,7 @@ pure unsupported(feature: Str) -> failure.DbError {
 export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
-  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0))
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: false, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
@@ -190,7 +191,13 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
     ast.InsertRows(_) => Err(unsupported("INSERT")),
     ast.UpdateRows(_) => Err(unsupported("UPDATE")),
     ast.DeleteRows(_) => Err(unsupported("DELETE")),
-    ast.RunPragma(_) => Err(unsupported("PRAGMA")),
+    ast.RunPragma(item) => {
+      let current = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
+      let run_value = pragma.execute(current, item)?
+      var next = run_value.state.connection
+      next.pragmas = pragma.encode(run_value.state.settings)
+      Ok(conn.Execution(connection: next, cursor: run_value.cursor))
+    },
     ast.RunVacuum(_) => Err(unsupported("VACUUM"))
   }
 }

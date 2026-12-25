@@ -539,7 +539,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   var stats = stats_in
   let before = snapshot_pages(connection.snapshot)?
   let cases = [
-    RefusalCase(sql: "PRAGMA table_info(t)", feature: "PRAGMA"),
+    RefusalCase(sql: "PRAGMA table_list", feature: "PRAGMA table_list"),
     RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", feature: "virtual table"),
     RefusalCase(sql: "VACUUM", feature: "VACUUM"),
   ]
@@ -576,7 +576,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
 
 proc check_readonly(stats_in: Stats, connection_in: conn.Connection) -> Result[PairOutcome] {
   var stats = note_case(stats_in)
-  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes)
+  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes, pragmas: connection_in.pragmas)
   let maybe = parser.parse_next("INSERT INTO t VALUES(20, 'ro', 0)", limits())?
   if maybe == null {
     return Err(failure.DbError.Sql(message: "read-only statement did not parse"))

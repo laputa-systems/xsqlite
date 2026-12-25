@@ -49,7 +49,7 @@ driver	E	expr	landed	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
 engine	E	driver,insert	landed	src/api/,src/cli/,tests/api/,tests/cli/	xsh tests/api/engine_reference.xsh && xsh tests/cli/protocol.xsh
 update-delete	B	insert	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
-foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
+foreign-keys	B	update-delete	active	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
 triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
 pragma	E	engine,integrity	active	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh && sh dev/conformance/pack.sh both schema_pragma
 fts-tokenizer	B	values	landed	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh

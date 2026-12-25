@@ -397,7 +397,7 @@ proc table_queries(specs: List[TableSpec], include_sequence: Bool) -> List[Str] 
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0)
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
 }
 
 
@@ -1107,7 +1107,7 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     connection = refused.connection
     saved = snapshot_pages(connection.snapshot)?
   }
-  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes)
+  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
   let _ = odb.execute("PRAGMA foreign_keys=ON")?
   let fk_pair = compare_statement(stats, "built fk on", odb, fk_conn, saved, "INSERT INTO plain(id,a) VALUES(6,60)", [])?
   stats = fk_pair.stats

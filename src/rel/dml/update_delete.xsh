@@ -1032,7 +1032,7 @@ stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Val
 }
 
 proc finish_execution(connection: conn.Connection, snapshot: cpage.Snapshot, return_names: List[Str], return_rows: List[List[value.Value]], changed: Int, action_changes: Int, last_rowid: Int) -> Result[conn.Execution, failure.DbError] {
-  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: changed, total_changes: connection.total_changes + changed + action_changes)
+  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: changed, total_changes: connection.total_changes + changed + action_changes, pragmas: connection.pragmas)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
