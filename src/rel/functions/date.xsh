@@ -23,6 +23,9 @@ type DateTime = {
   use_subsec: Bool,
 }
 
+enum OutputKind { OutputDate, OutputTime, OutputDateTime, OutputJulianDay, OutputUnixEpoch }
+enum FunctionKind { FunctionUnknown, FunctionStrftime, FunctionSimple(OutputKind) }
+
 type ParseOutcome = {ok: Bool, state: DateTime}
 type TzOutcome = {ok: Bool, tz: Int}
 type ModifierOutcome = {ok: Bool, state: DateTime}
@@ -922,77 +925,82 @@ pure days_after_sunday(p: DateTime) -> Int {
   ((p.i_jd + 129600000) / 86400000) % 7
 }
 
-pure simple_function(name: Str, values: List[value.Value], now_ms: Int) -> Result[value.Value?, failure.DbError] {
+pure simple_function(kind: OutputKind, values: List[value.Value], now_ms: Int) -> Result[value.Value?, failure.DbError] {
   let state_opt = prepare_is_date(values, now_ms)?
   if state_opt == null { return Ok(value.SqlNull) }
   var p = state_opt ?? empty_date()
-  if name == "julianday" {
-    p = compute_jd(p)
-    let jd = p.i_jd.float() / 86400000.0
-    return Ok(value.SqlReal(jd))
-  }
-  if name == "unixepoch" {
-    p = compute_jd(p)
-    if p.use_subsec {
-      let seconds = (p.i_jd - EPOCH_JULIAN_MS).float() / 1000.0
-      return Ok(value.SqlReal(seconds))
+  match kind {
+    OutputJulianDay => {
+      p = compute_jd(p)
+      let jd = p.i_jd.float() / 86400000.0
+      Ok(value.SqlReal(jd))
     }
-    return Ok(value.SqlInt(p.i_jd / 1000 - 210866760000))
-  }
-  if name == "date" {
-    p = compute_ymd(p)
-    var out: List[Int] = []
-    out = append_year_absolute(out, p.year)
-    out = append_byte(out, 45)
-    out = append_int_width(out, p.month, 2, 48)
-    out = append_byte(out, 45)
-    out = append_int_width(out, p.day, 2, 48)
-    return Ok(value.SqlText(bytes.from_ints(out) ?? b""))
-  }
-  if name == "time" {
-    p = compute_hms(p)
-    var out: List[Int] = []
-    out = append_int_width(out, p.hour, 2, 48)
-    out = append_byte(out, 58)
-    out = append_int_width(out, p.minute, 2, 48)
-    out = append_byte(out, 58)
-    if p.use_subsec {
-      let total_ms = number.real_to_integer(1000.0 * p.second + 0.5)
-      let seconds_part = total_ms / 1000
-      let millis_part = total_ms % 1000
-      out = append_int_width(out, seconds_part, 2, 48)
-      out = append_byte(out, 46)
-      out = append_int_width(out, millis_part, 3, 48)
-    } else {
-      let seconds_part = number.real_to_integer(p.second)
-      out = append_int_width(out, seconds_part, 2, 48)
+    OutputUnixEpoch => {
+      p = compute_jd(p)
+      if p.use_subsec {
+        let seconds = (p.i_jd - EPOCH_JULIAN_MS).float() / 1000.0
+        Ok(value.SqlReal(seconds))
+      } else {
+        Ok(value.SqlInt(p.i_jd / 1000 - 210866760000))
+      }
     }
-    return Ok(value.SqlText(bytes.from_ints(out) ?? b""))
+    OutputDate => {
+      p = compute_ymd(p)
+      var out: List[Int] = []
+      out = append_year_absolute(out, p.year)
+      out = append_byte(out, 45)
+      out = append_int_width(out, p.month, 2, 48)
+      out = append_byte(out, 45)
+      out = append_int_width(out, p.day, 2, 48)
+      Ok(value.SqlText(bytes.from_ints(out) ?? b""))
+    }
+    OutputTime => {
+      p = compute_hms(p)
+      var out: List[Int] = []
+      out = append_int_width(out, p.hour, 2, 48)
+      out = append_byte(out, 58)
+      out = append_int_width(out, p.minute, 2, 48)
+      out = append_byte(out, 58)
+      if p.use_subsec {
+        let total_ms = number.real_to_integer(1000.0 * p.second + 0.5)
+        let seconds_part = total_ms / 1000
+        let millis_part = total_ms % 1000
+        out = append_int_width(out, seconds_part, 2, 48)
+        out = append_byte(out, 46)
+        out = append_int_width(out, millis_part, 3, 48)
+      } else {
+        let seconds_part = number.real_to_integer(p.second)
+        out = append_int_width(out, seconds_part, 2, 48)
+      }
+      Ok(value.SqlText(bytes.from_ints(out) ?? b""))
+    }
+    OutputDateTime => {
+      p = compute_ymd_hms(p)
+      var out: List[Int] = []
+      out = append_year_absolute(out, p.year)
+      out = append_byte(out, 45)
+      out = append_int_width(out, p.month, 2, 48)
+      out = append_byte(out, 45)
+      out = append_int_width(out, p.day, 2, 48)
+      out = append_byte(out, 32)
+      out = append_int_width(out, p.hour, 2, 48)
+      out = append_byte(out, 58)
+      out = append_int_width(out, p.minute, 2, 48)
+      out = append_byte(out, 58)
+      if p.use_subsec {
+        let total_ms = number.real_to_integer(1000.0 * p.second + 0.5)
+        let seconds_part = total_ms / 1000
+        let millis_part = total_ms % 1000
+        out = append_int_width(out, seconds_part, 2, 48)
+        out = append_byte(out, 46)
+        out = append_int_width(out, millis_part, 3, 48)
+      } else {
+        let seconds_part = number.real_to_integer(p.second)
+        out = append_int_width(out, seconds_part, 2, 48)
+      }
+      Ok(value.SqlText(bytes.from_ints(out) ?? b""))
+    }
   }
-  p = compute_ymd_hms(p)
-  var out: List[Int] = []
-  out = append_year_absolute(out, p.year)
-  out = append_byte(out, 45)
-  out = append_int_width(out, p.month, 2, 48)
-  out = append_byte(out, 45)
-  out = append_int_width(out, p.day, 2, 48)
-  out = append_byte(out, 32)
-  out = append_int_width(out, p.hour, 2, 48)
-  out = append_byte(out, 58)
-  out = append_int_width(out, p.minute, 2, 48)
-  out = append_byte(out, 58)
-  if p.use_subsec {
-    let total_ms = number.real_to_integer(1000.0 * p.second + 0.5)
-    let seconds_part = total_ms / 1000
-    let millis_part = total_ms % 1000
-    out = append_int_width(out, seconds_part, 2, 48)
-    out = append_byte(out, 46)
-    out = append_int_width(out, millis_part, 3, 48)
-  } else {
-    let seconds_part = number.real_to_integer(p.second)
-    out = append_int_width(out, seconds_part, 2, 48)
-  }
-  Ok(value.SqlText(bytes.from_ints(out) ?? b""))
 }
 
 pure strftime_function(values: List[value.Value], now_ms: Int) -> Result[value.Value?, failure.DbError] {
@@ -1142,17 +1150,25 @@ pure strftime_function(values: List[value.Value], now_ms: Int) -> Result[value.V
   Ok(value.SqlText(bytes.from_ints(out) ?? b""))
 }
 
+pure parse_function(name: Str) -> FunctionKind {
+  if name == "date" { return FunctionSimple(OutputDate) }
+  if name == "time" { return FunctionSimple(OutputTime) }
+  if name == "datetime" { return FunctionSimple(OutputDateTime) }
+  if name == "julianday" { return FunctionSimple(OutputJulianDay) }
+  if name == "unixepoch" { return FunctionSimple(OutputUnixEpoch) }
+  if name == "strftime" { return FunctionStrftime }
+  FunctionUnknown
+}
+
 ## Calls a date or time function by its lowercase name.
 export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
   var values: List[value.Value] = []
   for operand in args {
     values += [operand.value]
   }
-  if name == "date" or name == "time" or name == "datetime" or name == "julianday" or name == "unixepoch" {
-    return simple_function(name, values, facts.now_ms)
+  match parse_function(name) {
+    FunctionUnknown => Ok(null),
+    FunctionStrftime => strftime_function(values, facts.now_ms),
+    FunctionSimple(kind) => simple_function(kind, values, facts.now_ms)
   }
-  if name == "strftime" {
-    return strftime_function(values, facts.now_ms)
-  }
-  Ok(null)
 }
