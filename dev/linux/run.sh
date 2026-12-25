@@ -53,6 +53,9 @@ mkdir -p "$RECEIPT_DIR"
 CONTAINER_SCRIPT=$(cat <<'EOF'
 set -u
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export GIT_CONFIG_COUNT=1
+export GIT_CONFIG_KEY_0=safe.directory
+export GIT_CONFIG_VALUE_0='*'
 if [ "$EMULATED" = no ] && grep -qi 'QEMU Virtual CPU' /proc/cpuinfo 2>/dev/null; then
     EMULATED=yes
 fi
