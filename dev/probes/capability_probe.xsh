@@ -15,7 +15,7 @@ let denied = run.capture --text $exe --deny=sqlite $script
 assert (denied.status.exit_code() ?? -99) == 2, "unknown deny option rejects with exit 2"
 assert denied.stderr.find("unknown xsh option") != null, "deny option is unknown"
 
-let true_status = run.status /usr/bin/true
+let true_status = run.status /bin/sh -c true
 assert true_status.ok, "top-level script may spawn a subprocess"
 let child = run.capture --text $exe -V
 assert (child.status.exit_code() ?? -99) == 0, "subprocess stdout capture works"
