@@ -195,6 +195,7 @@ export proc execute(connection: conn.Connection, parsed: ast.Parsed, parameters:
     },
     ast.UpdateRows(_) => Err(unsupported("UPDATE")),
     ast.DeleteRows(_) => Err(unsupported("DELETE")),
-    ast.RunPragma(_) => Err(unsupported("PRAGMA"))
+    ast.RunPragma(_) => Err(unsupported("PRAGMA")),
+    ast.RunVacuum(_) => Err(unsupported("VACUUM"))
   }
 }

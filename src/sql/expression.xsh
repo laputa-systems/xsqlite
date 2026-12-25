@@ -403,10 +403,7 @@ pure parse_cast(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failur
       go = false
     }
   }
-  if is_op(peek(ctx, p), "(") {
-    if first_start < 0 {
-      first_start = peek(ctx, p).start
-    }
+  if first_start >= 0 and is_op(peek(ctx, p), "(") {
     let opened = expect_op(ctx, p, "(")?
     var q = opened
     var count = 0
@@ -1146,7 +1143,7 @@ pure attach_alias(src: ast.Source, alias: AliasStep) -> Result[ast.Source, failu
       ast.FromTable(t) => Ok(ast.FromTable(ast.TableSource(table: t.table, alias: alias.alias, hint: t.hint))),
       ast.FromSelect(s) => Ok(ast.FromSelect(ast.SelectSource(select: s.select, alias: alias.alias))),
       ast.FromFunction(f) => Ok(ast.FromFunction(ast.FunctionSource(name: f.name, args: f.args, alias: alias.alias))),
-      ast.FromJoin(_) => Err(failure.DbError.Unsupported(feature: "aliased parenthesized join", message: "a parenthesized join alias cannot be represented"))
+      ast.FromJoin(j) => Ok(ast.FromJoin(ast.JoinSource(kind: j.kind, natural: j.natural, left: j.left, right: j.right, on: j.on, using_columns: j.using_columns, alias: alias.alias)))
     }
   }
 }
@@ -1335,7 +1332,7 @@ export pure parse_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Sour
     if is_op(tok, ",") {
       let right = parse_source_primary(ctx, p + 1, depth)?
       let cons = parse_join_constraint(ctx, right.pos, depth)?
-      let join = ast.JoinSource(kind: ast.CrossJoin, natural: false, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns)
+      let join = ast.JoinSource(kind: ast.CrossJoin, natural: false, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns, alias: null)
       left = ast.FromJoin(join)
       p = cons.pos
     } else {
@@ -1343,7 +1340,7 @@ export pure parse_source(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Sour
       if info.present {
         let right = parse_source_primary(ctx, info.pos, depth)?
         let cons = parse_join_constraint(ctx, right.pos, depth)?
-        let join = ast.JoinSource(kind: join_kind_of(info), natural: info.natural, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns)
+        let join = ast.JoinSource(kind: join_kind_of(info), natural: info.natural, left: left, right: right.value, on: cons.on, using_columns: cons.using_columns, alias: null)
         left = ast.FromJoin(join)
         p = cons.pos
       } else {

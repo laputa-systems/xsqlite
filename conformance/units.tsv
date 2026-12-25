@@ -21,7 +21,7 @@ packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh refer
 packs-schema	F	harness	landed	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
 packs-functions	F	harness	landed	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
 packs-fts	F	harness	landed	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
-grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
+grammar-rest	A	parser	landed	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
 ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
 table-write	C	space,read-tree	landed	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
@@ -36,8 +36,8 @@ op-sort	B	values	landed	src/rel/operators/sort.xsh,tests/rel/operators/sort_refe
 op-compound	B	values	landed	src/rel/operators/compound.xsh,tests/rel/operators/compound_reference.xsh	xsh tests/rel/operators/compound_reference.xsh
 op-window	B	fn-aggregate,op-sort	landed	src/rel/operators/window.xsh,tests/rel/operators/window_reference.xsh	xsh tests/rel/operators/window_reference.xsh
 select-core	B	catalog,expr,fn-scalar,op-sort	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/core_reference.xsh
-select-join	B	select-core	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
-select-group	B	select-core,fn-aggregate	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
+select-join	B	select-core	landed	src/rel/query/,tests/rel/query/	xsh tests/rel/query/join_reference.xsh
+select-group	B	select-core,fn-aggregate	active	src/rel/query/,tests/rel/query/	xsh tests/rel/query/group_reference.xsh
 select-subquery	B	select-join	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/subquery_reference.xsh
 select-compound	B	select-core,op-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/compound_reference.xsh
 select-cte	B	select-subquery,select-compound	pending	src/rel/query/,tests/rel/query/	xsh tests/rel/query/cte_reference.xsh
@@ -47,7 +47,7 @@ ddl-change	E	ddl-create	landed	src/catalog/change.xsh,tests/catalog/change_refer
 insert	B	select-core,ddl-create	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/insert_reference.xsh
 driver	E	expr	landed	src/cli/,tests/cli/	xsh tests/cli/protocol.xsh
 engine	E	driver,insert	active	src/api/,src/cli/,tests/api/	sh dev/conformance/pack.sh both schema_transaction query_select write_insert
-update-delete	B	insert	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
+update-delete	B	insert	active	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/update_delete_reference.xsh
 conflicts	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/conflict_reference.xsh
 foreign-keys	B	update-delete	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
 triggers	B	conflicts,select-subquery	pending	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh

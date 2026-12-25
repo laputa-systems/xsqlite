@@ -96,6 +96,15 @@ pure parse_explain(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressi
   }
 }
 
+pure parse_schema_ident(ctx: expression.Ctx, pos: Int) -> Result[expression.Step[Str], failure.DbError] {
+  let tok = expression.peek(ctx, pos)
+  if expression.is_word(tok, "null") {
+    Ok(expression.Step(pos: pos + 1, value: tok.text))
+  } else {
+    expression.parse_ident(ctx, pos)
+  }
+}
+
 pure parse_attach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
   if expression.is_word(expression.peek(ctx, p), "database") {
@@ -103,7 +112,7 @@ pure parse_attach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
   }
   let target = expression.parse_expr(ctx, p, depth + 1)?
   let after_as = expression.expect_word(ctx, target.pos, "as")?
-  let schema = expression.parse_ident(ctx, after_as)?
+  let schema = parse_schema_ident(ctx, after_as)?
   if expression.peek(ctx, schema.pos).kind == token.Eof or expression.is_op(expression.peek(ctx, schema.pos), ";") {
     Err(unsupported_statement("ATTACH"))
   } else {
@@ -116,7 +125,7 @@ pure parse_detach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
   if expression.is_word(expression.peek(ctx, p), "database") {
     p = p + 1
   }
-  let schema = expression.parse_ident(ctx, p)?
+  let schema = parse_schema_ident(ctx, p)?
   if expression.peek(ctx, schema.pos).kind == token.Eof or expression.is_op(expression.peek(ctx, schema.pos), ";") {
     Err(unsupported_statement("DETACH"))
   } else {
@@ -127,32 +136,25 @@ pure parse_detach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
 pure parse_vacuum(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
   var p = pos + 1
   let next = expression.peek(ctx, p)
+  var schema: Str? = null
+  var into: ast.Expr? = null
   if next.kind == token.Eof or expression.is_op(next, ";") {
-    Err(unsupported_statement("VACUUM"))
+    Ok(expression.Step(pos: p, value: ast.RunVacuum(ast.Vacuum(schema: null, into: null))))
   } else if expression.is_word(next, "into") {
     let expr = expression.parse_expr(ctx, p + 1, depth + 1)?
-    let after = expression.peek(ctx, expr.pos)
-    if after.kind == token.Eof or expression.is_op(after, ";") {
-      Err(unsupported_statement("VACUUM"))
-    } else {
-      Err(expression.fail_at(after))
-    }
+    into = expr.value
+    p = expr.pos
+    Ok(expression.Step(pos: p, value: ast.RunVacuum(ast.Vacuum(schema: null, into: into))))
   } else {
-    let schema = expression.parse_table_name(ctx, p)?
-    let after = expression.peek(ctx, schema.pos)
-    if expression.is_word(after, "into") {
-      let expr = expression.parse_expr(ctx, schema.pos + 1, depth + 1)?
-      let tail = expression.peek(ctx, expr.pos)
-      if tail.kind == token.Eof or expression.is_op(tail, ";") {
-        Err(unsupported_statement("VACUUM"))
-      } else {
-        Err(expression.fail_at(tail))
-      }
-    } else if after.kind == token.Eof or expression.is_op(after, ";") {
-      Err(unsupported_statement("VACUUM"))
-    } else {
-      Err(expression.fail_at(after))
+    let name = expression.parse_ident(ctx, p)?
+    schema = name.value
+    p = name.pos
+    if expression.is_word(expression.peek(ctx, p), "into") {
+      let expr = expression.parse_expr(ctx, p + 1, depth + 1)?
+      into = expr.value
+      p = expr.pos
     }
+    Ok(expression.Step(pos: p, value: ast.RunVacuum(ast.Vacuum(schema: schema, into: into))))
   }
 }
 
