@@ -21,7 +21,7 @@ packs-write	F	harness	landed	tests/packs/write_	sh dev/conformance/pack.sh refer
 packs-schema	F	harness	landed	tests/packs/schema_	sh dev/conformance/pack.sh reference schema_create schema_alter_drop schema_transaction schema_pragma
 packs-functions	F	harness	landed	tests/packs/function_	sh dev/conformance/pack.sh reference function_scalar function_date function_json
 packs-fts	F	harness	landed	tests/packs/fts_	sh dev/conformance/pack.sh reference fts_match fts_write
-grammar-rest	A	parser	pending	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
+grammar-rest	A	parser	landed	src/sql/,tests/sql/,src/contracts/ast.xsh	xsh tests/sql/differential.xsh && xsh tests/sql/roundtrip.xsh
 ordering	C	codec,values	landed	src/storage/codec/ordering.xsh,src/rel/value/compare.xsh	make interop && xsh tests/rel/differential.xsh
 space	C	codec	landed	src/storage/space.xsh,tests/storage/space_reference.xsh	xsh tests/storage/space_reference.xsh
 table-write	C	space,read-tree	landed	src/storage/tree/table_write.xsh,tests/storage/tree/table_write_reference.xsh	xsh tests/storage/tree/table_write_reference.xsh
