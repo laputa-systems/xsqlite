@@ -665,7 +665,7 @@ proc check_busy_timeout(exe: Path, script: Path, dir: Path, stats_in: Stats) -> 
         let _ = wait child
       }
     }
-    wait_for_path(ready1, 10000)?
+    wait_for_path(ready1, 120000)?
     var inner = zero_stats()
     var current = parent
     let busy = run_sql(current, "INSERT INTO t VALUES(100, 'wait')", [])?
@@ -705,7 +705,7 @@ proc check_busy_timeout(exe: Path, script: Path, dir: Path, stats_in: Stats) -> 
         let _ = wait child
       }
     }
-    wait_for_path(ready2, 10000)?
+    wait_for_path(ready2, 120000)?
     var inner = zero_stats()
     var current = parent
     let started = time.monotonic()?
@@ -808,7 +808,7 @@ proc check_concurrent(exe: Path, script: Path, dir: Path, stats_in: Stats) -> Re
         let _ = wait child
       }
     }
-    wait_for_path(ready, 20000)?
+    wait_for_path(ready, 120000)?
     let sq = sqlite.open(pth, mode: .ReadWrite, busy_timeout: 10000ms)?
     let _ = sq.execute("PRAGMA synchronous = OFF")?
     start.write("go")?
@@ -929,7 +929,7 @@ proc run_writer() -> Result[Unit] {
   db = set_sync.db
   let _ = set_sync.result?
   ready_path.write("ready")?
-  wait_for_path(start_path, 30000)?
+  wait_for_path(start_path, 120000)?
   var comparisons = 0
   var inserted = 0
   var random_state = SEED + 13

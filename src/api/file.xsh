@@ -468,7 +468,7 @@ proc refresh_transaction_frames(connection: conn.Connection, old_snapshot: cpage
   var frames: List[conn.SavepointFrame] = []
   for frame in connection.savepoints {
     if same_generation(frame.snapshot.base, old_snapshot.base) and same_overlay(frame.snapshot.overlay, old_snapshot.overlay) {
-      frames += [conn.SavepointFrame(name: frame.name, snapshot: connection.snapshot, schema: connection.schema)]
+      frames += [conn.SavepointFrame(name: frame.name, base: frame.base, snapshot: connection.snapshot, schema: connection.schema)]
     } else {
       frames += [frame]
     }
