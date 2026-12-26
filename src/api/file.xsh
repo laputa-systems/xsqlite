@@ -719,8 +719,11 @@ pure open_options(mode: conn.OpenMode) -> model.OpenOptions {
   }
 }
 
-## Opens a database file in read-only, read-write or create mode under a durability profile. Durable is the default and keeps DELETE/WAL journaling with crash-consistent recovery; UnsafeNonDurable is an explicit opt-in required for PRAGMA journal_mode = OFF and PRAGMA synchronous = OFF. A missing file fails with CantOpen unless creating. The file is validated and its schema loaded under a SHARED lock after hot-journal recovery; unsupported files fail before any change.
-export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable) -> Result[Database, failure.DbError] {
+## Opens a database file in read-only, read-write or create mode under a durability profile. Durable is the default and keeps DELETE/WAL journaling with crash-consistent recovery; UnsafeNonDurable is an explicit opt-in required for PRAGMA journal_mode = OFF and PRAGMA synchronous = OFF. Loadable extensions are always refused: ExtensionDisabled is the default, and ExtensionEnabled fails closed with SQLite's not authorized refusal before any file is opened or created. A missing file fails with CantOpen unless creating. The file is validated and its schema loaded under a SHARED lock after hot-journal recovery; unsupported files fail before any change.
+export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable, extensions: conn.ExtensionLoading = conn.ExtensionDisabled) -> Result[Database, failure.DbError] {
+  if extensions == conn.ExtensionEnabled {
+    return Err(failure.DbError.Unsupported(feature: "load_extension", message: "not authorized"))
+  }
   let target = resolve_target(path, mode)?
   let ops = hostfile.host_operations()
   let opened = ops.open(model.HostStore, target, open_options(mode))
@@ -994,6 +997,7 @@ pure is_write_statement(statement: ast.Statement) -> Bool {
     ast.Drop(_) => true,
     ast.Alter(_) => true,
     ast.RunVacuum(vacuum) => vacuum.into == null,
+    ast.Analyze(_) => true,
     else => false
   }
 }

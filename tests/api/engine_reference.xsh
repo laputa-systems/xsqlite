@@ -558,6 +558,7 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
     RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING rtree(id, minx, maxx, miny, maxy)", feature: "virtual table"),
     RefusalCase(sql: "CREATE VIRTUAL TABLE vt2 USING nosuchmod(x)", feature: "virtual table"),
     RefusalCase(sql: "VACUUM", feature: "VACUUM"),
+    RefusalCase(sql: "SELECT load_extension('x')", feature: "load_extension"),
   ]
   var index = 0
   for item in cases {

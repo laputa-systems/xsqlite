@@ -11,6 +11,9 @@ export enum OpenMode { OpenReadOnly, OpenReadWrite, OpenCreate }
 ## The durability profile a connection is opened with. Durable keeps atomic rollback-journal or WAL commits and crash-consistent recovery; UnsafeNonDurable is an explicit opt-in required before PRAGMA journal_mode = OFF or PRAGMA synchronous = OFF is accepted on a file connection.
 export enum DurabilityProfile { Durable, UnsafeNonDurable }
 
+## Whether an open asks to load SQLite extensions. Loadable extensions are excluded from xsqlite: ExtensionDisabled is the default and matches node:sqlite's allowExtension:false, and ExtensionEnabled fails closed with SQLite's not authorized refusal before any file or database is created.
+export enum ExtensionLoading { ExtensionDisabled, ExtensionEnabled }
+
 ## The text a durability profile is reported as in CLI receipts and qualification records.
 export pure durability_text(profile: DurabilityProfile) -> Str {
   match profile {

@@ -159,15 +159,16 @@ pure parse_vacuum(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
 }
 
 pure parse_analyze(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
+  let _ = depth
   let p = pos + 1
   let next = expression.peek(ctx, p)
   if next.kind == token.Eof or expression.is_op(next, ";") {
-    Err(unsupported_statement("ANALYZE"))
+    Ok(expression.Step(pos: p, value: ast.Analyze(ast.AnalyzeTarget(schema: null, name: null))))
   } else {
     let target = expression.parse_table_name(ctx, p)?
     let after = expression.peek(ctx, target.pos)
     if after.kind == token.Eof or expression.is_op(after, ";") {
-      Err(unsupported_statement("ANALYZE"))
+      Ok(expression.Step(pos: target.pos, value: ast.Analyze(ast.AnalyzeTarget(schema: target.value.schema, name: target.value.name))))
     } else {
       Err(expression.fail_at(after))
     }

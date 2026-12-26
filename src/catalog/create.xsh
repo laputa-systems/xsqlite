@@ -1423,6 +1423,24 @@ proc create_trigger(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Crea
   Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
+## Creates SQLite's sqlite_stat1(tbl,idx,stat) table when the snapshot has none and returns the next snapshot with its loaded schema. Used by ANALYZE before it clears and writes statistics.
+export proc ensure_stat1(snapshot: cpage.Snapshot, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
+  let writable = space.open(snapshot)?
+  let before = catalog.load_catalog(writable, limits)?
+  let entries = read_entries(writable, limits)?
+  let existing = find_named(entries, ["table"], "sqlite_stat1")
+  if existing != null {
+    return Ok(CreateResult(snapshot: snapshot, schema: before.schema))
+  }
+  let allocated = table_write.create_root(writable, limits)?
+  var current = allocated.snapshot
+  let rowid = next_schema_rowid(entries)
+  current = append_schema_row(current, rowid, "table", "sqlite_stat1", "sqlite_stat1", allocated.page, "CREATE TABLE sqlite_stat1(tbl,idx,stat)", limits)?
+  let next_snapshot = finish_header(current, true, limits)?
+  let next_catalog = catalog.load_catalog(next_snapshot, limits)?
+  Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
+}
+
 ## Applies one parsed CREATE statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, non-fts5 virtual tables, CREATE TABLE AS SELECT, expression indexes and partial indexes fail with Unsupported before any change.
 export proc create(snapshot: cpage.Snapshot, parsed: ast.Parsed, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
   match parsed.statement {

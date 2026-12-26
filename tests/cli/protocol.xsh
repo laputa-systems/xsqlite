@@ -710,11 +710,11 @@ const UNSUPPORTED_CASES: List[UnsupportedCase] = [
   {sql: "PRAGMA table_list", feature: "PRAGMA table_list"},
   {sql: "EXPLAIN SELECT 1", feature: "EXPLAIN"},
   {sql: "VACUUM", feature: "VACUUM"},
-  {sql: "ANALYZE", feature: "ANALYZE"},
   {sql: "REINDEX", feature: "REINDEX"},
 ]
 
 const ERROR_SQL: List[QueryCase] = [
+  {label: "load_extension", sql: "SELECT load_extension('x')"},
   {label: "no_such_column", sql: "SELECT x"},
   {label: "no_such_function", sql: "SELECT nosuchfunc(1)"},
   {label: "wrong_args", sql: "SELECT abs()"},
