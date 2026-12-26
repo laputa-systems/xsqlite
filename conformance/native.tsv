@@ -12,7 +12,7 @@ pack:query_subquery	100	100
 pack:query_window	145	145
 pack:schema_alter_drop	209	211
 pack:schema_create	194	220
-pack:schema_pragma	126	127
+pack:schema_pragma	127	127
 pack:schema_transaction	206	206
 pack:write_conflict	210	214
 pack:write_constraints	206	206

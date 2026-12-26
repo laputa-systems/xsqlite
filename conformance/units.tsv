@@ -52,7 +52,7 @@ conflicts	B	update-delete	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/c
 foreign-keys	B	update-delete	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/foreign_key_reference.xsh
 triggers	B	conflicts,select-subquery	landed	src/rel/dml/,tests/rel/dml/	xsh tests/rel/dml/trigger_reference.xsh
 pragma	E	engine,integrity	landed	src/api/pragma.xsh,tests/api/pragma_reference.xsh	xsh tests/api/pragma_reference.xsh
-auto-vacuum	C	pragma,space	active	src/storage/space.xsh,src/storage/codec/header.xsh,src/api/pragma.xsh,tests/storage/space_reference.xsh,dev/conformance/packs/,tests/io/pager.xsh	sh dev/conformance/pack.sh both schema_pragma
+auto-vacuum	C	pragma,space	landed	src/storage/space.xsh,src/storage/codec/header.xsh,src/api/pragma.xsh,tests/storage/space_reference.xsh,dev/conformance/packs/,tests/io/pager.xsh	sh dev/conformance/pack.sh both schema_pragma
 fts-tokenizer	B	values	landed	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	landed	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
 fts-write	B	fts-read,engine	landed	src/fts/,tests/fts/	xsh tests/fts/write_reference.xsh
