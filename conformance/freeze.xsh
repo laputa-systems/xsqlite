@@ -128,8 +128,8 @@ for i in range(1, scope_lines.len()) {
   }
 }
 require(scope_rows == 392, f"scope.tsv has {scope_rows} rows, expected 392")
-require(covered == 248, f"scope.tsv covered count is {covered}, expected 248")
-require(blockers == 7, f"scope.tsv blocker count is {blockers}, expected 7")
+require(covered == 250, f"scope.tsv covered count is {covered}, expected 250")
+require(blockers == 5, f"scope.tsv blocker count is {blockers}, expected 5")
 require(conditional == 127, f"scope.tsv conditional count is {conditional}, expected 127")
 require(excluded == 10, f"scope.tsv excluded count is {excluded}, expected 10")
 
