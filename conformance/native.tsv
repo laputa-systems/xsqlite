@@ -10,7 +10,7 @@ pack:query_join	120	120
 pack:query_select	100	100
 pack:query_subquery	99	100
 pack:query_window	25	145
-pack:schema_alter_drop	203	211
+pack:schema_alter_drop	209	211
 pack:schema_create	194	220
 pack:schema_pragma	126	127
 pack:schema_transaction	206	206

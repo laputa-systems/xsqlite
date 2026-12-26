@@ -64,7 +64,7 @@ vfs	D	file-handle,fault-model	landed	src/io/file.xsh,src/contracts/session.xsh,t
 locks	D	vfs	landed	src/io/lock.xsh,tests/io/lock_reference.xsh	xsh tests/io/lock_reference.xsh
 pager	D	locks,space	landed	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/io/pager.xsh
 rollback	D	pager,journal-format	landed	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
-file-engine	E	engine,rollback	active	src/api/engine.xsh,src/api/file.xsh,src/cli/main.xsh,tests/api/file_reference.xsh,tests/cli/protocol.xsh	xsh tests/api/file_reference.xsh
+file-engine	E	engine,rollback	landed	src/api/engine.xsh,src/api/file.xsh,src/cli/main.xsh,tests/api/file_reference.xsh,tests/cli/protocol.xsh	xsh tests/api/file_reference.xsh
 wal-read	D	wal-format,locks,shm,shared-map	active	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
 wal-write	D	wal-read,rollback	pending	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
 crash	D	file-engine,wal-write	pending	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
