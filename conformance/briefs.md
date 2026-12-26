@@ -27,7 +27,7 @@ Needs the owner or an agent the owner trusts with the private repositories. Repe
 
 ## scope-freeze
 
-Set a final disposition for every row of conformance/cases.tsv and every feature in dev/inventory/features.tsv, then list every required feature with the pack or corpus file that tests it. A required feature without a test blocks the freeze. Record the denominator in docs/roadmap.md.
+Set a final disposition for every row of conformance/cases.tsv and every feature in dev/inventory/features.tsv, then list every required feature with the pack or corpus file that tests it. A required feature without a test blocks the freeze. Record the denominator in docs/roadmap.md. The private census is finished and its results live only in the private census repository; the public inventories carry only dispositions, totals and unlisted_use flags. Extend conformance/suites.tsv (or add a conformance file covered by the owns) with the required-feature-to-test mapping: for every feature marked required, name the pack (tests/packs/<name>.test) or corpus/reference file that tests it, and name each required feature that has no test as a blocker instead of inventing a coverage claim. Record the frozen denominator in the roadmap Status: the sqllogictest cases (622 files: 618 required, 4 conditional), the packs, the suites, and the feature counts (required/conditional/excluded), each traceable to the file that lists it. Check: make conformance.
 
 ## file-handle
 
