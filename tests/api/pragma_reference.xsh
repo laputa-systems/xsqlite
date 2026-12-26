@@ -819,6 +819,7 @@ proc scenario_tables(stats_in: Stats) -> Result[Stats] {
     "CREATE VIEW v2(p, q) AS SELECT a, b FROM t2",
     "CREATE VIEW bad AS SELECT missing FROM t1",
     "PRAGMA page_count",
+    "PRAGMA database_list",
     "PRAGMA table_info(pa_tba)",
     "PRAGMA table_info('pa_tba')",
     "PRAGMA table_info(PA_TBA)",
@@ -1040,7 +1041,7 @@ proc scenario_refusals(stats_in: Stats) -> Result[Stats] {
   let names = [
     "analysis_limit", "automatic_index", "cache_spill", "case_sensitive_like", "cell_size_check",
     "checkpoint_fullfsync", "collation_list", "compile_options", "count_changes", "data_version",
-    "database_list", "default_cache_size", "defer_foreign_keys", "empty_result_callbacks",
+    "default_cache_size", "defer_foreign_keys", "empty_result_callbacks",
     "foreign_key_list", "freelist_count", "full_column_names", "fullfsync", "function_list",
     "hard_heap_limit", "index_info", "index_list", "index_xinfo", "lock_proxy_file", "module_list",
     "pragma_list", "read_uncommitted", "recursive_triggers", "reverse_unordered_selects",
