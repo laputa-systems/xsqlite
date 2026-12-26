@@ -1,6 +1,10 @@
 ##! Native regression tests for the features the replay unit closes: partial and expression indexes, JSON functions over values, printf and format, CHECK expressions in DML, trigger-body SELECT over NEW and OLD, WITH on INSERT SELECT, DML subqueries, ATTACH ':memory:' with schema-qualified statements and PRAGMA database_list, each compared statement by statement with SQLite over in-memory connections.
 
 use bytes
+use fs
+use path
+use process
+use dev.replay.clock as replay_clock
 use src.api.engine as engine
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -13,7 +17,7 @@ use sqlite
 type Stats = {comparisons: Int, mismatches: Int, details: List[Str]}
 type Outcome = {ok: Bool, code: Int, message: Str, columns: List[Str], rows: List[List[Str]], changes: Int, last_rowid: Int}
 type NativeResult = {outcome: Outcome, connection: conn.Connection}
-type Pair = {stats: Stats, connection: conn.Connection}
+type Pair = {stats: Stats, connection: conn.Connection, columns: List[Str], rows: List[List[Str]]}
 
 pure limits() -> transaction.Limits {
   transaction.Limits(value_bytes: 1000000, sql_bytes: 1000000, expression_depth: 100, compound_terms: 100, columns: 100, parameters: 100, trigger_depth: 10, dirty_pages: 1000, sort_rows: 1000)
@@ -249,7 +253,7 @@ proc compare_step(stats_in: Stats, label: Str, odb, connection: conn.Connection,
   }
   stats = check_int(stats, label + " changes " + sql_text, left.changes, right.changes)
   stats = check_int(stats, label + " last_rowid " + sql_text, left.last_rowid, right.last_rowid)
-  Ok(Pair(stats: stats, connection: native.connection))
+  Ok(Pair(stats: stats, connection: native.connection, columns: right.columns, rows: right.rows))
 }
 
 proc run_script(stats_in: Stats, label: Str, statements: List[Str]) -> Result[Stats] {
@@ -484,4 +488,123 @@ test replay_features_attach_and_database_list {
   ]
   let stats = run_script(zero(), "attach", statements)?
   finish("attach", stats)
+}
+
+type PinCase = {label: Str, sql: Str, expected: Str, rewrites: Int}
+type CapturedRun = {stats: Stats, columns: List[Str], rows: List[List[Str]]}
+type RunnerRun = {code: Int, output: Str}
+
+proc check_pin(stats_in: Stats, item: PinCase) -> Stats {
+  let result = replay_clock.pin_clock(item.sql)
+  var stats = check_text(stats_in, "pin " + item.label + " text", item.expected, result.text)
+  stats = check_int(stats, "pin " + item.label + " rewrites", item.rewrites, result.rewrites)
+  stats
+}
+
+proc run_script_capture(stats_in: Stats, label: Str, statements: List[Str]) -> Result[CapturedRun] {
+  var stats = stats_in
+  let odb = sqlite.memory()?
+  var connection = engine.open_memory(conn.OpenCreate, limits())?
+  var columns: List[Str] = []
+  var rows: List[List[Str]] = []
+  for sql_text in statements {
+    let pair = compare_step(stats, label, odb, connection, sql_text)?
+    stats = pair.stats
+    connection = pair.connection
+    columns = pair.columns
+    rows = pair.rows
+  }
+  let _ = odb.close()?
+  Ok(CapturedRun(stats: stats, columns: columns, rows: rows))
+}
+
+proc rows_key(rows: List[List[Str]]) -> Str {
+  var lines: List[Str] = []
+  for row in rows {
+    lines += [row.join("|")]
+  }
+  lines.join(";")
+}
+
+proc run_replay_runner(arguments: List[Str]) -> Result[RunnerRun] {
+  var argv: List[Str] = [".work/tools/xsh", "dev/replay/run.xsh"]
+  for item in arguments {
+    argv += [item]
+  }
+  let command = process.command_argv(p".work/tools/xsh", argv)
+  let captured = process.capture(command)?
+  let stdout = captured.stdout.utf8()?
+  let stderr = captured.stderr.utf8()?
+  Ok(RunnerRun(code: captured.status.exit_code() ?? -1, output: stdout + stderr))
+}
+
+test replay_features_clock_pinning_rewrites {
+  let pinned = "2026-01-01 00:00:00"
+  let quoted = "'" + pinned + "'"
+  let cases: List[PinCase] = [
+    PinCase(label: "now", sql: "SELECT datetime('now')", expected: f"SELECT datetime({quoted})", rewrites: 1),
+    PinCase(label: "now-case-modifier", sql: "SELECT datetime('NOW', '+10 minutes')", expected: f"SELECT datetime({quoted}, '+10 minutes')", rewrites: 1),
+    PinCase(label: "unixepoch-strftime", sql: "SELECT unixepoch('now'), strftime('%s','now')", expected: f"SELECT unixepoch({quoted}), strftime('%s',{quoted})", rewrites: 2),
+    PinCase(label: "defaults", sql: "CREATE TABLE t (a TEXT DEFAULT (datetime('now')), b TEXT DEFAULT CURRENT_TIMESTAMP, c TEXT DEFAULT CURRENT_DATE, d TEXT DEFAULT CURRENT_TIME)", expected: f"CREATE TABLE t (a TEXT DEFAULT (datetime({quoted})), b TEXT DEFAULT {quoted}, c TEXT DEFAULT '2026-01-01', d TEXT DEFAULT '00:00:00')", rewrites: 4),
+    PinCase(label: "zero-arg", sql: "SELECT datetime(), date(), time(), julianday(), unixepoch(), strftime('%s')", expected: f"SELECT datetime({quoted}), date({quoted}), time({quoted}), julianday({quoted}), unixepoch({quoted}), strftime('%s', {quoted})", rewrites: 6),
+    PinCase(label: "timediff", sql: "SELECT timediff('now', CURRENT_TIMESTAMP)", expected: f"SELECT timediff({quoted}, {quoted})", rewrites: 2),
+    PinCase(label: "subsec-time-value", sql: "SELECT datetime('subsec'), datetime('now','subsec')", expected: f"SELECT datetime({quoted}), datetime({quoted},'subsec')", rewrites: 2),
+    PinCase(label: "data-now", sql: "INSERT INTO t VALUES ('now')", expected: "INSERT INTO t VALUES ('now')", rewrites: 0),
+    PinCase(label: "data-default", sql: "CREATE TABLE t (a TEXT DEFAULT 'now')", expected: "CREATE TABLE t (a TEXT DEFAULT 'now')", rewrites: 0),
+    PinCase(label: "quoted-identifiers", sql: "SELECT 'now', \"current_time\", [current_date], 'CURRENT_TIMESTAMP' FROM t", expected: "SELECT 'now', \"current_time\", [current_date], 'CURRENT_TIMESTAMP' FROM t", rewrites: 0),
+    PinCase(label: "table-named-date", sql: "CREATE TABLE date (a TEXT DEFAULT 'now')", expected: "CREATE TABLE date (a TEXT DEFAULT 'now')", rewrites: 0),
+    PinCase(label: "comments", sql: "SELECT 1 -- datetime('now')\n/* CURRENT_TIMESTAMP */", expected: "SELECT 1 -- datetime('now')\n/* CURRENT_TIMESTAMP */", rewrites: 0),
+    PinCase(label: "zero-arg-strftime", sql: "SELECT strftime()", expected: "SELECT strftime()", rewrites: 0),
+    PinCase(label: "padded-now", sql: "SELECT datetime(' now ')", expected: "SELECT datetime(' now ')", rewrites: 0),
+    PinCase(label: "index-expression", sql: "CREATE INDEX i ON t(date('now')) WHERE date(x) = 'now'", expected: f"CREATE INDEX i ON t(date({quoted})) WHERE date(x) = 'now'", rewrites: 1),
+  ]
+  var stats = zero()
+  for item in cases {
+    stats = check_pin(stats, item)
+  }
+  finish("clock-rewrites", stats)
+}
+
+test replay_features_clock_pinning_determinism {
+  let raw: List[Str] = [
+    "CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')), due TEXT DEFAULT (datetime('now', '+10 days')), note TEXT DEFAULT 'now')",
+    "INSERT INTO t(id) VALUES (1)",
+    "SELECT id, at, due, note, CURRENT_TIMESTAMP, CURRENT_TIME, CURRENT_DATE, unixepoch('now'), strftime('%s','now') FROM t",
+  ]
+  let pinned: List[Str] = [replay_clock.pin_clock(item).text for item in raw]
+  let first = run_script_capture(zero(), "clock", pinned)?
+  let second = run_script_capture(zero(), "clock", pinned)?
+  assert first.stats.mismatches == 0, "pinned clock run mismatched oracle"
+  assert second.stats.mismatches == 0, "second pinned clock run mismatched oracle"
+  let expected = "i1|t323032362d30312d30312030303a30303a3030|t323032362d30312d31312030303a30303a3030|t6e6f77|t323032362d30312d30312030303a30303a3030|t30303a30303a3030|t323032362d30312d3031|i1767225600|t31373637323235363030"
+  var stats = zero()
+  stats = check_text(stats, "pinned rows across runs", rows_key(first.rows), rows_key(second.rows))
+  stats = check_text(stats, "pinned rows expected", expected, rows_key(first.rows))
+  stats = check_int(stats, "pinned run comparisons", first.stats.comparisons, second.stats.comparisons)
+  finish("clock-determinism", stats)
+}
+
+test replay_features_clock_runner_gate {
+  let base = p".work/tmp"
+  base.mkdir()?
+  let temp = fs.tempdir_in(base)?
+  defer { temp.close()? }
+  let dir = path.absolute(temp.host_path()?)? 
+  let clean_path = dir / "clock.sql"
+  clean_path.write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, at, CURRENT_TIMESTAMP, CURRENT_DATE FROM t;\n")?
+  let first = run_replay_runner(["--strict", dir.display()])?
+  let second = run_replay_runner(["--strict", dir.display()])?
+  assert first.code == 0, f"pinned clock replay failed strict: {first.output}"
+  assert second.code == 0, f"second pinned clock replay failed strict: {second.output}"
+  assert first.output == second.output, "pinned clock replay output changed between runs"
+  assert first.output.find("clock=pinned") != null, "pinned replay reports clock=pinned"
+  assert first.output.find("replay strict: PASS") != null, "pinned replay passes strict"
+  let diverge_dir = dir / "diverge"
+  diverge_dir.mkdir()?
+  (diverge_dir / "clock_diverges.sql").write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, hex(randomblob(32)) FROM t;\n")?
+  let diverged = run_replay_runner(["--strict", diverge_dir.display()])?
+  assert diverged.code != 0, "divergent pinned-clock replay must fail strict"
+  assert diverged.output.find("clock=pinned") != null, "divergent pinned replay still reports clock=pinned"
+  assert diverged.output.find("replay strict: FAILED") != null, "divergent pinned replay reports strict failure"
+  assert diverged.output.find("divergent") != null, "divergent pinned replay is classified divergent"
 }

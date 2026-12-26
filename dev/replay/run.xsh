@@ -3,7 +3,7 @@
 ##! Usage: xsh dev/replay/run.xsh [--permissive|--strict] [REPLAY_DIR]
 ##! The positional argument is a replay script directory; the default is dev/inventory/replay. Text cells replace each side's own scratch database path with <db>, because the two drivers run on two distinct files by construction, so PRAGMA database_list reports one comparable file column.
 ##!
-##! Scripts that read the wall clock ('now', current_timestamp, current_time or current_date) have every oracle/native statement pair aligned to a fresh wall-clock second so both drivers observe the same time. An attempt that straddles a second boundary and diverges is rerun from fresh databases, up to three attempts. The SQL and the comparison are unchanged.
+##! Scripts that read the wall clock are pinned deterministically before either driver sees the SQL: a token-level rewrite (dev/replay/clock.xsh) replaces clock reads with the fixed UTC instant 2026-01-01 00:00:00 and skips comments, quoted identifiers and string literals that are data. It rewrites 'now', 'subsec' and 'subsecond' as the time-value argument of date, time, datetime, julianday, unixepoch, strftime or timediff; CURRENT_TIMESTAMP, CURRENT_TIME and CURRENT_DATE; zero-argument date, time, datetime, julianday and unixepoch calls; and one-argument strftime calls. Both drivers receive the same rewritten SQL, so results compare byte-for-byte deterministically regardless of host load. The script line reports clock=pinned when any clock read was rewritten and clock=- otherwise; divergence details print the rewritten SQL both drivers ran.
 ##!
 ##! Modes:
 ##! - permissive (the default, also selected with --permissive): reports diagnostics for every script and exits nonzero only on a divergent or crashed script, a failed comparator negative control, or infrastructure failure. Unsupported, missing and partially executed scripts are reported without gating.
@@ -11,15 +11,13 @@
 
 use applet
 use bytes
+use clock as replay_clock
 use fs
 use path
 use process
-use time
 
 const MAX_LINE = 1048576
 const DRIVER_LIFETIME = 900s
-const CLOCK_ATTEMPTS = 3
-const CLOCK_ALIGN_MS = 120
 const ORACLE_EXE = ".work/oracle/adapter"
 const NATIVE_ENTRY = "src/cli/main.xsh"
 const SCRATCH_DIR = ".work/tmp/replay"
@@ -60,11 +58,11 @@ type ScriptResult = {
   rows_compared: Int,
   tables_compared: Int,
   table_rows_compared: Int,
+  clock_pinned: Bool,
   unsupported: List[Str],
   details: List[Str]
 }
 type NegativeOutcome = {ok: Bool, detail: Str}
-type ScriptAttempt = {result: ScriptResult, retry: Bool}
 
 proc one_line(text: Str) -> Str {
   text.replace("\n", with: " ").replace("\t", with: " ")
@@ -789,40 +787,10 @@ proc finalize_tables(oracle_handle: ProcessHandle, engine_handle: ProcessHandle,
   Ok(FinalizeResult(divergences: divergences, tables: tables, rows: rows_total))
 }
 
-proc clock_sensitive_text(text: Str) -> Bool {
-  let lowered = ascii_lower(text)
-  lowered.find("'now'") != null or lowered.find("current_timestamp") != null or lowered.find("current_time") != null or lowered.find("current_date") != null
-}
-
-proc align_to_second() -> Result[Unit] {
-  var tries = 0
-  while tries < 4 {
-    let offset = time.now() % 1000
-    if offset <= CLOCK_ALIGN_MS {
-      return Ok(())
-    }
-    time.sleep(time.millis(1000 - offset + 2))?
-    tries += 1
-  }
-  Ok(())
-}
-
 proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Path, xsh_exe: Path, native_entry: Path) -> Result[ScriptResult] {
-  let sensitive = clock_sensitive_text(text)
-  let attempts = if sensitive { CLOCK_ATTEMPTS } else { 1 }
-  var last = ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
-    unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
-    unsupported: [], details: [])
-  for attempt in range(attempts) {
-    let outcome = run_script_attempt(name, text, workdir, root, oracle_exe, xsh_exe, native_entry, sensitive)?
-    last = outcome.result
-    if !outcome.retry { break }
-  }
-  Ok(last)
-}
-
-proc run_script_attempt(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Path, xsh_exe: Path, native_entry: Path, sensitive: Bool) -> Result[ScriptAttempt] {
-  let statements = split_statements(text)
+  let pinned = replay_clock.pin_clock(text)
+  let clock_pinned = pinned.rewrites > 0
+  let statements = split_statements(pinned.text)
   if statements.len() == 0 { fail f"{name}: script contains no statements" }
   let safe = sanitize_name(name)
   let oracle_db = workdir / (safe + ".oracle.db")
@@ -854,19 +822,10 @@ proc run_script_attempt(name: Str, text: Str, workdir: Path, root: Path, oracle_
   var table_rows_compared = 0
   var index = 0
   var stopped_early = false
-  var crossed = false
   while index < statements.len() {
     let sql = statements[index]
-    if sensitive {
-      align_to_second()?
-    }
-    let before_second = if sensitive { time.now() / 1000 } else { 0 }
     let oracle_response = normalize_response(send_exec(oracle_handle, "main", sql)?, oracle_db)
     let engine_result = send_exec(engine_handle, "main", sql)
-    let after_second = if sensitive { time.now() / 1000 } else { 0 }
-    if sensitive and before_second != after_second {
-      crossed = true
-    }
     match engine_result {
       Err(error) => {
         if unsupported_features.len() > 0 or divergences.len() > 0 {
@@ -922,11 +881,10 @@ proc run_script_attempt(name: Str, text: Str, workdir: Path, root: Path, oracle_
     OutcomePass
   }
   let details = if divergences.len() > 10 { divergences[..10] } else { divergences }
-  Ok(ScriptAttempt(retry: sensitive and crossed and divergences.len() > 0,
-    result: ScriptResult(name: name, outcome: outcome, statements: statements.len(), compared: compared,
-      unsupported_statements: unsupported_statements, rows_compared: rows_compared,
-      tables_compared: tables_compared, table_rows_compared: table_rows_compared,
-      unsupported: unsupported_features, details: details)))
+  Ok(ScriptResult(name: name, outcome: outcome, statements: statements.len(), compared: compared,
+    unsupported_statements: unsupported_statements, rows_compared: rows_compared,
+    tables_compared: tables_compared, table_rows_compared: table_rows_compared,
+    clock_pinned: clock_pinned, unsupported: unsupported_features, details: details))
 }
 
 proc list_scripts(dir: Path) -> Result[List[Str]] {
@@ -1054,7 +1012,7 @@ proc run_all(arguments: List[Str]) -> Result[RunAll] {
       Err(error) => {
         results += [ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
           unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
-          unsupported: [], details: [f"cannot read script: {one_line(error.message)}"])]
+          clock_pinned: false, unsupported: [], details: [f"cannot read script: {one_line(error.message)}"])]
         continue
       }
     }
@@ -1063,7 +1021,7 @@ proc run_all(arguments: List[Str]) -> Result[RunAll] {
       Err(error) => {
         results += [ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
           unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
-          unsupported: [], details: [one_line(error.message)])]
+          clock_pinned: false, unsupported: [], details: [one_line(error.message)])]
       }
     }
   }
@@ -1093,7 +1051,8 @@ proc diagnostic_lines(results: List[ScriptResult], missing: List[Str]) -> List[S
   lines += [f"replay: scripts={results.len()} pass={passes} divergent={divergent} unsupported={unsupported} crashed={crashed} comparisons={comparisons} missing={missing.len()}"]
   for result in results {
     let features = if result.unsupported.len() > 0 { result.unsupported.join(",") } else { "-" }
-    lines += [f"replay script\t{result.name}\t{outcome_text(result.outcome)}\tstatements={result.statements}\tcompared={result.compared}\tunsupported={result.unsupported_statements}\ttables={result.tables_compared}\trows={result.rows_compared + result.table_rows_compared}\tfeatures={features}"]
+    let clock = if result.clock_pinned { "pinned" } else { "-" }
+    lines += [f"replay script\t{result.name}\t{outcome_text(result.outcome)}\tstatements={result.statements}\tcompared={result.compared}\tunsupported={result.unsupported_statements}\ttables={result.tables_compared}\trows={result.rows_compared + result.table_rows_compared}\tfeatures={features}\tclock={clock}"]
     for detail in result.details {
       lines += [f"replay detail\t{result.name}\t{detail}"]
     }
@@ -1190,20 +1149,20 @@ proc gate_negative_control() -> NegativeOutcome {
   let negative = NegativeOutcome(ok: true, detail: "synthetic")
   let unsupported_result = ScriptResult(name: "unsupported.sql", outcome: OutcomeUnsupported, statements: 3, compared: 2,
     unsupported_statements: 1, rows_compared: 1, tables_compared: 0, table_rows_compared: 0,
-    unsupported: ["synthetic class"], details: [])
+    clock_pinned: false, unsupported: ["synthetic class"], details: [])
   let missing_result: List[ScriptResult] = []
   let partial_result = ScriptResult(name: "partial.sql", outcome: OutcomePass, statements: 4, compared: 3,
     unsupported_statements: 0, rows_compared: 2, tables_compared: 1, table_rows_compared: 1,
-    unsupported: [], details: [])
+    clock_pinned: false, unsupported: [], details: [])
   let divergent_result = ScriptResult(name: "divergent.sql", outcome: OutcomeDivergent, statements: 2, compared: 2,
     unsupported_statements: 0, rows_compared: 1, tables_compared: 0, table_rows_compared: 0,
-    unsupported: [], details: ["statement 1: row 0 differs"])
+    clock_pinned: false, unsupported: [], details: ["statement 1: row 0 differs"])
   let crashed_result = ScriptResult(name: "crashed.sql", outcome: OutcomeCrashed, statements: 2, compared: 0,
     unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
-    unsupported: [], details: ["driver closed output before end"])
+    clock_pinned: false, unsupported: [], details: ["driver closed output before end"])
   let clean_result = ScriptResult(name: "clean.sql", outcome: OutcomePass, statements: 2, compared: 2,
     unsupported_statements: 0, rows_compared: 2, tables_compared: 1, table_rows_compared: 1,
-    unsupported: [], details: [])
+    clock_pinned: false, unsupported: [], details: [])
 
   let clean_gate = evaluate_gate([clean_result], [], negative)
   if !clean_gate.strict_ok or !clean_gate.permissive_ok {
