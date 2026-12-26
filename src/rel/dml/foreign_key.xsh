@@ -10,6 +10,7 @@ use src.contracts.transaction
 use src.contracts.value
 use src.rel.expr as rel_expr
 use src.rel.query.functions as function_dispatch
+use src.rel.row_expr as row_expr
 use src.rel.value.affinity
 use src.rel.value.arithmetic
 use src.storage.codec.ordering
@@ -129,7 +130,7 @@ pure restrict_failed() -> failure.DbError {
   failure.DbError.Constraint(kind: failure.TriggerConstraint, message: FOREIGN_KEY_FAILED)
 }
 
-proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   function_dispatch.call(name, args, facts)
 }
 
@@ -138,35 +139,15 @@ proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Res
 }
 
 pure column_affinity(table: schema.Table, column: schema.Column) -> value.Affinity {
-  if table.body.strict {
-    let declared = column.definition.declared_type ?? ""
-    if ascii_fold(declared) == "any" {
-      return value.BlobAffinity
-    }
-  }
-  column.affinity
+  row_expr.column_affinity(table, column)
 }
 
 pure table_scope(table: schema.Table, source_name: Str) -> relation.Scope {
-  var columns: List[relation.ScopeColumn] = []
-  for column in table.columns {
-    columns += [relation.ScopeColumn(source: source_name, name: column.definition.name, affinity: column_affinity(table, column), collation: column.collation, hidden: column.hidden, rowid: false)]
-  }
-  if !table.body.without_rowid {
-    var rowid_name = "rowid"
-    if table.rowid_alias != null {
-      rowid_name = table.columns[table.rowid_alias ?? 0].definition.name
-    }
-    columns += [relation.ScopeColumn(source: source_name, name: rowid_name, affinity: value.IntegerAffinity, collation: value.Binary, hidden: false, rowid: true)]
-  }
-  relation.Scope(columns: columns)
+  row_expr.table_scope(table, source_name)
 }
 
 pure extended_row(values: List[value.Value], rowid: Int?, without_rowid: Bool) -> List[value.Value] {
-  if without_rowid { return values }
-  var out = clone_values(values)
-  out += [value.SqlInt(rowid ?? 0)]
-  out
+  row_expr.extended_row(values, rowid, without_rowid)
 }
 
 proc evaluate_default(column: schema.Column, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits) -> Result[value.Value, failure.DbError] {
@@ -401,15 +382,12 @@ proc insert_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, rowid: Int,
   table_write.insert(snapshot, table.root_page, rowid, encoded, limits)
 }
 
-proc insert_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc insert_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
-    var values: List[value.Value] = []
-    for key in index.keys {
-      let position = key.column ?? 0
-      values += [row_values[position]]
-    }
-    values += [value.SqlInt(rowid)]
+    let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, rowid, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.insert(current, index.root_page, parts, values, limits)?
   }
@@ -433,29 +411,6 @@ proc without_rowid_storage_values(table: schema.Table, row_values: List[value.Va
   Ok(storage_values)
 }
 
-proc without_rowid_index_values(table: schema.Table, index: schema.Index, row_values: List[value.Value]) -> Result[List[value.Value], failure.DbError> {
-  let primary = find_synthetic_primary(table)?
-  var values: List[value.Value] = []
-  for key in index.keys {
-    let position = key.column ?? 0
-    values += [row_values[position]]
-  }
-  for pk_key in primary.keys {
-    let pk_column = pk_key.column ?? -1
-    var covered = false
-    for existing in index.keys {
-      let current_column = existing.column ?? -2
-      if current_column == pk_column and existing.collation == pk_key.collation {
-        covered = true
-      }
-    }
-    if !covered {
-      values += [row_values[pk_column]]
-    }
-  }
-  Ok(values)
-}
-
 proc insert_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
   let primary = find_synthetic_primary(table)?
   let storage_values = without_rowid_storage_values(table, row_values)?
@@ -463,42 +418,41 @@ proc insert_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, row
   index_write.insert(snapshot, table.root_page, parts, storage_values, limits)
 }
 
-proc insert_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc insert_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
     if index.automatic and index.root_page == table.root_page {
       continue
     }
-    let values = without_rowid_index_values(table, index, row_values)?
+    let applies = row_expr.index_applies(table, index, row_values, null, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, null, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.insert(current, index.root_page, parts, values, limits)?
   }
   Ok(current)
 }
 
-proc insert_row_into(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int?, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc insert_row_into(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int?, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   if table.body.without_rowid {
     let written = insert_without_rowid_row(snapshot, table, row_values, limits)?
-    return insert_without_rowid_indexes(written, table, row_values, limits)
+    return insert_without_rowid_indexes(written, table, row_values, parameters, facts, limits)
   }
   let actual_rowid = rowid ?? 0
   let written = insert_rowid_row(snapshot, table, actual_rowid, row_values, limits)?
-  insert_rowid_indexes(written, table, row_values, actual_rowid, limits)
+  insert_rowid_indexes(written, table, row_values, actual_rowid, parameters, facts, limits)
 }
 
 proc delete_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, rowid: Int, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
   table_write.delete(snapshot, table.root_page, rowid, limits)
 }
 
-proc delete_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc delete_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
-    var values: List[value.Value] = []
-    for key in index.keys {
-      let position = key.column ?? 0
-      values += [row_values[position]]
-    }
-    values += [value.SqlInt(rowid)]
+    let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, rowid, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.delete(current, index.root_page, parts, values, limits)?
   }
@@ -512,27 +466,29 @@ proc delete_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, row
   index_write.delete(snapshot, table.root_page, parts, storage_values, limits)
 }
 
-proc delete_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc delete_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
     if index.automatic and index.root_page == table.root_page {
       continue
     }
-    let values = without_rowid_index_values(table, index, row_values)?
+    let applies = row_expr.index_applies(table, index, row_values, null, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, null, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.delete(current, index.root_page, parts, values, limits)?
   }
   Ok(current)
 }
 
-proc delete_row_from(snapshot: cpage.Snapshot, table: schema.Table, row: schema.Row, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError> {
+proc delete_row_from(snapshot: cpage.Snapshot, table: schema.Table, row: schema.Row, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   if table.body.without_rowid {
     let removed = delete_without_rowid_row(snapshot, table, row.values, limits)?
-    return delete_without_rowid_indexes(removed, table, row.values, limits)
+    return delete_without_rowid_indexes(removed, table, row.values, parameters, facts, limits)
   }
   let rowid = row.rowid ?? 0
   let removed = delete_rowid_row(snapshot, table, rowid, limits)?
-  delete_rowid_indexes(removed, table, row.values, rowid, limits)
+  delete_rowid_indexes(removed, table, row.values, rowid, parameters, facts, limits)
 }
 
 pure index_column_names(table: schema.Table, index: schema.Index) -> Str {
@@ -561,18 +517,17 @@ proc check_rowid_conflict(snapshot: cpage.Snapshot, table: schema.Table, rowid: 
   Err(failure.DbError.Constraint(kind: failure.RowidConstraint, message: f"UNIQUE constraint failed: {table.name}.rowid"))
 }
 
-proc check_unique_index(snapshot: cpage.Snapshot, table: schema.Table, index: schema.Index, row_values: List[value.Value], origins: Map[Str], max_payload: Int) -> Result[Unit, failure.DbError> {
+proc check_unique_index(snapshot: cpage.Snapshot, table: schema.Table, index: schema.Index, row_values: List[value.Value], rowid: Int?, origins: Map[Str], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int) -> Result[Unit, failure.DbError] {
   if !index.unique { return Ok(()) }
-  var target: List[value.Value] = []
+  let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+  if !applies { return Ok(()) }
+  let target = row_expr.index_key_values(table, index, row_values, rowid, parameters, facts, limits)?
   var has_null = false
-  for key in index.keys {
-    let position = key.column ?? 0
-    let item = row_values[position]
+  for item in target {
     match item {
       value.SqlNull => { has_null = true },
       else => {},
     }
-    target += [item]
   }
   if has_null { return Ok(()) }
   let parts = catalog.index_key_parts(table, index)?
@@ -589,10 +544,10 @@ proc check_unique_index(snapshot: cpage.Snapshot, table: schema.Table, index: sc
   Ok(())
 }
 
-proc check_unique_indexes_reverse(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], origins: Map[Str], max_payload: Int) -> Result[Unit, failure.DbError> {
+proc check_unique_indexes_reverse(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int?, origins: Map[Str], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int) -> Result[Unit, failure.DbError] {
   var i = table.indexes.len() - 1
   while i >= 0 {
-    check_unique_index(snapshot, table, table.indexes[i], row_values, origins, max_payload)?
+    check_unique_index(snapshot, table, table.indexes[i], row_values, rowid, origins, parameters, facts, limits, max_payload)?
     i -= 1
   }
   Ok(())
@@ -625,16 +580,12 @@ proc validate_action_table(cat: catalog.Catalog, table: schema.Table) -> Result[
     }
   }
   for index in table.indexes {
-    if index.filter != null {
-      return Err(failure.DbError.Unsupported(feature: "partial index", message: "partial indexes are not supported"))
-    }
     let synthetic_pk = index.automatic and index.root_page == table.root_page
-    for key in index.keys {
-      if key.column == null {
-        if synthetic_pk {
+    if synthetic_pk {
+      for key in index.keys {
+        if key.column == null {
           return Err(failure.DbError.Unsupported(feature: "expression primary key", message: "expression primary key is not supported"))
         }
-        return Err(failure.DbError.Unsupported(feature: "expression index", message: "expression indexes are not supported"))
       }
     }
   }
@@ -1154,7 +1105,7 @@ proc apply_delete_referencing(current_in: cpage.Snapshot, fkenv: FkEnv, table: s
           let maybe_current = find_row_in(current, fk.child, ref, fkenv.max_payload)?
           if maybe_current == null { continue }
           let live = maybe_current ?? child_row
-          let removed = delete_row_from(current, fk.child, live, fkenv.limits)?
+          let removed = delete_row_from(current, fk.child, live, fkenv.parameters, fkenv.facts, fkenv.limits)?
           let recurse = apply_delete_referencing(removed, fkenv, fk.child, live, depth + 1)?
           current = recurse.snapshot
           actions += 1 + recurse.actions
@@ -1249,7 +1200,7 @@ proc update_action_row(snapshot: cpage.Snapshot, fkenv: FkEnv, table: schema.Tab
   if has_checks {
     check_table_checks(table, scope, check_extended, fkenv.facts, fkenv.parameters, fkenv.limits)?
   }
-  let deleted = delete_row_from(snapshot, table, old_row, fkenv.limits)?
+  let deleted = delete_row_from(snapshot, table, old_row, fkenv.parameters, fkenv.facts, fkenv.limits)?
   let new_rowid_value = new_rowid ?? 0
   if !table.body.without_rowid {
     check_rowid_conflict(deleted, table, new_rowid_value, fkenv.max_payload)?
@@ -1257,8 +1208,8 @@ proc update_action_row(snapshot: cpage.Snapshot, fkenv: FkEnv, table: schema.Tab
   if table.body.strict and !has_checks {
     check_strict(table, values)?
   }
-  check_unique_indexes_reverse(deleted, table, values, origins, fkenv.max_payload)?
-  let inserted = insert_row_into(deleted, table, values, new_rowid, fkenv.limits)?
+  check_unique_indexes_reverse(deleted, table, values, new_rowid, origins, fkenv.parameters, fkenv.facts, fkenv.limits, fkenv.max_payload)?
+  let inserted = insert_row_into(deleted, table, values, new_rowid, fkenv.parameters, fkenv.facts, fkenv.limits)?
   let new_row = schema.Row(rowid: new_rowid, values: values)
   check_child_after_update(inserted, fkenv, table, new_row, modified_columns, rowid_modified)?
   let recurse = apply_update_referencing(inserted, fkenv, table, old_row, new_row, modified_columns, rowid_modified, depth + 1)?

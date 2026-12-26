@@ -2089,10 +2089,41 @@ pure parse_json_function(name: Str) -> JsonFunctionName {
   if name == "json_insert" or name == "json_replace" or name == "json_array_insert" or name == "json_quote" or name == "json_error_position" or name == "json_pretty" {
     return JUnsupported
   }
+  if name == "json_tree" or name == "jsonb_group_array" or name == "jsonb_group_object" {
+    return JUnsupported
+  }
   if name == "jsonb" or name == "jsonb_array" or name == "jsonb_extract" or name == "jsonb_insert" or name == "jsonb_object" or name == "jsonb_patch" or name == "jsonb_remove" or name == "jsonb_replace" or name == "jsonb_set" {
     return JUnsupported
   }
   JUnknown
+}
+
+## Checks a JSON function's name and argument count where a value never decides it: unimplemented JSON functions fail Unsupported and the counts SQLite rejects at prepare time fail with SQLite's message.
+export pure check_arguments(name: Str, argc: Int) -> Result[Unit, failure.DbError] {
+  let kind = parse_json_function(name)
+  if kind == JUnknown { return Ok(()) }
+  if kind == JUnsupported { return Err(unsupported_function(name)) }
+  if argc > 1000 { return Err(too_many_arguments(name)) }
+  if kind == JJson {
+    if argc != 1 { return Err(wrong_arguments("json")) }
+  } else if kind == JJsonArrayLength {
+    if argc != 1 and argc != 2 { return Err(wrong_arguments("json_array_length")) }
+  } else if kind == JJsonObject {
+    if argc.word_and(1) != 0 { return Err(failure.DbError.Sql(message: "json_object() requires an even number of arguments")) }
+  } else if kind == JJsonPatch {
+    if argc != 2 { return Err(wrong_arguments("json_patch")) }
+  } else if kind == JJsonSet {
+    if argc > 0 and argc.word_and(1) == 0 { return Err(failure.DbError.Sql(message: "json_set() needs an odd number of arguments")) }
+  } else if kind == JJsonType {
+    if argc != 1 and argc != 2 { return Err(wrong_arguments("json_type")) }
+  } else if kind == JJsonValid {
+    if argc != 1 and argc != 2 { return Err(wrong_arguments("json_valid")) }
+  } else if kind == JArrow {
+    if argc != 2 { return Err(wrong_arguments("->")) }
+  } else if kind == JArrowText {
+    if argc != 2 { return Err(wrong_arguments("->>")) }
+  }
+  Ok(())
 }
 
 pure json_call_json(args: List[JsonArgument]) -> Result[JsonCallResult?, failure.DbError] {
@@ -2396,11 +2427,18 @@ export proc subtyped_call(name: Str, args: List[JsonArgument], facts: relation.F
   }
 }
 
-## Calls a JSON function by its lowercase name, matching relation.FunctionCaller. Text arguments carry no JSON subtype through this interface.
-export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+## Calls a JSON function with operands that carry the JSON subtype, returning the SQLite result and whether it has JSON subtype.
+export proc operand_call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[JsonCallResult?, failure.DbError] {
   var arguments: List[JsonArgument] = []
-  for operand in args { arguments += [SqlValue(operand.value)] }
-  match subtyped_call(name, arguments, facts) {
+  for operand in args {
+    if operand.json { arguments += [JsonValue(operand.value)] } else { arguments += [SqlValue(operand.value)] }
+  }
+  subtyped_call(name, arguments, facts)
+}
+
+## Calls a JSON function by its lowercase name, matching relation.FunctionCaller. Operand json marks the JSON subtype.
+export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+  match operand_call(name, args, facts) {
     Ok(optional) => match optional {
       null => Ok(null),
       else => Ok((optional ?? JsonCallResult(value: value.SqlNull, json: false)).value),

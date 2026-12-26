@@ -17,11 +17,11 @@ export type Facts = {last_rowid: Int, changes: Int, total_changes: Int, now_ms: 
 ## Everything an expression reads. scopes[0] and rows[0] are the innermost query level; the levels after it enclose it. The two lists have equal length.
 export type Env = {scopes: List[Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: Facts, limits: transaction.Limits}
 
-## An evaluated operand. collation is null when the operand has none; explicit marks one written with COLLATE, which wins over a column's.
-export type Operand = {value: value.Value, affinity: value.Affinity, collation: value.Collation?, explicit: Bool}
+## An evaluated operand. collation is null when the operand has none; explicit marks one written with COLLATE, which wins over a column's; json marks SQLite's JSON subtype, which JSON functions produce and inspect instead of quoting the text again.
+export type Operand = {value: value.Value, affinity: value.Affinity, collation: value.Collation?, explicit: Bool, json: Bool}
 
 ## Runs a nested SELECT for an expression and returns at most row_limit rows. The query module supplies it, so expression evaluation does not import the query module.
 export type QueryRunner = proc(select: ast.Select, outer: Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError]
 
-## Calls a scalar function by its lowercase name. The result is null when no function has that name; a known name with a wrong argument count fails with Sql.
-export type FunctionCaller = proc(name: Str, args: List[Operand], facts: Facts) -> Result[value.Value?, failure.DbError]
+## Calls a scalar function by its lowercase name. The result is null when no function has that name; a known name with a wrong argument count fails with Sql. The returned operand carries the function's JSON subtype.
+export type FunctionCaller = proc(name: Str, args: List[Operand], facts: Facts) -> Result[Operand?, failure.DbError]

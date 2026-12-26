@@ -363,7 +363,10 @@ export pure call_kind(call: ast.FunctionCall) -> Result[window_ops.WindowKind, f
   }
   let classification = function_dispatch.classify_call(call.name, call.args.len())
   match classification {
-    function_dispatch.CallJson => Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported")),
+    function_dispatch.CallJson => {
+      let _ = function_dispatch.check_json_call(call.name, call.args.len())?
+      Err(failure.DbError.Sql(message: f"{call.name}() may not be used as a window function"))
+    },
     function_dispatch.CallUnknown => Err(failure.DbError.Sql(message: "no such function: " + call.name)),
     else => Err(failure.DbError.Sql(message: f"{call.name}() may not be used as a window function")),
   }

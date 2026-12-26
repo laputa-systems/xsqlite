@@ -220,7 +220,7 @@ proc native_value(current: Case) -> Result[value.Value?, failure.DbError] {
     if code == 1 { collation = value.Binary }
     if code == 2 { collation = value.NoCase }
     if code == 3 { collation = value.RTrim }
-    operands += [relation.Operand(value: current.args[i], affinity: value.NoAffinity, collation: collation, explicit: code != 0)]
+    operands += [relation.Operand(value: current.args[i], affinity: value.NoAffinity, collation: collation, explicit: code != 0, json: false)]
     i += 1
   }
   scalar.call(current.name, operands, base_facts())
@@ -1693,7 +1693,7 @@ proc main() {
   }
   var unknown_args_ok = false
   let unknown_operands: List[relation.Operand] = [
-    relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false)
+    relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false, json: false)
   ]
   match scalar.call("no_such_scalar", unknown_operands, unknown_facts) {
     Ok(optional) => match optional {
@@ -1706,7 +1706,7 @@ proc main() {
 
   var negative_mismatches = 0
   let quote_operands: List[relation.Operand] = [
-    relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false)
+    relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false, json: false)
   ]
   match scalar.call("quote", quote_operands, unknown_facts) {
     Ok(optional) => match optional {

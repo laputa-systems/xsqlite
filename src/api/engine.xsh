@@ -2,6 +2,7 @@
 
 use src.api.backup as backup
 use src.api.pragma as pragma
+use src.api.schema_route as schema_route
 use src.catalog.catalog
 use src.catalog.change
 use src.catalog.create
@@ -38,8 +39,14 @@ pure unsupported(feature: Str) -> failure.DbError {
   failure.DbError.Unsupported(feature: feature, message: "unsupported: " + feature)
 }
 
-proc vacuum_function(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
-  scalar_fn.call(name, args, facts)
+proc vacuum_function(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
+  match scalar_fn.call(name, args, facts)? {
+    null => Ok(null),
+    found => {
+      let operand: relation.Operand? = relation.Operand(value: found ?? value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+      Ok(operand)
+    },
+  }
 }
 
 proc vacuum_no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
@@ -91,7 +98,7 @@ proc run_vacuum(connection: conn.Connection, vacuum: ast.Vacuum, parameters: Lis
 export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
-  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: []))
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {
@@ -189,7 +196,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       if connection.state != transaction.AutoCommit {
         return Err(failure.DbError.Sql(message: "cannot start a transaction within a transaction"))
       }
-      let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
       var next = connection
       next.state = transaction.ReadTransaction
       next.savepoints = [frame]
@@ -220,6 +227,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       var next = connection
       next.snapshot = base.snapshot
       next.schema = base.schema
+      next.attached = base.attached
       next.state = transaction.AutoCommit
       next.savepoints = []
       Ok(empty_execution(next))
@@ -234,6 +242,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       var next = connection
       next.snapshot = frame.snapshot
       next.schema = frame.schema
+      next.attached = frame.attached
       next.savepoints = connection.savepoints[..index + 1]
       if next.state == transaction.AutoCommit {
         next.state = transaction.ReadTransaction
@@ -241,7 +250,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       Ok(empty_execution(next))
     },
     ast.Savepoint(name) => {
-      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
       var frames = connection.savepoints
       frames += [frame]
       var next = connection
@@ -280,50 +289,287 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       next.pragmas = pragma.encode(run_value.state.settings)
       Ok(conn.Execution(connection: next, cursor: run_value.cursor))
     },
-    ast.RunVacuum(vacuum) => run_vacuum(connection, vacuum, parameters)
+    ast.RunVacuum(vacuum) => run_vacuum(connection, vacuum, parameters),
+    ast.Attach(_) => Err(unsupported("ATTACH")),
+    ast.Detach(_) => Err(unsupported("DETACH")),
   }
 }
+
+proc attach_database(connection: conn.Connection, item: ast.AttachDatabase, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  var file_text = ""
+  match item.file {
+    ast.Literal(value.SqlText(data)) => { file_text = data.decode_lossy() },
+    ast.Parameter(index) => {
+      if index < 1 or index > parameters.len() {
+        return Err(failure.DbError.Sql(message: "no such binding"))
+      }
+      match parameters[index - 1] {
+        value.SqlText(data) => { file_text = data.decode_lossy() },
+        else => { return Err(failure.DbError.Sql(message: "invalid attach file")) },
+      }
+    },
+    else => { return Err(failure.DbError.Unsupported(feature: "ATTACH expression", message: "ATTACH file must be a text literal")) },
+  }
+  let folded = ascii_fold(item.name)
+  if folded == "main" or folded == "temp" {
+    return Err(failure.DbError.Sql(message: "database " + item.name + " is already in use"))
+  }
+  for existing in connection.attached {
+    if ascii_fold(existing.name) == folded {
+      return Err(failure.DbError.Sql(message: "database " + item.name + " is already in use"))
+    }
+  }
+  if file_text != ":memory:" {
+    return Err(failure.DbError.Unsupported(feature: "ATTACH file database", message: "ATTACH of a file database is not supported"))
+  }
+  let snapshot = space.new_database(4096)?
+  let loaded = catalog.load(snapshot, connection.limits)?
+  var max_seq = 1
+  for existing in connection.attached {
+    if existing.seq > max_seq { max_seq = existing.seq }
+  }
+  let entry = conn.AttachedDatabase(seq: max_seq + 1, name: item.name, snapshot: snapshot, schema: loaded)
+  var next = connection
+  next.attached = connection.attached + [entry]
+  var frames = connection.savepoints
+  var updated_frames: List[conn.SavepointFrame] = []
+  for frame in frames {
+    updated_frames += [conn.SavepointFrame(name: frame.name, base: frame.base, snapshot: frame.snapshot, schema: frame.schema, attached: frame.attached + [entry])]
+  }
+  next.savepoints = updated_frames
+  Ok(empty_execution(next))
+}
+
+proc detach_database(connection: conn.Connection, name: Str) -> Result[conn.Execution, failure.DbError] {
+  let folded = ascii_fold(name)
+  if folded == "main" {
+    return Err(failure.DbError.Sql(message: "cannot detach database " + name))
+  }
+  var found = false
+  var kept: List[conn.AttachedDatabase] = []
+  for existing in connection.attached {
+    if ascii_fold(existing.name) == folded {
+      found = true
+    } else {
+      kept += [existing]
+    }
+  }
+  if !found {
+    return Err(failure.DbError.Sql(message: "no such database: " + name))
+  }
+  var next = connection
+  next.attached = kept
+  var updated_frames: List[conn.SavepointFrame] = []
+  for frame in connection.savepoints {
+    var frame_kept: List[conn.AttachedDatabase] = []
+    for item in frame.attached {
+      if ascii_fold(item.name) != folded {
+        frame_kept += [item]
+      }
+    }
+    updated_frames += [conn.SavepointFrame(name: frame.name, base: frame.base, snapshot: frame.snapshot, schema: frame.schema, attached: frame_kept)]
+  }
+  next.savepoints = updated_frames
+  Ok(empty_execution(next))
+}
+
+type RouteTarget = {connection: conn.Connection, parsed: ast.Parsed, attached_seq: Int, attached_name: Str}
+
+pure has_attached(connection: conn.Connection, folded: Str) -> Int {
+  for item in connection.attached {
+    if ascii_fold(item.name) == folded {
+      return item.seq
+    }
+  }
+  0
+}
+
+proc rewrite_routed(connection: conn.Connection, parsed: ast.Parsed) -> Result[RouteTarget, failure.DbError] {
+  let rewritten = schema_route.rewrite_statement(parsed.statement, "__xsqlite_no_schema__")
+  let names = schema_route.distinct_schemas(rewritten.names)
+  var has_main = false
+  var attached_names: List[Str] = []
+  var has_unknown = false
+  var chosen_seq = 0
+  var chosen_name = ""
+  for item in names {
+    if item == "main" {
+      has_main = true
+    } else {
+      let seq = has_attached(connection, item)
+      if seq > 0 {
+        attached_names += [item]
+        chosen_seq = seq
+        for entry in connection.attached {
+          if entry.seq == seq { chosen_name = entry.name }
+        }
+      } else {
+        has_unknown = true
+      }
+    }
+  }
+  if has_unknown {
+    return Ok(RouteTarget(connection: connection, parsed: parsed, attached_seq: 0, attached_name: ""))
+  }
+  if attached_names.len() == 0 {
+    return Ok(RouteTarget(connection: connection, parsed: parsed, attached_seq: 0, attached_name: ""))
+  }
+  if has_main or attached_names.len() > 1 {
+    return Err(failure.DbError.Unsupported(feature: "attached schema", message: "a statement may not reference more than one database"))
+  }
+  let routed_stmt = schema_route.rewrite_statement(parsed.statement, chosen_name)
+  let next_parsed = ast.Parsed(statement: routed_stmt.statement, text: parsed.text, parameter_names: parsed.parameter_names, tail: parsed.tail)
+  var selected = connection
+  for entry in connection.attached {
+    if entry.seq == chosen_seq {
+      selected = conn.Connection(mode: connection.mode, snapshot: entry.snapshot, schema: entry.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas, attached: connection.attached)
+    }
+  }
+  Ok(RouteTarget(connection: selected, parsed: next_parsed, attached_seq: chosen_seq, attached_name: chosen_name))
+}
+
+type QueryRoute = {connection: conn.Connection, select: ast.Select, seq: Int, name: Str}
 
 ## A failed statement: the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls the transaction back) and the error it reports.
 export error StatementFailure = Failed(connection: conn.Connection, cause: failure.DbError)
 
-pure conflict_outcome(result: Result[conn.Execution, dml_conflict.DmlFailure], connection: conn.Connection) -> Result[conn.Execution, StatementFailure] {
-  match result {
-    Ok(execution) => Ok(conn.Execution(connection: upgrade_state(execution.connection), cursor: execution.cursor)),
-    Err(failure_value) => match failure_value {
-      dml_conflict.DmlFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: next, cause: cause))
+proc merge_attached(original: conn.Connection, routed: conn.Connection, seq: Int) -> conn.Connection {
+  var out = original
+  out.last_rowid = routed.last_rowid
+  out.changes = routed.changes
+  out.total_changes = routed.total_changes
+  var updated: List[conn.AttachedDatabase] = []
+  for item in original.attached {
+    if item.seq == seq {
+      updated += [conn.AttachedDatabase(seq: item.seq, name: item.name, snapshot: routed.snapshot, schema: routed.schema)]
+    } else {
+      updated += [item]
     }
+  }
+  out.attached = updated
+  out
+}
+
+pure routed_error(error: failure.DbError, schema_name: Str, seq: Int) -> failure.DbError {
+  if seq == 0 { return error }
+  match error {
+    failure.DbError.Sql {message} => {
+      let prefix = "no such table: "
+      if message.starts_with(prefix) {
+        let rest = message.byte_slice(offset: prefix.byte_len())
+        if rest.find(".") == null {
+          return failure.DbError.Sql(message: prefix + schema_name + "." + rest)
+        }
+      }
+      error
+    },
+    else => error,
+  }
+}
+
+proc merged_write(original: conn.Connection, routed: conn.Connection, seq: Int) -> conn.Connection {
+  if seq == 0 { return routed }
+  merge_attached(original, routed, seq)
+}
+
+proc route_query(connection: conn.Connection, select: ast.Select) -> Result[QueryRoute, failure.DbError] {
+  let parsed = ast.Parsed(statement: ast.Query(select), text: "", parameter_names: [], tail: "")
+  let routed = rewrite_routed(connection, parsed)?
+  match routed.parsed.statement {
+    ast.Query(inner) => Ok(QueryRoute(connection: routed.connection, select: inner, seq: routed.attached_seq, name: routed.attached_name)),
+    else => Ok(QueryRoute(connection: connection, select: select, seq: 0, name: "")),
   }
 }
 
 ## Runs one parsed statement and reports the connection state even when it fails mid-way.
 export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
   match parsed.statement {
-    ast.InsertRows(stmt) => {
-      match write_check(connection) {
-        Err(error) => Err(write_refused(connection, error, true)),
-        Ok(_) => conflict_outcome(dml_conflict.run_insert(connection, stmt, parameters), connection)
-      }
-    },
-    ast.UpdateRows(stmt) => {
-      match write_check(connection) {
-        Err(error) => Err(write_refused(connection, error, true)),
-        Ok(_) => conflict_outcome(dml_conflict.run_update(connection, stmt, parameters), connection)
-      }
-    },
-    ast.DeleteRows(stmt) => {
-      match write_check(connection) {
-        Err(error) => Err(write_refused(connection, error, true)),
-        Ok(_) => match dml_update_delete.run_delete(connection, stmt, parameters) {
-          Ok(execution) => Ok(conn.Execution(connection: upgrade_state(execution.connection), cursor: execution.cursor)),
-          Err(error) => Err(StatementFailure.Failed(connection: delete_failure_connection(connection, error), cause: error))
-        }
-      }
-    },
-    else => match dispatch(connection, parsed, parameters) {
+    ast.Attach(item) => match attach_database(connection, item, parameters) {
       Ok(execution) => Ok(execution),
-      Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error))
-    }
+      Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+    },
+    ast.Detach(name) => match detach_database(connection, name) {
+      Ok(execution) => Ok(execution),
+      Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+    },
+    ast.Query(select) => {
+      let routed = match route_query(connection, select) {
+        Ok(found) => found,
+        Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+      }
+      match query.run_select(routed.connection, routed.select, parameters) {
+        Ok(cursor) => Ok(conn.Execution(connection: if routed.seq == 0 { connection } else { merge_attached(connection, routed.connection, routed.seq) }, cursor: cursor)),
+        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.name, routed.seq))),
+      }
+    },
+    ast.InsertRows(_) => {
+      match write_check(connection) {
+        Err(error) => Err(write_refused(connection, error, true)),
+        Ok(_) => {
+          let routed = match rewrite_routed(connection, parsed) {
+            Ok(found) => found,
+            Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+          }
+          match routed.parsed.statement {
+            ast.InsertRows(stmt) => match dml_conflict.run_insert(routed.connection, stmt, parameters) {
+              Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, upgrade_state(execution.connection), routed.attached_seq), cursor: execution.cursor)),
+              Err(failure_value) => match failure_value {
+                dml_conflict.DmlFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: merged_write(connection, next, routed.attached_seq), cause: cause)),
+              },
+            },
+            else => Err(StatementFailure.Failed(connection: connection, cause: unsupported("INSERT"))),
+          }
+        },
+      }
+    },
+    ast.UpdateRows(_) => {
+      match write_check(connection) {
+        Err(error) => Err(write_refused(connection, error, true)),
+        Ok(_) => {
+          let routed = match rewrite_routed(connection, parsed) {
+            Ok(found) => found,
+            Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+          }
+          match routed.parsed.statement {
+            ast.UpdateRows(stmt) => match dml_conflict.run_update(routed.connection, stmt, parameters) {
+              Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, upgrade_state(execution.connection), routed.attached_seq), cursor: execution.cursor)),
+              Err(failure_value) => match failure_value {
+                dml_conflict.DmlFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: merged_write(connection, next, routed.attached_seq), cause: cause)),
+              },
+            },
+            else => Err(StatementFailure.Failed(connection: connection, cause: unsupported("UPDATE"))),
+          }
+        },
+      }
+    },
+    ast.DeleteRows(_) => {
+      match write_check(connection) {
+        Err(error) => Err(write_refused(connection, error, true)),
+        Ok(_) => {
+          let routed = match rewrite_routed(connection, parsed) {
+            Ok(found) => found,
+            Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+          }
+          match routed.parsed.statement {
+            ast.DeleteRows(stmt) => match dml_update_delete.run_delete(routed.connection, stmt, parameters) {
+              Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, upgrade_state(execution.connection), routed.attached_seq), cursor: execution.cursor)),
+              Err(error) => Err(StatementFailure.Failed(connection: merged_write(connection, delete_failure_connection(routed.connection, error), routed.attached_seq), cause: error)),
+            },
+            else => Err(StatementFailure.Failed(connection: connection, cause: unsupported("DELETE"))),
+          }
+        },
+      }
+    },
+    else => {
+      let routed = match rewrite_routed(connection, parsed) {
+        Ok(found) => found,
+        Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+      }
+      match dispatch(routed.connection, routed.parsed, parameters) {
+        Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, execution.connection, routed.attached_seq), cursor: execution.cursor)),
+        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.attached_name, routed.attached_seq))),
+      }
+    },
   }
 }
 

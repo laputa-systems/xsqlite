@@ -188,7 +188,7 @@ proc prepare_images(dir: Path, label: Str, setup: List[Str], page_size: Int) -> 
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
 }
 
 stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
@@ -341,7 +341,7 @@ proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[Nati
         let result = StepResult(ok: false, code: 1, message: "cannot start a transaction within a transaction", fields: [], columns: [], rows: [])
         Ok(NativeStep(result: result, connection: connection))
       } else {
-        let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
+        let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
         var next = connection
         next.state = transaction.ReadTransaction
         next.savepoints = [frame]
@@ -391,7 +391,7 @@ proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[Nati
       }
     },
     ast.Savepoint(name) => {
-      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema)
+      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
       var frames = connection.savepoints
       frames += [frame]
       var next = connection

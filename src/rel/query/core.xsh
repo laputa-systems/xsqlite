@@ -787,11 +787,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       let left_compiled = compile_expr(ctx, base, left, scopes, allow_aggregate, row_context)?
       let right_compiled = compile_expr(ctx, base + left_compiled.subs.len(), right, scopes, allow_aggregate, row_context)?
       let subs = left_compiled.subs + right_compiled.subs
-      match op {
-        ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        else => Ok(RewrittenExpr(expr: ast.Binary(op, left_compiled.expr, right_compiled.expr), subs: subs)),
-      }
+      Ok(RewrittenExpr(expr: ast.Binary(op, left_compiled.expr, right_compiled.expr), subs: subs))
     },
     ast.Pattern(test) => {
       if test.op == ast.Match {
@@ -1004,10 +1000,21 @@ proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCal
   let kind = function_dispatch.classify_call(call.name, call.args.len())
   match kind {
     function_dispatch.CallJson => {
-      for arg in call.args {
-        let _ = compile_expr(ctx, base, arg, scopes, allow_aggregate, false)?
+      let _ = function_dispatch.check_json_call(call.name, call.args.len())?
+      if call.filter != null {
+        return Err(failure.DbError.Sql(message: f"FILTER may not be used with non-aggregate {call.name}()"))
       }
-      Err(failure.DbError.Unsupported(feature: "json function", message: f"JSON function {call.name} is not supported"))
+      var subs: List[SubqueryEntry] = []
+      var args: List[ast.Expr] = []
+      if !call.star {
+        for arg in call.args {
+          let compiled = compile_expr(ctx, base + subs.len(), arg, scopes, allow_aggregate, false)?
+          subs = subs + compiled.subs
+          args += [compiled.expr]
+        }
+      }
+      let rebuilt = ast.Function(ast.FunctionCall(name: call.name, distinct: false, star: false, args: args, order_by: [], filter: null, over: null))
+      Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
     function_dispatch.CallWindow => {
       let _ = window_support.call_kind(call)?
@@ -1571,7 +1578,7 @@ pure limit_integer(item: value.Value) -> Result[Int, failure.DbError] {
   }
 }
 
-proc dispatch_function(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+proc dispatch_function(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   function_dispatch.call(name, args, facts)
 }
 
@@ -3474,7 +3481,7 @@ pure comparison_truth(item: value.Value) -> value.Truth {
 
 pure operand_to_qfield(operand: relation.Operand) -> subquery.QField {
   let name: Str? = if operand.collation != null { subquery.collation_name(operand.collation ?? value.Binary) } else { null }
-  subquery.QField(value: operand.value, affinity: operand.affinity, collation: name, explicit: operand.explicit)
+  subquery.QField(value: operand.value, affinity: operand.affinity, collation: name, explicit: operand.explicit, json: operand.json)
 }
 
 pure qfield_operand(field: subquery.QField) -> Result[relation.Operand, failure.DbError] {
@@ -3485,11 +3492,11 @@ pure qfield_operand(field: subquery.QField) -> Result[relation.Operand, failure.
   } else {
     null
   }
-  Ok(relation.Operand(value: field.value, affinity: field.affinity, collation: parsed, explicit: field.explicit))
+  Ok(relation.Operand(value: field.value, affinity: field.affinity, collation: parsed, explicit: field.explicit, json: field.json))
 }
 
 pure plain_field(item: value.Value, affinity: value.Affinity) -> subquery.QField {
-  subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)
+  subquery.QField(value: item, affinity: affinity, collation: null, explicit: false, json: false)
 }
 
 pure single_eval(field: subquery.QField) -> subquery.QEval {
@@ -3678,7 +3685,7 @@ proc evaluate_marker_scalar(expr: ast.Expr, environment: relation.Env, runtime: 
     var item = value.SqlNull
     if rows.len() > 0 and rows[0].len() > 0 { item = rows[0][0] }
     let affinity = if entry.columns.len() > 0 { entry.columns[0].affinity } else { value.NoAffinity }
-    return Ok(single_eval(subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)))
+    return Ok(single_eval(subquery.QField(value: item, affinity: affinity, collation: null, explicit: false, json: false)))
   }
   var fields: List[subquery.QField] = []
   var index = 0
@@ -3686,7 +3693,7 @@ proc evaluate_marker_scalar(expr: ast.Expr, environment: relation.Env, runtime: 
     var item = value.SqlNull
     if rows.len() > 0 and index < rows[0].len() { item = rows[0][index] }
     let affinity = if index < entry.columns.len() { entry.columns[index].affinity } else { value.NoAffinity }
-    fields += [subquery.QField(value: item, affinity: affinity, collation: null, explicit: false)]
+    fields += [subquery.QField(value: item, affinity: affinity, collation: null, explicit: false, json: false)]
     index += 1
   }
   Ok(subquery.QEval(single: false, fields: fields))
@@ -3710,7 +3717,7 @@ proc compare_in_row(subject: subquery.QEval, row: List[value.Value], columns: Li
   while index < row.len() {
     let affinity = if index < columns.len() { columns[index].affinity } else { value.NoAffinity }
     let collation_name = if index < columns.len() { subquery.collation_name(columns[index].collation) } else { "BINARY" }
-    right_fields += [subquery.QField(value: row[index], affinity: affinity, collation: collation_name, explicit: false)]
+    right_fields += [subquery.QField(value: row[index], affinity: affinity, collation: collation_name, explicit: false, json: false)]
     index += 1
   }
   let right_eval = if subject.single {
@@ -3755,7 +3762,7 @@ proc evaluate_marker_in(expr: ast.Expr, environment: relation.Env, runtime: Sour
   var base_truth = value.IsFalse
   if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
   let final_truth = if info.negated { arithmetic.not_truth(base_truth) } else { base_truth }
-  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: info.collation, explicit: info.collation != null)))
+  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: info.collation, explicit: info.collation != null, json: false)))
 }
 
 pure logical_literal_leaf(expr: ast.Expr) -> Bool {
@@ -3842,10 +3849,10 @@ proc evaluate_logical_expr(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, en
         let right_item = synth_require_single(synth_empty(), right_eval)?
         right_truth = arithmetic.truth_of(right_item.state.values[0])
         if is_and2 and right_truth == value.IsFalse {
-          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
         }
         if !is_and2 and right_truth == value.IsTrue {
-          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
         }
         let left_eval = eval_query_expr(left2, environment, runtime)?
         let left_item = synth_require_single(synth_empty(), left_eval)?
@@ -3856,10 +3863,10 @@ proc evaluate_logical_expr(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, en
         left_value = left_item.state.values[0]
         left_truth = arithmetic.truth_of(left_value)
         if is_and2 and left_truth == value.IsFalse {
-          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
         }
         if !is_and2 and left_truth == value.IsTrue {
-          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+          return Ok(single_eval(subquery.QField(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
         }
         let right_eval = eval_query_expr(right2, environment, runtime)?
         let right_item = synth_require_single(synth_empty(), right_eval)?
@@ -3868,14 +3875,14 @@ proc evaluate_logical_expr(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, en
         let _ = right_value
       }
       let combined = if is_and2 { arithmetic.and_truth(left_truth, right_truth) } else { arithmetic.or_truth(left_truth, right_truth) }
-      return Ok(single_eval(subquery.QField(value: truth_to_value(combined), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: truth_to_value(combined), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     },
     else => {
       let evaluated = eval_query_expr(simplified, environment, runtime)?
       let item = synth_require_single(synth_empty(), evaluated)?
       let raw = item.state.values[0]
       let truth = arithmetic.truth_of(raw)
-      return Ok(single_eval(subquery.QField(value: truth_to_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: truth_to_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     },
   }
 }
@@ -3898,7 +3905,7 @@ proc eval_binary_q(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environmen
       let answer = if op == ast.IsNot { !matched } else { matched }
       let meta: Str? = if left_field.explicit { left_field.collation } else { null }
       let result = if answer { value.SqlInt(1) } else { value.SqlInt(0) }
-      return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     }
   }
   let left_eval = eval_query_expr(left, environment, runtime)?
@@ -3948,7 +3955,7 @@ proc eval_in_list_q(test: ast.InTest, items: List[ast.Expr], original: ast.Expr,
   let meta = subquery.syntactic_collation(original)
   if items.len() == 0 {
     let result = if test.negated { value.SqlInt(1) } else { value.SqlInt(0) }
-    return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    return Ok(single_eval(subquery.QField(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
   }
   let subject_eval = eval_query_expr(test.subject, environment, runtime)?
   var matched = false
@@ -3974,7 +3981,7 @@ proc eval_in_list_q(test: ast.InTest, items: List[ast.Expr], original: ast.Expr,
   var base_truth = value.IsFalse
   if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
   let final_truth = if test.negated { arithmetic.not_truth(base_truth) } else { base_truth }
-  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
 }
 
 proc eval_case_q(node: ast.CaseExpr, original: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
@@ -4003,7 +4010,7 @@ proc eval_case_q(node: ast.CaseExpr, original: ast.Expr, environment: relation.E
       let chosen = eval_query_expr(arm.result, environment, runtime)?
       let chosen_item = synth_require_single(synth_empty(), chosen)?
       let value_in = chosen_item.state.values[0]
-      return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     }
     arm_index += 1
   }
@@ -4011,9 +4018,9 @@ proc eval_case_q(node: ast.CaseExpr, original: ast.Expr, environment: relation.E
     let chosen = eval_query_expr(node.otherwise ?? ast.Literal(value.SqlNull), environment, runtime)?
     let chosen_item = synth_require_single(synth_empty(), chosen)?
     let value_in = chosen_item.state.values[0]
-    return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
   }
-  Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+  Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
 }
 
 proc eval_lazy_function_q(lowered: Str, call: ast.FunctionCall, meta: Str?, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
@@ -4032,11 +4039,11 @@ proc eval_lazy_function_q(lowered: Str, call: ast.FunctionCall, meta: Str?, envi
         else => false,
       }
       if !is_null {
-        return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        return Ok(single_eval(subquery.QField(value: value_in, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
       }
       index += 1
     }
-    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
   }
   if lowered == "ifnull" {
     if call.args.len() != 2 {
@@ -4051,11 +4058,11 @@ proc eval_lazy_function_q(lowered: Str, call: ast.FunctionCall, meta: Str?, envi
       else => false,
     }
     if !first_null {
-      return Ok(single_eval(subquery.QField(value: first_value, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: first_value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     }
     let second = eval_query_expr(call.args[1], environment, runtime)?
     let second_item = synth_require_single(synth_empty(), second)?
-    return Ok(single_eval(subquery.QField(value: second_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    return Ok(single_eval(subquery.QField(value: second_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
   }
   if lowered == "iif" or lowered == "if" {
     if call.args.len() < 2 {
@@ -4068,16 +4075,16 @@ proc eval_lazy_function_q(lowered: Str, call: ast.FunctionCall, meta: Str?, envi
       if arithmetic.truth_of(condition_item.state.values[0]) == value.IsTrue {
         let chosen = eval_query_expr(call.args[index + 1], environment, runtime)?
         let chosen_item = synth_require_single(synth_empty(), chosen)?
-        return Ok(single_eval(subquery.QField(value: chosen_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+        return Ok(single_eval(subquery.QField(value: chosen_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
       }
       index += 2
     }
     if index < call.args.len() {
       let fallback = eval_query_expr(call.args[index], environment, runtime)?
       let fallback_item = synth_require_single(synth_empty(), fallback)?
-      return Ok(single_eval(subquery.QField(value: fallback_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      return Ok(single_eval(subquery.QField(value: fallback_item.state.values[0], affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
     }
-    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+    return Ok(single_eval(subquery.QField(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)))
   }
   Err(failure.DbError.Mismatch(message: "not a lazy function"))
 }
@@ -4109,7 +4116,8 @@ proc eval_function_q(call: ast.FunctionCall, original: ast.Expr, environment: re
       if result_opt == null {
         return Err(failure.DbError.Sql(message: "no such function: " + call.name))
       }
-      return Ok(single_eval(subquery.QField(value: result_opt ?? value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null)))
+      let result = result_opt ?? relation.Operand(value: value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+      return Ok(single_eval(subquery.QField(value: result.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: result.json)))
     },
     Err(error_value) => return Err(error_value),
   }
@@ -4271,7 +4279,7 @@ proc eval_query_expr(expr: ast.Expr, environment: relation.Env, runtime: SourceR
       let item = synth_require_single(synth_empty(), evaluated)?
       let _ = item
       let field = evaluated.fields[0]
-      Ok(single_eval(subquery.QField(value: field.value, affinity: field.affinity, collation: name, explicit: true)))
+      Ok(single_eval(subquery.QField(value: field.value, affinity: field.affinity, collation: name, explicit: true, json: field.json)))
     },
     ast.Cast(inner, declared) => {
       let evaluated = eval_query_expr(inner, environment, runtime)?
@@ -5366,7 +5374,7 @@ proc finalize_group(group: GroupAccum, plan: grouping.GroupPlan, limits: transac
         var operands: List[relation.Operand] = []
         var position = key_count
         while position < flat.len() {
-          operands += [relation.Operand(value: flat[position], affinity: value.NoAffinity, collation: null, explicit: false)]
+          operands += [relation.Operand(value: flat[position], affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
           position += 1
         }
         state = aggregate.step(state, operands)?
@@ -5792,16 +5800,51 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
   }
 }
 
-## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES, or a UNION, UNION ALL, INTERSECT or EXCEPT compound and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.
-export proc run_select(connection: conn.Connection, select: ast.Select, parameters: List[value.Value]) -> Result[conn.Cursor, failure.DbError] {
+## Evaluates one expression once per row against enclosing scopes, compiling it once with subquery support so errors inside its subqueries surface even when there are no rows.
+export proc evaluate_over_rows(connection: conn.Connection, expr: ast.Expr, scopes: List[relation.Scope], rows: List[List[List[value.Value]]], parameters: List[value.Value]) -> Result[List[value.Value], failure.DbError] {
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
   let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
-  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: [], depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
+  let columns: List[ast.OutputColumn] = [ast.Output(ast.OutputExpr(expr: expr, alias: null, source_text: ""))]
+  let core = ast.SelectCore(distinct: false, columns: columns, source: null, filter: null, group_by: [], having: null, windows: [])
+  let select = ast.Select(with_clause: null, body: ast.Core(core), order_by: [], limit: null, offset: null)
+  let plan = compile_select_with(ctx, select)?
+  var out: List[value.Value] = []
+  for outer_row in rows {
+    var cell = value.SqlNull
+    let attempt = try {
+      for projected in execute_plan(plan, scopes, outer_row, null) {
+        if projected.len() > 0 {
+          cell = projected[0]
+        }
+      }
+      Ok(())
+    }
+    match attempt {
+      Ok(_) => {},
+      Err(error) => { return Err(to_db_error(error)) },
+    }
+    out += [cell]
+  }
+  Ok(out)
+}
+
+## Runs one SELECT with enclosing scopes and rows as outer query levels, so a trigger body's NEW and OLD rows are reachable beside its FROM tables.
+export proc run_select_scoped(connection: conn.Connection, select: ast.Select, parameters: List[value.Value], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[conn.Cursor, failure.DbError] {
+  let now_ms = time.now()
+  let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
+  let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: outer_scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
   let plan = compile_select_with(ctx, select)?
   var names: List[Str] = []
   for column in plan.columns {
     names += [column.name]
   }
-  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, [], [], null)))
+  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, outer_scopes, outer_rows, null)))
+}
+
+## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES, or a UNION, UNION ALL, INTERSECT or EXCEPT compound and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.
+export proc run_select(connection: conn.Connection, select: ast.Select, parameters: List[value.Value]) -> Result[conn.Cursor, failure.DbError] {
+  run_select_scoped(connection, select, parameters, [], [])
 }

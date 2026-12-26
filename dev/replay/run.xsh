@@ -1,7 +1,17 @@
-##! Replay runner for dev/inventory/replay and private replay directories: runs every SQL script through the pinned SQLite oracle adapter and the native engine driver over the typed adapter protocol, compares every statement result and the reopened final table contents, reports pass, divergent or unsupported per script by feature class, runs a negative control on the comparator, and exits nonzero on divergence or infrastructure failure. The optional positional argument is a replay script directory; the default is dev/inventory/replay.
+##! Replay runner for dev/inventory/replay and private replay directories: runs every SQL script through the pinned SQLite oracle adapter and the native engine driver over the typed adapter protocol, compares every statement result and the reopened final table contents, reports pass, divergent or unsupported per script by feature class, runs negative controls on the comparator and on the qualification gate, and exits nonzero according to the selected mode.
+##!
+##! Usage: xsh dev/replay/run.xsh [--permissive|--strict] [REPLAY_DIR]
+##! The positional argument is a replay script directory; the default is dev/inventory/replay. Text cells replace each side's own scratch database path with <db>, because the two drivers run on two distinct files by construction, so PRAGMA database_list reports one comparable file column.
+##!
+##! Scripts that read the wall clock are pinned deterministically before either driver sees the SQL: a token-level rewrite (dev/replay/clock.xsh) replaces clock reads with the fixed UTC instant 2026-01-01 00:00:00 and skips comments, quoted identifiers and string literals that are data. It rewrites 'now', 'subsec' and 'subsecond' as the time-value argument of date, time, datetime, julianday, unixepoch, strftime or timediff; CURRENT_TIMESTAMP, CURRENT_TIME and CURRENT_DATE; zero-argument date, time, datetime, julianday and unixepoch calls; and one-argument strftime calls. Both drivers receive the same rewritten SQL, so results compare byte-for-byte deterministically regardless of host load. The script line reports clock=pinned when any clock read was rewritten and clock=- otherwise; divergence details print the rewritten SQL both drivers ran.
+##!
+##! Modes:
+##! - permissive (the default, also selected with --permissive): reports diagnostics for every script and exits nonzero only on a divergent or crashed script, a failed comparator negative control, or infrastructure failure. Unsupported, missing and partially executed scripts are reported without gating.
+##! - strict (--strict, the qualification gate): every script must run every statement and compare equal, so any unsupported feature class, missing expected script, empty script, partially executed script (compared fewer statements than it has), divergent script, crashed script, or failed negative control fails with nonzero. The default replay directory's expected public scripts are boxes.sql, laputa.sql, stats.sql and tinysentry.sql; a private directory expects at least one script and every script it holds must pass.
 
 use applet
 use bytes
+use clock as replay_clock
 use fs
 use path
 use process
@@ -12,6 +22,7 @@ const ORACLE_EXE = ".work/oracle/adapter"
 const NATIVE_ENTRY = "src/cli/main.xsh"
 const SCRATCH_DIR = ".work/tmp/replay"
 const DEFAULT_REPLAY_DIR = "dev/inventory/replay"
+const PUBLIC_SCRIPTS: List[Str] = ["boxes.sql", "laputa.sql", "stats.sql", "tinysentry.sql"]
 
 const TK_SEMI = 0
 const TK_WS = 1
@@ -35,6 +46,9 @@ type Response = {
 type CompareOutcome = {equal: Bool, detail: Str, rows: Int, unordered_used: Bool}
 type FinalizeResult = {divergences: List[Str], tables: Int, rows: Int}
 enum Outcome { OutcomePass, OutcomeDivergent, OutcomeUnsupported, OutcomeCrashed }
+enum ReplayMode { ModePermissive, ModeStrict }
+type StrictFinding = {category: Str, detail: Str}
+type GateVerdict = {strict_ok: Bool, permissive_ok: Bool, findings: List[StrictFinding], diagnostic_lines: List[Str]}
 type ScriptResult = {
   name: Str,
   outcome: Outcome,
@@ -44,6 +58,7 @@ type ScriptResult = {
   rows_compared: Int,
   tables_compared: Int,
   table_rows_compared: Int,
+  clock_pinned: Bool,
   unsupported: List[Str],
   details: List[Str]
 }
@@ -572,6 +587,50 @@ proc compare_responses(oracle: Response, engine: Response, allow_unordered: Bool
   CompareOutcome(equal: true, detail: "", rows: rows_total, unordered_used: unordered_used)
 }
 
+proc normalize_cell(cell: Str, path_hex: Str) -> Str {
+  if path_hex.byte_len() == 0 { return cell }
+  if cell.byte_len() == 0 or (cell.byte_at(0) ?? 0) != 116 { return cell }
+  let hex = cell.byte_slice(offset: 1, length: cell.byte_len() - 1)
+  if hex.find(path_hex) == null { return cell }
+  var out = "t"
+  var index = 0
+  while index < hex.byte_len() {
+    let found = hex.find(path_hex, index)
+    if found == null {
+      out = out + hex.byte_slice(offset: index, length: hex.byte_len() - index)
+      index = hex.byte_len()
+    } else {
+      let at = found ?? index
+      out = out + hex.byte_slice(offset: index, length: at - index) + "3c64623e"
+      index = at + path_hex.byte_len()
+    }
+  }
+  out
+}
+
+proc normalize_rows(rows: List[List[Str]], path_hex: Str) -> List[List[Str]] {
+  var out: List[List[Str]] = []
+  for row in rows {
+    var cells: List[Str] = []
+    for cell in row {
+      cells += [normalize_cell(cell, path_hex)]
+    }
+    out += [cells]
+  }
+  out
+}
+
+proc normalize_response(response: Response, db_path: Path) -> Response {
+  let path_hex = bytes.from_text(db_path.display()).hex()
+  var blocks: List[Block] = []
+  for block in response.blocks {
+    blocks += [Block(columns: block.columns, rows: normalize_rows(block.rows, path_hex), changes: block.changes, last_rowid: block.last_rowid)]
+  }
+  Response(blocks: blocks, errored: response.errored, primary: response.primary, extended: response.extended,
+    message_hex: response.message_hex, partial_columns: response.partial_columns,
+    partial_rows: normalize_rows(response.partial_rows, path_hex))
+}
+
 proc unsupported_feature(response: Response) -> Str? {
   if !response.errored { return null }
   let message = message_text(response.message_hex)
@@ -729,7 +788,9 @@ proc finalize_tables(oracle_handle: ProcessHandle, engine_handle: ProcessHandle,
 }
 
 proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Path, xsh_exe: Path, native_entry: Path) -> Result[ScriptResult] {
-  let statements = split_statements(text)
+  let pinned = replay_clock.pin_clock(text)
+  let clock_pinned = pinned.rewrites > 0
+  let statements = split_statements(pinned.text)
   if statements.len() == 0 { fail f"{name}: script contains no statements" }
   let safe = sanitize_name(name)
   let oracle_db = workdir / (safe + ".oracle.db")
@@ -763,7 +824,7 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
   var stopped_early = false
   while index < statements.len() {
     let sql = statements[index]
-    let oracle_response = send_exec(oracle_handle, "main", sql)?
+    let oracle_response = normalize_response(send_exec(oracle_handle, "main", sql)?, oracle_db)
     let engine_result = send_exec(engine_handle, "main", sql)
     match engine_result {
       Err(error) => {
@@ -773,7 +834,8 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
         }
         return Err(error)
       },
-      Ok(engine_response) => {
+      Ok(raw_engine_response) => {
+        let engine_response = normalize_response(raw_engine_response, engine_db)
         let feature = unsupported_feature(engine_response)
         if feature != null {
           let feature_name = feature ?? ""
@@ -822,7 +884,7 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
   Ok(ScriptResult(name: name, outcome: outcome, statements: statements.len(), compared: compared,
     unsupported_statements: unsupported_statements, rows_compared: rows_compared,
     tables_compared: tables_compared, table_rows_compared: table_rows_compared,
-    unsupported: unsupported_features, details: details))
+    clock_pinned: clock_pinned, unsupported: unsupported_features, details: details))
 }
 
 proc list_scripts(dir: Path) -> Result[List[Str]] {
@@ -906,8 +968,23 @@ proc negative_control() -> NegativeOutcome {
   NegativeOutcome(ok: true, detail: "typed cell, error, ordering and unsupported class mismatches caught")
 }
 
-proc run_all(arguments: List[Str]) -> Result[List[ScriptResult]] {
-  if arguments.len() > 1 { fail "usage: run.xsh [REPLAY_DIR]" }
+type RunAll = {results: List[ScriptResult], missing: List[Str]}
+type ModeArgs = {mode: ReplayMode, rest: List[Str]}
+
+proc missing_scripts(names: List[Str], expected: List[Str]) -> List[Str] {
+  var absent: List[Str] = []
+  for want in expected {
+    var present = false
+    for name in names {
+      if name == want { present = true }
+    }
+    if !present { absent += [want] }
+  }
+  absent
+}
+
+proc run_all(arguments: List[Str]) -> Result[RunAll] {
+  if arguments.len() > 1 { fail "usage: run.xsh [--permissive|--strict] [REPLAY_DIR]" }
   let script = path.absolute(process.script_path()?)?
   let root = script.parent().parent().parent()
   let oracle_exe = root / ORACLE_EXE
@@ -915,7 +992,8 @@ proc run_all(arguments: List[Str]) -> Result[List[ScriptResult]] {
   if !(oracle_exe.exists() ?? false) { fail f"missing oracle adapter {oracle_exe.display()}; run make oracle" }
   if !(native_entry.exists() ?? false) { fail f"missing native driver {native_entry.display()}" }
   let xsh_exe = applet.current_exe()?
-  let replay_dir = if arguments.len() == 0 {
+  let is_default = arguments.len() == 0
+  let replay_dir = if is_default {
     root / DEFAULT_REPLAY_DIR
   } else {
     path.absolute(fp"{arguments[0]}")?
@@ -925,23 +1003,33 @@ proc run_all(arguments: List[Str]) -> Result[List[ScriptResult]] {
   workdir.mkdir()?
   let names = list_scripts(replay_dir)?
   if names.len() == 0 { fail f"no replay scripts in {replay_dir.display()}" }
+  let expected = if is_default { PUBLIC_SCRIPTS } else { [] }
   var results: List[ScriptResult] = []
   for name in names {
     let script_path = replay_dir / name
-    let text = script_path.read_text()?
+    let text = match script_path.read_text() {
+      Ok(data) => data,
+      Err(error) => {
+        results += [ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
+          unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
+          clock_pinned: false, unsupported: [], details: [f"cannot read script: {one_line(error.message)}"])]
+        continue
+      }
+    }
     match run_script(name, text, workdir, root, oracle_exe, xsh_exe, native_entry) {
       Ok(result) => { results += [result] },
       Err(error) => {
         results += [ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
           unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
-          unsupported: [], details: [one_line(error.message)])]
+          clock_pinned: false, unsupported: [], details: [one_line(error.message)])]
       }
     }
   }
-  Ok(results)
+  Ok(RunAll(results: results, missing: missing_scripts(names, expected)))
 }
 
-proc report(results: List[ScriptResult], negative: NegativeOutcome) -> Bool {
+proc diagnostic_lines(results: List[ScriptResult], missing: List[Str]) -> List[Str] {
+  var lines: List[Str] = []
   var passes = 0
   var divergent = 0
   var unsupported = 0
@@ -960,29 +1048,159 @@ proc report(results: List[ScriptResult], negative: NegativeOutcome) -> Bool {
       feature_counts[feature] = (feature_counts.get(feature) ?? 0) + 1
     }
   }
-  print f"replay: scripts={results.len()} pass={passes} divergent={divergent} unsupported={unsupported} crashed={crashed} comparisons={comparisons}"
+  lines += [f"replay: scripts={results.len()} pass={passes} divergent={divergent} unsupported={unsupported} crashed={crashed} comparisons={comparisons} missing={missing.len()}"]
   for result in results {
     let features = if result.unsupported.len() > 0 { result.unsupported.join(",") } else { "-" }
-    print f"replay script\t{result.name}\t{outcome_text(result.outcome)}\tstatements={result.statements}\tcompared={result.compared}\tunsupported={result.unsupported_statements}\ttables={result.tables_compared}\trows={result.rows_compared + result.table_rows_compared}\tfeatures={features}"
+    let clock = if result.clock_pinned { "pinned" } else { "-" }
+    lines += [f"replay script\t{result.name}\t{outcome_text(result.outcome)}\tstatements={result.statements}\tcompared={result.compared}\tunsupported={result.unsupported_statements}\ttables={result.tables_compared}\trows={result.rows_compared + result.table_rows_compared}\tfeatures={features}\tclock={clock}"]
     for detail in result.details {
-      print f"replay detail\t{result.name}\t{detail}"
+      lines += [f"replay detail\t{result.name}\t{detail}"]
     }
   }
+  for name in missing {
+    lines += [f"replay missing\t{name}"]
+  }
   for {key, value} in feature_counts {
-    print f"replay unsupported-class\t{key}\tscripts={value}"
+    lines += [f"replay unsupported-class\t{key}\tscripts={value}"]
+  }
+  lines
+}
+
+proc strict_findings(results: List[ScriptResult], missing: List[Str]) -> List[StrictFinding] {
+  var out: List[StrictFinding] = []
+  for name in missing {
+    out += [StrictFinding(category: "missing", detail: f"expected script {name} is absent from the replay directory")]
+  }
+  for result in results {
+    if result.statements == 0 {
+      out += [StrictFinding(category: "missing", detail: f"script {result.name} has no statements")]
+    }
+    if result.unsupported.len() > 0 or result.unsupported_statements > 0 {
+      let features = result.unsupported.join(",")
+      out += [StrictFinding(category: "unsupported", detail: f"script {result.name} stopped at unsupported classes [{features}] statements={result.unsupported_statements}")]
+    }
+    if result.statements > 0 and result.compared < result.statements {
+      out += [StrictFinding(category: "partial", detail: f"script {result.name} compared {result.compared} of {result.statements} statements")]
+    }
+    match result.outcome {
+      OutcomeDivergent => {
+        let first = if result.details.len() > 0 { result.details[0] } else { "results differ" }
+        out += [StrictFinding(category: "divergent", detail: f"script {result.name} diverged: {first}")]
+      },
+      OutcomeCrashed => {
+        let first = if result.details.len() > 0 { result.details[0] } else { "driver closed output before end" }
+        out += [StrictFinding(category: "crashed", detail: f"script {result.name} crashed: {first}")]
+      },
+      else => {},
+    }
+  }
+  out
+}
+
+proc evaluate_gate(results: List[ScriptResult], missing: List[Str], negative: NegativeOutcome) -> GateVerdict {
+  let findings = strict_findings(results, missing)
+  var divergent = false
+  var crashed = false
+  for result in results {
+    match result.outcome {
+      OutcomeDivergent => { divergent = true },
+      OutcomeCrashed => { crashed = true },
+      else => {},
+    }
+  }
+  let permissive_ok = !divergent and !crashed and negative.ok
+  GateVerdict(strict_ok: findings.len() == 0 and negative.ok, permissive_ok: permissive_ok, findings: findings, diagnostic_lines: diagnostic_lines(results, missing))
+}
+
+proc report(results: List[ScriptResult], missing: List[Str], negative: NegativeOutcome, mode: ReplayMode) -> Bool {
+  let verdict = evaluate_gate(results, missing, negative)
+  for line in verdict.diagnostic_lines {
+    print f"{line}"
   }
   if negative.ok {
     print f"replay negative-control\tcaught\t{negative.detail}"
   } else {
     print f"replay negative-control\tFAILED\t{negative.detail}"
   }
-  let ok = divergent == 0 and crashed == 0 and negative.ok
-  if ok {
-    print "replay: PASS"
-  } else {
-    print "replay: FAILED"
+  match mode {
+    ModeStrict => {
+      for finding in verdict.findings {
+        print f"replay strict\t{finding.category}\t{finding.detail}"
+      }
+      if verdict.strict_ok {
+        print "replay strict: PASS"
+      } else {
+        print "replay strict: FAILED"
+      }
+      verdict.strict_ok
+    },
+    ModePermissive => {
+      if verdict.permissive_ok {
+        print "replay: PASS"
+      } else {
+        print "replay: FAILED"
+      }
+      verdict.permissive_ok
+    },
   }
-  ok
+}
+
+proc gate_negative_control() -> NegativeOutcome {
+  let negative = NegativeOutcome(ok: true, detail: "synthetic")
+  let unsupported_result = ScriptResult(name: "unsupported.sql", outcome: OutcomeUnsupported, statements: 3, compared: 2,
+    unsupported_statements: 1, rows_compared: 1, tables_compared: 0, table_rows_compared: 0,
+    clock_pinned: false, unsupported: ["synthetic class"], details: [])
+  let missing_result: List[ScriptResult] = []
+  let partial_result = ScriptResult(name: "partial.sql", outcome: OutcomePass, statements: 4, compared: 3,
+    unsupported_statements: 0, rows_compared: 2, tables_compared: 1, table_rows_compared: 1,
+    clock_pinned: false, unsupported: [], details: [])
+  let divergent_result = ScriptResult(name: "divergent.sql", outcome: OutcomeDivergent, statements: 2, compared: 2,
+    unsupported_statements: 0, rows_compared: 1, tables_compared: 0, table_rows_compared: 0,
+    clock_pinned: false, unsupported: [], details: ["statement 1: row 0 differs"])
+  let crashed_result = ScriptResult(name: "crashed.sql", outcome: OutcomeCrashed, statements: 2, compared: 0,
+    unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
+    clock_pinned: false, unsupported: [], details: ["driver closed output before end"])
+  let clean_result = ScriptResult(name: "clean.sql", outcome: OutcomePass, statements: 2, compared: 2,
+    unsupported_statements: 0, rows_compared: 2, tables_compared: 1, table_rows_compared: 1,
+    clock_pinned: false, unsupported: [], details: [])
+
+  let clean_gate = evaluate_gate([clean_result], [], negative)
+  if !clean_gate.strict_ok or !clean_gate.permissive_ok {
+    return NegativeOutcome(ok: false, detail: "clean replay failed the gate")
+  }
+  var cases: List[List[ScriptResult]> = [[unsupported_result], missing_result, [partial_result], [divergent_result], [crashed_result]]
+  var missing_lists: List[List[Str]] = [[], ["absent.sql"], [], [], []]
+  var categories: List[Str] = ["unsupported", "missing", "partial", "divergent", "crashed"]
+  var expect_permissive: List[Bool] = [true, true, true, false, false]
+  var index = 0
+  while index < cases.len() {
+    let verdict = evaluate_gate(cases[index], missing_lists[index], negative)
+    let want = categories[index]
+    if verdict.strict_ok {
+      return NegativeOutcome(ok: false, detail: f"strict gate accepted a {want} replay")
+    }
+    var found_category = false
+    for finding in verdict.findings {
+      if finding.category == want { found_category = true }
+    }
+    if !found_category {
+      return NegativeOutcome(ok: false, detail: f"strict gate did not classify a {want} replay")
+    }
+    if verdict.permissive_ok != expect_permissive[index] {
+      return NegativeOutcome(ok: false, detail: f"permissive gate result for a {want} replay was {verdict.permissive_ok}")
+    }
+    var has_diagnostic = false
+    for line in verdict.diagnostic_lines {
+      if line.starts_with("replay script") or line.starts_with("replay missing") {
+        has_diagnostic = true
+      }
+    }
+    if !has_diagnostic {
+      return NegativeOutcome(ok: false, detail: f"permissive diagnostics missing for a {want} replay")
+    }
+    index += 1
+  }
+  NegativeOutcome(ok: true, detail: "unsupported, missing, partial, divergent and crashed replays fail strict and report diagnostics permissively")
 }
 
 proc outcome_text(value: Outcome) -> Str {
@@ -994,10 +1212,30 @@ proc outcome_text(value: Outcome) -> Str {
   }
 }
 
+proc parse_mode(arguments: List[Str]) -> Result[ModeArgs] {
+  var mode = ModePermissive
+  var rest: List[Str] = []
+  for item in arguments {
+    if item == "--strict" {
+      mode = ModeStrict
+    } else if item == "--permissive" {
+      mode = ModePermissive
+    } else if item.starts_with("--") {
+      fail f"unknown option {item}"
+    } else {
+      rest += [item]
+    }
+  }
+  Ok(ModeArgs(mode: mode, rest: rest))
+}
+
 proc run_main(arguments: List[Str]) -> Result[Int] {
-  let results = run_all(arguments)?
+  let parsed = parse_mode(arguments)?
+  let ran = run_all(parsed.rest)?
   let negative = negative_control()
-  let ok = report(results, negative)
+  let gate_control = gate_negative_control()
+  let combined = NegativeOutcome(ok: negative.ok and gate_control.ok, detail: f"comparator: {negative.detail}; gate: {gate_control.detail}")
+  let ok = report(ran.results, ran.missing, combined, parsed.mode)
   Ok(if ok { 0 } else { 1 })
 }
 

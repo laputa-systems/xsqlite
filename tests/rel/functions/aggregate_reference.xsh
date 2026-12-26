@@ -192,10 +192,10 @@ pure run_native(current: Variant, current_sample: Sample) -> NativeResult {
         var operands: List[relation.Operand] = []
         if current.arity >= 1 {
           let operand_collation: value.Collation? = if current.uses_collation { current_sample.collation } else { null }
-          operands += [relation.Operand(value: current_row[0], affinity: value.NoAffinity, collation: operand_collation, explicit: false)]
+          operands += [relation.Operand(value: current_row[0], affinity: value.NoAffinity, collation: operand_collation, explicit: false, json: false)]
         }
         if current.arity >= 2 {
-          operands += [relation.Operand(value: current_row[1], affinity: value.NoAffinity, collation: null, explicit: false)]
+          operands += [relation.Operand(value: current_row[1], affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
         }
         match aggregate.step(state_value, operands) {
           Ok(next_value) => state_value = next_value,

@@ -708,12 +708,7 @@ const PAIR_EXPRS: List[Str] = [
 
 const UNSUPPORTED_CASES: List[UnsupportedCase] = [
   {sql: "PRAGMA table_list", feature: "PRAGMA table_list"},
-  {sql: "SELECT row_number() OVER ()", feature: "window function"},
-  {sql: "SELECT json('{}')", feature: "json function"},
-  {sql: "WITH x AS (SELECT 1) SELECT 1", feature: "common table expression"},
   {sql: "EXPLAIN SELECT 1", feature: "EXPLAIN"},
-  {sql: "ATTACH DATABASE 'x' AS aux", feature: "ATTACH"},
-  {sql: "DETACH DATABASE aux", feature: "DETACH"},
   {sql: "VACUUM", feature: "VACUUM"},
   {sql: "ANALYZE", feature: "ANALYZE"},
   {sql: "REINDEX", feature: "REINDEX"},

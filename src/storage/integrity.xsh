@@ -6,10 +6,11 @@ use src.contracts.failure
 use src.contracts.page as page
 use src.contracts.schema
 use src.contracts.transaction
+use src.contracts.relation
 use src.contracts.value
+use src.rel.row_expr as row_expr
 use src.rel.value.affinity
 use src.rel.value.arithmetic
-use src.rel.value.compare
 use src.sql.parser
 use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
@@ -29,7 +30,7 @@ type RawScan = {visited: Map[Str], rows: List[RawEntry]}
 type AutoRow = {root: Int, tbl_name: Str}
 type AutoDef = {name: Str, keys: List[schema.IndexKey], unique: Bool, root: Int, need_row: Bool}
 type PendingTable = {name: Str, root_page: Int, columns: List[schema.Column], body: ast.TableBody, rowid_alias: Int?, sql: Str, autos: List[AutoDef]}
-type PendingExplicit = {name: Str, tbl_name: Str, root_page: Int, unique: Bool, keys: List[schema.IndexKey], sql: Str}
+type PendingExplicit = {name: Str, tbl_name: Str, root_page: Int, unique: Bool, keys: List[schema.IndexKey], filter: ast.Expr?, sql: Str}
 enum ScopedTarget { ScopedTable(schema.Table), ScopedView }
 
 pure to_db_error(error: Error) -> failure.DbError {
@@ -379,144 +380,6 @@ proc check_freelist(state: Map[Str], snapshot: page.Snapshot, freelist_trunk: In
   Ok(current_state)
 }
 
-pure truth_value(truth: value.Truth) -> value.Value {
-  match truth {
-    value.IsTrue => value.SqlInt(1),
-    value.IsFalse => value.SqlInt(0),
-    value.IsUnknown => value.SqlNull
-  }
-}
-
-pure column_index(resolved: schema.Table, name: Str, qualifier: Str?) -> Result[Int, Error] {
-  if qualifier != null {
-    let qual = qualifier ?? ""
-    if qual.byte_len() > 0 and !same_text(qual, resolved.name) {
-      return Err(failure.DbError.Unsupported(feature: "check expression", message: f"column qualifier {qual} is not this table"))
-    }
-  }
-  for i in range(resolved.columns.len()) {
-    if same_text(resolved.columns[i].definition.name, name) {
-      return Ok(i)
-    }
-  }
-  Err(failure.DbError.Unsupported(feature: "check expression", message: f"unknown column {name} in CHECK on {resolved.name}"))
-}
-
-proc eval_expr(expr: ast.Expr, resolved: schema.Table, row: List[value.Value]) -> Result[value.Value, Error] {
-  match expr {
-    ast.Literal(item) => Ok(item),
-    ast.Boolean(flag) => Ok(if flag { value.SqlInt(1) } else { value.SqlInt(0) }),
-    ast.Column(reference) => {
-      let position = column_index(resolved, reference.name, reference.table)?
-      Ok(row[position])
-    }
-    ast.Unary(op, inner) => {
-      let item = eval_expr(inner, resolved, row)?
-      match op {
-        ast.Negate => Ok(arithmetic.negate(item)),
-        ast.Identity => Ok(item),
-        ast.BitNot => Ok(arithmetic.bit_not(item)),
-        ast.LogicalNot => Ok(truth_value(arithmetic.not_truth(arithmetic.truth_of(item)))),
-        ast.IsNullTest => Ok(if item is value.SqlNull { value.SqlInt(1) } else { value.SqlInt(0) }),
-        ast.NotNullTest => Ok(if item is value.SqlNull { value.SqlInt(0) } else { value.SqlInt(1) })
-      }
-    }
-    ast.Binary(op, left_expr, right_expr) => {
-      let left = eval_expr(left_expr, resolved, row)?
-      let right = eval_expr(right_expr, resolved, row)?
-      match op {
-        ast.Less => Ok(truth_value(compare.compare_truth(compare.Less, left, right, value.Binary))),
-        ast.LessEqual => Ok(truth_value(compare.compare_truth(compare.LessEqual, left, right, value.Binary))),
-        ast.Greater => Ok(truth_value(compare.compare_truth(compare.Greater, left, right, value.Binary))),
-        ast.GreaterEqual => Ok(truth_value(compare.compare_truth(compare.GreaterEqual, left, right, value.Binary))),
-        ast.Equal => Ok(truth_value(compare.compare_truth(compare.Equal, left, right, value.Binary))),
-        ast.NotEqual => Ok(truth_value(compare.compare_truth(compare.NotEqual, left, right, value.Binary))),
-        ast.Add => Ok(arithmetic.add(left, right)),
-        ast.Subtract => Ok(arithmetic.subtract(left, right)),
-        ast.Multiply => Ok(arithmetic.multiply(left, right)),
-        ast.Divide => Ok(arithmetic.divide(left, right)),
-        ast.Remainder => Ok(arithmetic.remainder(left, right)),
-        ast.BitAnd => Ok(arithmetic.bit_and(left, right)),
-        ast.BitOr => Ok(arithmetic.bit_or(left, right)),
-        ast.ShiftLeft => Ok(arithmetic.shift_left(left, right)),
-        ast.ShiftRight => Ok(arithmetic.shift_right(left, right)),
-        ast.Concat => Ok(arithmetic.concat(left, right)),
-        ast.LogicalAnd => Ok(truth_value(arithmetic.and_truth(arithmetic.truth_of(left), arithmetic.truth_of(right)))),
-        ast.LogicalOr => Ok(truth_value(arithmetic.or_truth(arithmetic.truth_of(left), arithmetic.truth_of(right)))),
-        ast.Is => {
-          if left is value.SqlNull and right is value.SqlNull {
-            Ok(value.SqlInt(1))
-          } else if left is value.SqlNull or right is value.SqlNull {
-            Ok(value.SqlInt(0))
-          } else {
-            Ok(if compare.compare_values(left, right, value.Binary) == 0 { value.SqlInt(1) } else { value.SqlInt(0) })
-          }
-        },
-        ast.IsNot => {
-          let equal: value.Value = if left is value.SqlNull and right is value.SqlNull {
-            value.SqlInt(1)
-          } else if left is value.SqlNull or right is value.SqlNull {
-            value.SqlInt(0)
-          } else {
-            if compare.compare_values(left, right, value.Binary) == 0 { value.SqlInt(1) } else { value.SqlInt(0) }
-          }
-          Ok(if arithmetic.truth_of(equal) == value.IsTrue { value.SqlInt(0) } else { value.SqlInt(1) })
-        },
-        else => Err(failure.DbError.Unsupported(feature: "check expression", message: "binary operator in CHECK is not supported"))
-      }
-    }
-    ast.Between(range) => {
-      let subject = eval_expr(range.subject, resolved, row)?
-      let low = eval_expr(range.low, resolved, row)?
-      let high = eval_expr(range.high, resolved, row)?
-      let ge = compare.compare_truth(compare.GreaterEqual, subject, low, value.Binary)
-      let le = compare.compare_truth(compare.LessEqual, subject, high, value.Binary)
-      let combined = arithmetic.and_truth(ge, le)
-      let final = if range.negated { arithmetic.not_truth(combined) } else { combined }
-      Ok(truth_value(final))
-    }
-    ast.In(test) => {
-      match test.source {
-        ast.InList(items) => {
-          let subject = eval_expr(test.subject, resolved, row)?
-          if subject is value.SqlNull {
-            return Ok(if test.negated { value.SqlNull } else { value.SqlNull })
-          }
-          var found = false
-          var saw_null = false
-          for item_expr in items {
-            let item = eval_expr(item_expr, resolved, row)?
-            if item is value.SqlNull {
-              saw_null = true
-            } else if compare.compare_values(subject, item, value.Binary) == 0 {
-              found = true
-            }
-          }
-          let truth: value.Truth = if found {
-            value.IsTrue
-          } else if saw_null {
-            value.IsUnknown
-          } else {
-            value.IsFalse
-          }
-          let final = if test.negated { arithmetic.not_truth(truth) } else { truth }
-          Ok(truth_value(final))
-        }
-        else => Err(failure.DbError.Unsupported(feature: "check expression", message: "subquery IN is not supported in CHECK"))
-      }
-    }
-    ast.Collate(inner, name) => {
-      let _ = name
-      eval_expr(inner, resolved, row)
-    }
-    ast.Cast(inner, type_name) => {
-      let item = eval_expr(inner, resolved, row)?
-      affinity.cast_value(item, bytes.from_text(type_name))
-    }
-    else => Err(failure.DbError.Unsupported(feature: "check expression", message: "this CHECK expression is not supported"))
-  }
-}
-
 pure pk_column_positions(resolved: schema.Table) -> List[Int] {
   var positions: List[Int] = []
   if resolved.body.without_rowid {
@@ -582,7 +445,8 @@ proc encode_key(values: List[value.Value]) -> Result[Str, Error] {
   Ok(decode_hex(encoded))
 }
 
-proc check_row_constraints(state: Map[Str], resolved: schema.Table, row: schema.Row) -> Result[Map[Str], Error] {
+proc check_row_constraints(state: Map[Str], resolved: schema.Table, row: schema.Row, limits: transaction.Limits) -> Result[Map[Str], Error] {
+  let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
   var current_state = state
   let values = row.values
   let pk_positions = pk_column_positions(resolved)
@@ -626,16 +490,16 @@ proc check_row_constraints(state: Map[Str], resolved: schema.Table, row: schema.
     }
   }
   for rule in resolved.body.checks {
-    let result = eval_expr(rule.expr, resolved, values)?
-    match arithmetic.truth_of(result) {
+    let result = row_expr.eval_row_expr(resolved, resolved.name, values, row.rowid, rule.expr, [], facts, limits)?
+    match arithmetic.truth_of(result.value) {
       value.IsFalse => { current_state = with_problem(current_state, f"CHECK constraint failed in {resolved.name}") },
       else => {}
     }
   }
   for col in resolved.columns {
     for rule in col.definition.checks {
-      let result = eval_expr(rule.expr, resolved, values)?
-      match arithmetic.truth_of(result) {
+      let result = row_expr.eval_row_expr(resolved, resolved.name, values, row.rowid, rule.expr, [], facts, limits)?
+      match arithmetic.truth_of(result.value) {
         value.IsFalse => { current_state = with_problem(current_state, f"CHECK constraint failed in {resolved.name}") },
         else => {}
       }
@@ -644,41 +508,7 @@ proc check_row_constraints(state: Map[Str], resolved: schema.Table, row: schema.
   Ok(current_state)
 }
 
-proc expected_index_values(resolved: schema.Table, target: schema.Index, row: schema.Row) -> Result[List[value.Value], Error] {
-  var expected: List[value.Value] = []
-  for key in target.keys {
-    if key.column == null {
-      return Err(failure.DbError.Unsupported(feature: "expression index", message: f"index {target.name} uses an expression key"))
-    }
-    let position = key.column ?? 0
-    expected += [row.values[position]]
-  }
-  if resolved.body.without_rowid {
-    for index in resolved.indexes {
-      if index.automatic and index.root_page == resolved.root_page {
-        for pk_key in index.keys {
-          if pk_key.column == null {
-            return Err(failure.DbError.Unsupported(feature: "expression index", message: f"primary key of {resolved.name} uses an expression key"))
-          }
-          var covered = false
-          for existing in target.keys {
-            if existing.column == pk_key.column and existing.collation == pk_key.collation {
-              covered = true
-            }
-          }
-          if !covered {
-            expected += [row.values[pk_key.column ?? 0]]
-          }
-        }
-      }
-    }
-  } else {
-    expected += [value.SqlInt(row.rowid ?? 0)]
-  }
-  Ok(expected)
-}
-
-proc check_index_content(state: Map[Str], snapshot: page.Snapshot, resolved: schema.Table, target: schema.Index, rows: List[schema.Row], key_parts: List[ordering.KeyPart], max_payload: Int) -> Result[Map[Str], Error] {
+proc check_index_content(state: Map[Str], snapshot: page.Snapshot, resolved: schema.Table, target: schema.Index, rows: List[schema.Row], key_parts: List[ordering.KeyPart], max_payload: Int, limits: transaction.Limits) -> Result[Map[Str], Error] {
   var current_state = state
   var actual: Map[Int] = {}
   var actual_count = 0
@@ -704,10 +534,13 @@ proc check_index_content(state: Map[Str], snapshot: page.Snapshot, resolved: sch
       previous = entry.values
     }
   }
+  let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
   var expected: Map[Int] = {}
   var expected_count = 0
   for row in rows {
-    let expected_values = expected_index_values(resolved, target, row)?
+    let applies = row_expr.index_applies(resolved, target, row.values, row.rowid, [], facts, limits)?
+    if !applies { continue }
+    let expected_values = row_expr.index_entry(resolved, target, row.values, row.rowid, [], facts, limits)?
     let encoded = encode_key(expected_values)?
     expected[encoded] = (expected.get(encoded) ?? 0) + 1
     expected_count += 1
@@ -739,11 +572,11 @@ pure has_prefix_null(values: List[value.Value], prefix: Int) -> Bool {
   found
 }
 
-proc check_table_content(state: Map[Str], snapshot: page.Snapshot, resolved: schema.Table, quick: Bool, max_payload: Int) -> Result[Map[Str], Error] {
+proc check_table_content(state: Map[Str], snapshot: page.Snapshot, resolved: schema.Table, quick: Bool, max_payload: Int, limits: transaction.Limits) -> Result[Map[Str], Error] {
   var current_state = state
   let rows = scan_rows_raw(snapshot, resolved, max_payload)?
   for row in rows {
-    current_state = check_row_constraints(current_state, resolved, row)?
+    current_state = check_row_constraints(current_state, resolved, row, limits)?
   }
   if quick {
     return Ok(current_state)
@@ -753,7 +586,7 @@ proc check_table_content(state: Map[Str], snapshot: page.Snapshot, resolved: sch
       continue
     }
     let key_parts = catalog.index_key_parts(resolved, target)?
-    current_state = check_index_content(current_state, snapshot, resolved, target, rows, key_parts, max_payload)?
+    current_state = check_index_content(current_state, snapshot, resolved, target, rows, key_parts, max_payload, limits)?
   }
   Ok(current_state)
 }
@@ -902,7 +735,7 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool,
       }
     }
     for resolved in tables {
-      state = check_table_content(state, snapshot, resolved, quick, max_payload)?
+      state = check_table_content(state, snapshot, resolved, quick, max_payload, limits)?
     }
     return Ok(capped_lines(state, max_errors))
   }
@@ -919,7 +752,7 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool,
     },
     ScopedTable(resolved) => {
       state = walk_table_tree(state, snapshot, page_count, max_payload, quick, resolved)?
-      state = check_table_content(state, snapshot, resolved, quick, max_payload)?
+      state = check_table_content(state, snapshot, resolved, quick, max_payload, limits)?
       return Ok(capped_lines(state, max_errors))
     },
   }
@@ -983,6 +816,8 @@ proc raw_columns(body: ast.TableBody) -> Result[List[schema.Column], Error] {
 }
 
 proc raw_indexed_key(columns: List[schema.Column], key: ast.IndexedColumn) -> Result[schema.IndexKey, Error] {
+  var collation = value.Binary
+  var column_index: Int? = null
   match key.expr {
     ast.Column(reference) => {
       let found = column_position_by_name(columns, reference.name)
@@ -990,15 +825,16 @@ proc raw_indexed_key(columns: List[schema.Column], key: ast.IndexedColumn) -> Re
         return Err(failure.DbError.Corrupt(page: 1, message: f"schema key names unknown column {reference.name}"))
       }
       let position = found ?? 0
-      var collation = columns[position].collation
-      if key.collation != null {
-        let collation_name = key.collation ?? ""
-        collation = collation_value(collation_name)?
-      }
-      Ok(schema.IndexKey(column: position, expr: key.expr, collation: collation, descending: key.descending))
+      column_index = position
+      collation = columns[position].collation
     },
-    else => Err(failure.DbError.Unsupported(feature: "expression primary key", message: "expression primary key is not supported"))
+    else => {},
   }
+  if key.collation != null {
+    let collation_name = key.collation ?? ""
+    collation = collation_value(collation_name)?
+  }
+  Ok(schema.IndexKey(column: column_index, expr: key.expr, collation: collation, descending: key.descending))
 }
 
 proc build_raw_table(name: Str, root_page: Int, body: ast.TableBody, sql_text: Str) -> Result[schema.Table, Error] {
@@ -1662,17 +1498,18 @@ proc build_auto_defs(table_name: Str, root_page: Int, body: ast.TableBody, colum
   Ok(autos)
 }
 
-proc validate_table_checks(table: schema.Table) -> Result[Unit, Error] {
+proc validate_table_checks(table: schema.Table, limits: transaction.Limits) -> Result[Unit, Error] {
   var empty_row: List[value.Value] = []
   for _ in range(table.columns.len()) {
     empty_row += [value.SqlNull]
   }
+  let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
   for rule in table.body.checks {
-    let _ = eval_expr(rule.expr, table, empty_row)?
+    let _ = row_expr.eval_row_expr(table, table.name, empty_row, null, rule.expr, [], facts, limits)?
   }
   for col in table.columns {
     for rule in col.definition.checks {
-      let _ = eval_expr(rule.expr, table, empty_row)?
+      let _ = row_expr.eval_row_expr(table, table.name, empty_row, null, rule.expr, [], facts, limits)?
     }
   }
   Ok(())
@@ -1776,7 +1613,7 @@ proc load_schema_raw(snapshot: page.Snapshot, limits: transaction.Limits, max_pa
           let table_name = create.name.name
           roots = claim_schema_root(roots, name, root, snapshot.page_count)?
           let base = build_raw_table(table_name, root, body, sql_text)?
-          validate_table_checks(base)?
+          validate_table_checks(base, limits)?
           let pk_keys = derive_pk_keys(base.columns, body)?
           let autos = build_auto_defs(table_name, root, body, base.columns, pk_keys, base.rowid_alias)?
           pending_tables += [PendingTable(name: table_name, root_page: root, columns: base.columns, body: body, rowid_alias: base.rowid_alias, sql: sql_text, autos: autos)]
@@ -1791,14 +1628,11 @@ proc load_schema_raw(snapshot: page.Snapshot, limits: transaction.Limits, max_pa
             return Err(failure.DbError.Corrupt(page: 1, message: f"malformed schema row: index {name} table mismatch"))
           }
           let table = require_pending_table(pending_tables, create.table)?
-          if create.filter != null {
-            return Err(failure.DbError.Unsupported(feature: "partial index", message: "partial index is not supported"))
-          }
           var keys: List[schema.IndexKey] = []
           for key in create.columns {
             keys += [raw_indexed_key(table.columns, key)?]
           }
-          pending_explicit += [PendingExplicit(name: index_name, tbl_name: create.table, root_page: root, unique: create.unique, keys: keys, sql: sql_text)]
+          pending_explicit += [PendingExplicit(name: index_name, tbl_name: create.table, root_page: root, unique: create.unique, keys: keys, filter: create.filter, sql: sql_text)]
         },
         ast.MakeView(_) => {
           if root != 0 {
@@ -1845,7 +1679,7 @@ proc load_schema_raw(snapshot: page.Snapshot, limits: transaction.Limits, max_pa
     }
     for explicit in pending_explicit {
       if same_text(explicit.tbl_name, pending.name) {
-        indexes += [schema.Index(name: explicit.name, table: pending.name, root_page: explicit.root_page, unique: explicit.unique, automatic: false, keys: explicit.keys, filter: null, sql: explicit.sql)]
+        indexes += [schema.Index(name: explicit.name, table: pending.name, root_page: explicit.root_page, unique: explicit.unique, automatic: false, keys: explicit.keys, filter: explicit.filter, sql: explicit.sql)]
       }
     }
     tables += [schema.Table(name: pending.name, root_page: pending.root_page, columns: pending.columns, body: pending.body, rowid_alias: pending.rowid_alias, indexes: indexes, sql: pending.sql)]

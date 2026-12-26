@@ -4,8 +4,8 @@ use src.contracts.ast
 use src.contracts.failure
 use src.contracts.value
 
-## A field evaluated from an expression with its SQLite affinity and collation metadata.
-export type QField = {value: value.Value, affinity: value.Affinity, collation: Str?, explicit: Bool}
+## A field evaluated from an expression with its SQLite affinity, collation and JSON subtype metadata.
+export type QField = {value: value.Value, affinity: value.Affinity, collation: Str?, explicit: Bool, json: Bool}
 
 ## An evaluated expression, single when it is a scalar and multi-field when it is a row value.
 export type QEval = {single: Bool, fields: List[QField]}

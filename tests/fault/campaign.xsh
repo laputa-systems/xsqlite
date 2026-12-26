@@ -500,7 +500,7 @@ proc run_engine_sequence(tx_specs: List[TxSpec], template: Template, shadow: Pat
   shadow.write(template.data)?
   let initial_snap = source.open_quiescent(shadow)?
   let initial_schema = catalog.load(initial_snap, lim())?
-  var connection = conn.Connection(mode: conn.OpenReadWrite, snapshot: initial_snap, schema: initial_schema, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: sync, limits: lim(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  var connection = conn.Connection(mode: conn.OpenReadWrite, snapshot: initial_snap, schema: initial_schema, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: sync, limits: lim(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
   let store_setup = model_store_with_files([FileSpec(path: p"db", data: template.data)], plan)?
   let opened = io.open(store_setup, p"db", model.OpenOptions(writable: true))
   var store = opened.store

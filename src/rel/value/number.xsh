@@ -542,7 +542,8 @@ export pure parse_real_text(text: Bytes) -> RealScan {
   RealScan(value: result, code: state - 16)
 }
 
-type DecodedReal = {negative: Bool, special: Int, digits: List[Int], count: Int, point: Int}
+## The digits of a decoded real: negative marks the sign, special is 0 for finite, 1 for infinity and 2 for NaN, digits are the significant decimal digits most significant first, count is how many of them are significant, and point is the decimal point position relative to the first digit.
+export type DecodedReal = {negative: Bool, special: Int, digits: List[Int], count: Int, point: Int}
 
 pure digit_at(digits: List[Int], index: Int, count: Int) -> Int {
   if index < 0 or index >= count or index >= digits.len() { return 0 }
@@ -568,6 +569,113 @@ pure prefix_value(digits: List[Int], count: Int) -> Int {
     i += 1
   }
   value
+}
+
+pure fp2_convert10_digits(m: Int, e: Int, n: Int) -> FpDigits {
+  let p = n - 1 - pwr2to10(e + 63)
+  let power = power_of_ten(p)
+  let product = multiply128(m, power.hi)
+  var h = product.hi
+  if n == 18 {
+    let shift = 0 - (e + pwr10to2(p) + 2)
+    if shift > 0 { h = h.word_shr(shift) } else if shift < 0 { h = h.word_shl(0 - shift) }
+    let rounded = h + h.word_shl(1).word_and(2)
+    FpDigits(value: rounded.word_shr(1), exponent: 0 - p)
+  } else {
+    let shift = 0 - (e + pwr10to2(p) + 1)
+    if shift > 0 { h = h.word_shr(shift) } else if shift < 0 { h = h.word_shl(0 - shift) }
+    FpDigits(value: h, exponent: 0 - p)
+  }
+}
+
+## Decodes a real into decimal digits the way SQLite's sqlite3FpDecode does, rounding to i_round_in significant digits within max_round.
+export pure decode_fp(value: Float, i_round_in: Int, max_round: Int) -> DecodedReal {
+  var negative = value < 0.0
+  var positive = value
+  if negative { positive = negate_float(positive) }
+  if !negative and positive == 0.0 {
+    return DecodedReal(negative: false, special: 0, digits: [0], count: 1, point: 1)
+  }
+  let bits = bits_from_float(positive)
+  let exponent_field = bits.word_shr(52).word_and(2047)
+  let fraction = bits.word_and(4503599627370495)
+  if exponent_field == 2047 {
+    if fraction != 0 {
+      return DecodedReal(negative: false, special: 2, digits: [], count: 0, point: 0)
+    }
+    return DecodedReal(negative: negative, special: 1, digits: [], count: 0, point: 0)
+  }
+  var mantissa = 0
+  var exponent = 0
+  if exponent_field == 0 {
+    let shift = leading_zeros64(fraction)
+    mantissa = fraction.word_shl(shift)
+    exponent = -1074 - shift
+  } else {
+    mantissa = fraction.word_shl(11).word_or(-9223372036854775807 - 1)
+    exponent = exponent_field - 1086
+  }
+  let n_digits = if i_round_in <= 0 or i_round_in >= 18 { 18 } else { i_round_in + 1 }
+  let converted = fp2_convert10_digits(mantissa, exponent, n_digits)
+  var digits = digits_of_int(converted.value)
+  var count = digits.len()
+  var point = count + converted.exponent
+  var i_round = i_round_in
+  if i_round <= 0 {
+    i_round = point - i_round
+    if i_round == 0 and (digits[0] ?? 0) >= 5 {
+      i_round = 1
+      digits = [0] + digits
+      count += 1
+      point += 1
+    }
+  }
+  if i_round > 0 and (i_round < count or count > max_round) {
+    if i_round > max_round { i_round = max_round }
+    if i_round == 17 {
+      if digit_at(digits, 15, count) == 9 and digit_at(digits, 14, count) == 9 {
+        var jj = 14
+        while jj > 0 and digit_at(digits, jj - 1, count) == 9 { jj -= 1 }
+        var v2 = 1
+        if jj > 0 { v2 = prefix_value(digits, jj) + 1 }
+        if positive == fp10_convert2(v2, converted.exponent + count - jj) {
+          i_round = jj + 1
+        }
+      } else if point >= count or (digit_at(digits, 15, count) == 0 and digit_at(digits, 14, count) == 0 and digit_at(digits, 13, count) == 0) {
+        var jj = 13
+        while jj > 1 and digit_at(digits, jj - 1, count) == 0 { jj -= 1 }
+        let v2 = prefix_value(digits, jj)
+        if positive == fp10_convert2(v2, converted.exponent + count - jj) {
+          i_round = jj + 1
+        }
+      }
+    }
+    var new_count = i_round
+    if digit_at(digits, i_round, count) >= 5 {
+      var j = i_round - 1
+      var carrying = true
+      while carrying {
+        let raised = digits[j] + 1
+        if raised <= 9 {
+          digits[j] = raised
+          carrying = false
+        } else {
+          digits[j] = 0
+          if j == 0 {
+            digits = [1] + digits
+            new_count += 1
+            point += 1
+            carrying = false
+          } else {
+            j -= 1
+          }
+        }
+      }
+    }
+    count = new_count
+  }
+  while count > 1 and digit_at(digits, count - 1, count) == 0 { count -= 1 }
+  DecodedReal(negative: negative, special: 0, digits: digits, count: count, point: point)
 }
 
 pure decode_real(value: Float) -> DecodedReal {

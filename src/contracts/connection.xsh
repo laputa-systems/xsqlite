@@ -8,12 +8,15 @@ use src.contracts.value
 ## How a database is opened.
 export enum OpenMode { OpenReadOnly, OpenReadWrite, OpenCreate }
 
-## A savepoint and the state it restores. base marks the frame an explicit BEGIN created, which no name addresses.
-export type SavepointFrame = {name: Str, base: Bool, snapshot: page.Snapshot, schema: schema.Schema}
+## An attached database: its name as written, its attach sequence number and its own snapshot and schema.
+export type AttachedDatabase = {seq: Int, name: Str, snapshot: page.Snapshot, schema: schema.Schema}
+
+## A savepoint and the state it restores, including the attached databases. base marks the frame an explicit BEGIN created, which no name addresses.
+export type SavepointFrame = {name: Str, base: Bool, snapshot: page.Snapshot, schema: schema.Schema, attached: List[AttachedDatabase]}
 
 ## Logical state of one connection between statements. It holds no lock or descriptor; those belong to session.Session, which procedures take separately.
 ## An operation that changes state returns the next value; the caller drops the old one.
-export type Connection = {mode: OpenMode, snapshot: page.Snapshot, schema: schema.Schema, state: transaction.TransactionState, journal: transaction.JournalMode, sync: transaction.SyncLevel, limits: transaction.Limits, foreign_keys: Bool, savepoints: List[SavepointFrame], last_rowid: Int, changes: Int, total_changes: Int, pragmas: Str}
+export type Connection = {mode: OpenMode, snapshot: page.Snapshot, schema: schema.Schema, state: transaction.TransactionState, journal: transaction.JournalMode, sync: transaction.SyncLevel, limits: transaction.Limits, foreign_keys: Bool, savepoints: List[SavepointFrame], last_rowid: Int, changes: Int, total_changes: Int, pragmas: Str, attached: List[AttachedDatabase]}
 
 ## The rows of one statement, produced as they are pulled. columns is empty when the statement returns no rows.
 ## The stream reads one snapshot and is unaffected by later changes. Ending or dropping it releases the read lock it holds.

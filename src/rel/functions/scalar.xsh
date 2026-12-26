@@ -3,6 +3,7 @@
 use src.contracts.failure
 use src.contracts.relation
 use src.contracts.value
+use src.rel.functions.printf as printf_fn
 use src.rel.value.number
 use src.rel.value.compare
 
@@ -19,7 +20,7 @@ enum ScalarName {
   Abs, Char, Coalesce, Ifnull, Hex, Instr, Length, Lower, Upper, Ltrim, Rtrim, Trim,
   Max, Min, Nullif, OctetLength, Quote, Randomblob, Replace, Round, Substr, Substring,
   Typeof, Zeroblob, SqliteVersion, Changes, TotalChanges, LastInsertRowid, Like, Glob,
-  Unknown
+  Printf, Format, Unknown
 }
 
 pure parse_scalar_name(name: Str) -> ScalarName {
@@ -53,6 +54,8 @@ pure parse_scalar_name(name: Str) -> ScalarName {
   if name == "last_insert_rowid" { return LastInsertRowid }
   if name == "like" { return Like }
   if name == "glob" { return Glob }
+  if name == "printf" { return Printf }
+  if name == "format" { return Format }
   Unknown
 }
 
@@ -1251,6 +1254,10 @@ pure first_collation(args: List[relation.Operand]) -> value.Collation {
   value.Binary
 }
 
+proc printf_function(values: List[value.Value], name: Str) -> Result[value.Value?, failure.DbError] {
+  printf_fn.printf_function(values, name)
+}
+
 ## Calls a scalar function by its lowercase name.
 export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
   var values: List[value.Value] = []
@@ -1288,6 +1295,8 @@ export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts)
     LastInsertRowid => return state_function(values, facts.last_rowid, name)
     Like => return like_glob_function(values, false)
     Glob => return like_glob_function(values, true)
+    Printf => return printf_function(values, name)
+    Format => return printf_function(values, name)
     Unknown => Ok(null)
   }
 }
