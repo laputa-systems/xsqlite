@@ -704,6 +704,175 @@ proc verify_snapshot(stats_in: Stats, connection: conn.Connection, dir: Path) ->
   Ok(PairOutcome(stats: stats, connection: connection))
 }
 
+proc reindex_cases() -> List[SqlCase] {
+  var cases: List[SqlCase] = []
+  cases += [SqlCase(sql: "CREATE TABLE t1(x INTEGER, y VARCHAR(8))", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t1 VALUES(1, 'true'), (0, 'false'), (NULL, 'NULL')", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX t1i1 ON t1(x)", params: [])]
+  cases += [SqlCase(sql: "REINDEX t1i1", params: [])]
+  cases += [SqlCase(sql: "REINDEX tXiX", params: [])]
+  cases += [SqlCase(sql: "REINDEX t1", params: [])]
+  cases += [SqlCase(sql: "REINDEX", params: [])]
+  cases += [SqlCase(sql: "REINDEX main.t1", params: [])]
+  cases += [SqlCase(sql: "REINDEX main.t1i1", params: [])]
+  cases += [SqlCase(sql: "REINDEX main", params: [])]
+  cases += [SqlCase(sql: "REINDEX sqlite_schema", params: [])]
+  cases += [SqlCase(sql: "REINDEX sqlite_temp_schema", params: [])]
+  cases += [SqlCase(sql: "REINDEX binary", params: [])]
+  cases += [SqlCase(sql: "REINDEX nocase", params: [])]
+  cases += [SqlCase(sql: "REINDEX rtrim", params: [])]
+  cases += [SqlCase(sql: "REINDEX expressions", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux.t1", params: [])]
+  cases += [SqlCase(sql: "SELECT x, y FROM t1 ORDER BY x, y", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM t1 WHERE x = 1", params: [])]
+  cases += [SqlCase(sql: "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema ORDER BY name", params: [])]
+  cases += [SqlCase(sql: "SELECT changes(), last_insert_rowid(), total_changes()", params: [])]
+  cases += [SqlCase(sql: "CREATE VIEW tv AS SELECT x FROM t1", params: [])]
+  cases += [SqlCase(sql: "REINDEX tv", params: [])]
+  cases += [SqlCase(sql: "REINDEX main.tv", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE uq(a TEXT UNIQUE, b INTEGER)", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO uq VALUES('k2', 2), ('k1', 1)", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX uq_b ON uq(b)", params: [])]
+  cases += [SqlCase(sql: "REINDEX uq", params: [])]
+  cases += [SqlCase(sql: "REINDEX sqlite_autoindex_uq_1", params: [])]
+  cases += [SqlCase(sql: "REINDEX sqlite_autoindex_nope_1", params: [])]
+  cases += [SqlCase(sql: "REINDEX uq_b", params: [])]
+  cases += [SqlCase(sql: "SELECT a, b FROM uq ORDER BY b", params: [])]
+  cases += [SqlCase(sql: "SELECT b FROM uq WHERE b = 2", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE wr(a TEXT PRIMARY KEY, b INTEGER) WITHOUT ROWID", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO wr VALUES('c', 3), ('a', 1), ('b', 2)", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX wr_b ON wr(b)", params: [])]
+  cases += [SqlCase(sql: "REINDEX wr", params: [])]
+  cases += [SqlCase(sql: "REINDEX wr_b", params: [])]
+  cases += [SqlCase(sql: "REINDEX sqlite_autoindex_wr_1", params: [])]
+  cases += [SqlCase(sql: "REINDEX nocase", params: [])]
+  cases += [SqlCase(sql: "SELECT a, b FROM wr ORDER BY a", params: [])]
+  cases += [SqlCase(sql: "SELECT a FROM wr WHERE b = 3", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE ex(a INTEGER, b INTEGER)", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO ex VALUES(1, 10), (2, 20), (3, 30)", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX ex_expr ON ex(a + 1)", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX ex_b ON ex(b)", params: [])]
+  cases += [SqlCase(sql: "REINDEX expressions", params: [])]
+  cases += [SqlCase(sql: "SELECT a FROM ex WHERE a + 1 = 3", params: [])]
+  cases += [SqlCase(sql: "REINDEX no_match", params: [])]
+  cases += [SqlCase(sql: "REINDEX nope.x", params: [])]
+  cases += [SqlCase(sql: "BEGIN", params: [])]
+  cases += [SqlCase(sql: "REINDEX t1", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM t1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM t1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SAVEPOINT s1", params: [])]
+  cases += [SqlCase(sql: "REINDEX", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK TO s1", params: [])]
+  cases += [SqlCase(sql: "RELEASE s1", params: [])]
+  cases += [SqlCase(sql: "PRAGMA query_only = ON", params: [])]
+  cases += [SqlCase(sql: "REINDEX t1i1", params: [])]
+  cases += [SqlCase(sql: "REINDEX tXiX", params: [])]
+  cases += [SqlCase(sql: "PRAGMA query_only = OFF", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM t1 WHERE x = 0", params: [])]
+  cases += [SqlCase(sql: "ATTACH DATABASE ':memory:' AS aux", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE aux.at(x INTEGER, y TEXT)", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO aux.at VALUES(1, 'a'), (2, 'b')", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX aux.ai ON at(x)", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux.at", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux.ai", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux.main_missing", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux", params: [])]
+  cases += [SqlCase(sql: "REINDEX", params: [])]
+  cases += [SqlCase(sql: "SELECT x, y FROM aux.at ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "DETACH DATABASE aux", params: [])]
+  cases += [SqlCase(sql: "REINDEX aux.at", params: [])]
+  cases
+}
+
+proc temp_view_cases() -> List[SqlCase] {
+  var cases: List[SqlCase] = []
+  cases += [SqlCase(sql: "CREATE TABLE t1(x INTEGER, y VARCHAR(8))", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t1 VALUES(1, 'true'), (0, 'false'), (NULL, 'NULL')", params: [])]
+  cases += [SqlCase(sql: "CREATE INDEX t1i1 ON t1(x)", params: [])]
+  cases += [SqlCase(sql: "CREATE VIEW view1 AS SELECT x FROM t1 WHERE x > 0", params: [])]
+  cases += [SqlCase(sql: "CREATE VIEW view1 AS SELECT x FROM t1 WHERE x > 0", params: [])]
+  cases += [SqlCase(sql: "CREATE VIEW IF NOT EXISTS view1 AS SELECT 1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW view2 AS SELECT x FROM t1 WHERE x > 0", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMPORARY VIEW view3 AS SELECT x FROM t1 WHERE x > 0", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW temp.view4 AS SELECT x FROM t1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW view2 AS SELECT x FROM t1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW IF NOT EXISTS view2 AS SELECT x FROM t1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW main.bad AS SELECT 1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW nope.bad AS SELECT 1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW \"sqlite_bad\" AS SELECT 1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW viewp AS SELECT ?1", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW main.bad2 AS SELECT ?1", params: [])]
+  cases += [SqlCase(sql: "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_temp_schema ORDER BY name", params: [])]
+  cases += [SqlCase(sql: "SELECT type, name, tbl_name FROM sqlite_schema ORDER BY name", params: [])]
+  cases += [SqlCase(sql: "SELECT name FROM temp.sqlite_schema ORDER BY name", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM view2 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM temp.view2 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM main.view1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM temp.view1", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM main.view2", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM temporary.view2", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM sqlite_temp_schema", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW t1 AS SELECT 42 AS x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM t1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM main.t1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM temp.t1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM view2 WHERE x > 0", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO view2 VALUES(2, 'unknown')", params: [])]
+  cases += [SqlCase(sql: "INSERT OR REPLACE INTO view2 VALUES(2, 'unknown')", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO temp.view2 VALUES(2, 'unknown')", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO DUP SELECT 1", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO t1 VALUES(5, 'new')", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM t1 WHERE x = 5", params: [])]
+  cases += [SqlCase(sql: "DROP TABLE t1", params: [])]
+  cases += [SqlCase(sql: "DROP INDEX view2", params: [])]
+  cases += [SqlCase(sql: "DROP TRIGGER view2", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW temp.nope", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW IF EXISTS temp.nope", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW temporary.view2", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW view2", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW view2", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW view3", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW temp.view4", params: [])]
+  cases += [SqlCase(sql: "SELECT name FROM sqlite_temp_schema ORDER BY name", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM view1 ORDER BY x", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW view1", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW view1", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW viewX", params: [])]
+  cases += [SqlCase(sql: "BEGIN", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW txv AS SELECT 7 AS x", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM txv", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM txv", params: [])]
+  cases += [SqlCase(sql: "CREATE TEMP VIEW txv AS SELECT 7 AS x", params: [])]
+  cases += [SqlCase(sql: "SAVEPOINT sp", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW txv", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK TO sp", params: [])]
+  cases += [SqlCase(sql: "SELECT x FROM txv", params: [])]
+  cases += [SqlCase(sql: "RELEASE sp", params: [])]
+  cases += [SqlCase(sql: "DROP VIEW txv", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM sqlite_temp_schema", params: [])]
+  cases
+}
+
+proc verify_reindex_snapshot(stats_in: Stats, connection: conn.Connection, dir: Path) -> Result[PairOutcome] {
+  var stats = stats_in
+  let image = snapshot_pages(connection.snapshot)?
+  let path = dir / "engine_reindex.db"
+  let _ = path.write(image)?
+  let db = sqlite.open(path)?
+  let check = db.query("PRAGMA integrity_check")?
+  var first = ""
+  if check.rows.len() > 0 {
+    let dynamic: Any = check.rows[0][0]
+    if dynamic is Str { first = dynamic }
+  }
+  let ok = check.rows.len() == 1 and first == "ok"
+  stats = note_bool(stats, "reindex snapshot integrity_check", ok, "ok", f"{check.rows.len()} rows first {first}")
+  let _ = db.close()?
+  Ok(PairOutcome(stats: stats, connection: connection))
+}
+
 proc check_negative_control(stats_in: Stats) -> Stats {
   let expected: List[List[Str]] = [["i1", "ta"], ["i2", "tb"]]
   let equal = expected
@@ -805,6 +974,21 @@ proc main() {
   stats = extended.stats
   extended_connection = extended.connection
   let _ = edb.close()?
+  var reindex_connection = engine.open_memory(conn.OpenCreate, limits())?
+  let rdb = sqlite.memory()?
+  let reindexed = run_sequence(stats, reindex_connection, rdb, "reindex", reindex_cases())?
+  stats = reindexed.stats
+  reindex_connection = reindexed.connection
+  let _ = rdb.close()?
+  let reindex_image = verify_reindex_snapshot(stats, reindex_connection, dir)?
+  stats = reindex_image.stats
+  reindex_connection = reindex_image.connection
+  var temp_view_connection = engine.open_memory(conn.OpenCreate, limits())?
+  let vdb = sqlite.memory()?
+  let views_seq = run_sequence(stats, temp_view_connection, vdb, "tempview", temp_view_cases())?
+  stats = views_seq.stats
+  temp_view_connection = views_seq.connection
+  let _ = vdb.close()?
   let verified = verify_snapshot(stats, connection, dir)?
   stats = verified.stats
   connection = verified.connection

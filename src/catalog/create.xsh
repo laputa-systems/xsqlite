@@ -1,4 +1,4 @@
-##! CREATE TABLE, INDEX, VIEW and TRIGGER over a snapshot: validates the statement, allocates roots, fills indexes, records sqlite_schema rows with SQLite's stored SQL text, creates automatic indexes and sqlite_sequence, raises the schema cookie and returns the next snapshot with its loaded schema.
+##! CREATE TABLE, INDEX, VIEW and TRIGGER over a snapshot: validates the statement, allocates roots, fills indexes, records sqlite_schema rows with SQLite's stored SQL text, creates automatic indexes and sqlite_sequence, raises the schema cookie and returns the next snapshot with its loaded schema. create_temp_view writes a temporary view into a temporary-database snapshot whose qualifier the engine validated.
 
 use src.catalog.catalog
 use src.contracts.ast
@@ -1325,11 +1325,27 @@ proc create_index(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Create
   Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
+## The outcome of a temporary CREATE VIEW: created is false when IF NOT EXISTS found an existing temporary view and left the snapshot unchanged.
+export type TempViewOutcome = {created: Bool, snapshot: cpage.Snapshot, schema: schema.Schema}
+
 proc create_view(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateView, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
   if parsed.parameter_names.len() > 0 {
     return Err(failure.DbError.Sql(message: "parameters are not allowed in views"))
   }
   check_target_schema(stmt.name.schema, stmt.temporary, "temporary view")?
+  let outcome = view_write(snapshot, parsed, stmt, limits)?
+  Ok(CreateResult(snapshot: outcome.snapshot, schema: outcome.schema))
+}
+
+## Applies one parsed temporary CREATE VIEW statement whose temporary qualifier the caller validated to the temporary-database snapshot, storing the view without its qualifier and reporting whether it was created.
+export proc create_temp_view(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateView, limits: transaction.Limits) -> Result[TempViewOutcome, failure.DbError] {
+  if parsed.parameter_names.len() > 0 {
+    return Err(failure.DbError.Sql(message: "parameters are not allowed in views"))
+  }
+  view_write(snapshot, parsed, stmt, limits)
+}
+
+proc view_write(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateView, limits: transaction.Limits) -> Result[TempViewOutcome, failure.DbError] {
   check_reserved(stmt.name.name)?
   let writable = space.open(snapshot)?
   let before = catalog.load_catalog(writable, limits)?
@@ -1342,7 +1358,7 @@ proc create_view(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateV
       return Err(failure.DbError.Sql(message: "there is already an index named " + view_name))
     }
     if stmt.if_not_exists {
-      return Ok(CreateResult(snapshot: snapshot, schema: before.schema))
+      return Ok(TempViewOutcome(created: false, snapshot: snapshot, schema: before.schema))
     }
     let existing_kind = if hit.kind == "view" { "view" } else { "table" }
     return Err(failure.DbError.Sql(message: existing_kind + " " + view_name + " already exists"))
@@ -1352,7 +1368,7 @@ proc create_view(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateV
   let current = append_schema_row(writable, rowid, "view", view_name, view_name, 0, stored_sql, limits)?
   let next_snapshot = finish_header(current, true, limits)?
   let next_catalog = catalog.load_catalog(next_snapshot, limits)?
-  Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
+  Ok(TempViewOutcome(created: true, snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
 proc trigger_table_is_view(table_name: Str, before: catalog.Catalog, entries: List[Entry]) -> Result[Bool, failure.DbError] {
@@ -1441,7 +1457,7 @@ export proc ensure_stat1(snapshot: cpage.Snapshot, limits: transaction.Limits) -
   Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
-## Applies one parsed CREATE statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, non-fts5 virtual tables, CREATE TABLE AS SELECT, expression indexes and partial indexes fail with Unsupported before any change.
+## Applies one parsed CREATE statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, non-fts5 virtual tables and CREATE TABLE AS SELECT fail with Unsupported before any change.
 export proc create(snapshot: cpage.Snapshot, parsed: ast.Parsed, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
   match parsed.statement {
     ast.MakeTable(stmt) => create_table(snapshot, parsed, stmt, limits),
