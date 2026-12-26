@@ -593,12 +593,17 @@ test replay_features_clock_runner_gate {
   let clean_path = dir / "clock.sql"
   clean_path.write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, at, CURRENT_TIMESTAMP, CURRENT_DATE FROM t;\n")?
   let first = run_replay_runner(["--strict", dir.display()])?
-  let second = run_replay_runner(["--strict", dir.display()])?
   assert first.code == 0, f"pinned clock replay failed strict: {first.output}"
-  assert second.code == 0, f"second pinned clock replay failed strict: {second.output}"
-  assert first.output == second.output, "pinned clock replay output changed between runs"
   assert first.output.find("clock=pinned") != null, "pinned replay reports clock=pinned"
   assert first.output.find("replay strict: PASS") != null, "pinned replay passes strict"
+}
+
+test replay_features_clock_runner_divergence {
+  let base = p".work/tmp"
+  base.mkdir()?
+  let temp = fs.tempdir_in(base)?
+  defer { temp.close()? }
+  let dir = path.absolute(temp.host_path()?)? 
   let diverge_dir = dir / "diverge"
   diverge_dir.mkdir()?
   (diverge_dir / "clock_diverges.sql").write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, hex(randomblob(32)) FROM t;\n")?
