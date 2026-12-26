@@ -70,7 +70,7 @@ wal-write	D	wal-read,rollback	landed	src/io/wal_write.xsh,tests/io/wal_write_ref
 crash	D	file-engine,wal-write	landed	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
 backup	E	file-engine,wal-write,grammar-rest	landed	src/api/backup.xsh,tests/api/backup_reference.xsh	xsh tests/api/backup_reference.xsh
 replay	E	file-engine,triggers,pragma,census-traces	landed	dev/replay/	xsh dev/replay/run.xsh
-wal-engine	D	wal-read,wal-write,file-engine	pending	src/api/file.xsh,src/api/engine.xsh,src/api/pragma.xsh,src/cli/main.xsh,tests/api/file_reference.xsh,tests/api/wal_file_reference.xsh	xsh tests/api/wal_file_reference.xsh
+wal-engine	D	wal-read,wal-write,file-engine	active	src/api/file.xsh,src/api/engine.xsh,src/api/pragma.xsh,src/cli/main.xsh,tests/api/file_reference.xsh,tests/api/wal_file_reference.xsh	xsh tests/api/wal_file_reference.xsh
 wal-crash	D	wal-engine,crash,wal-write	pending	tests/fault/,tests/io/wal_crash_reference.xsh	xsh tests/fault/wal_campaign.xsh
 replay-full	E	wal-engine,replay,pragma,triggers,select-cte,fn-json	pending	src/api/,src/rel/,src/catalog/,src/storage/,src/io/,src/fts/,src/cli/,dev/replay/,tests/replay/	xsh dev/replay/run.xsh
 qualification	F	scope-freeze,linux,replay,crash,backup,fts-write,select-cte,select-window,foreign-keys,fn-json,fn-date,ddl-change,wal-engine,wal-crash,replay-full	pending	conformance/receipts/	make qualify
