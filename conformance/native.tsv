@@ -2,14 +2,14 @@ pack:fts_match	18	192
 pack:fts_write	16	144
 pack:function_date	54	63
 pack:function_json	69	141
-pack:function_scalar	205	225
+pack:function_scalar	219	225
 pack:query_aggregate	103	103
 pack:query_compound	112	112
 pack:query_cte	19	100
 pack:query_join	120	120
 pack:query_select	100	100
-pack:query_subquery	99	100
-pack:query_window	25	145
+pack:query_subquery	100	100
+pack:query_window	145	145
 pack:schema_alter_drop	209	211
 pack:schema_create	194	220
 pack:schema_pragma	126	127
