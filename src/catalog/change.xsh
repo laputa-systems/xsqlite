@@ -49,6 +49,16 @@ pure max_payload(limits: transaction.Limits) -> Int {
   limits.value_bytes + limits.sql_bytes + 4096
 }
 
+pure is_untouchable(cat: catalog.Catalog, key: Str) -> Bool {
+  match cat.unsupported.get(key) {
+    Ok(_) => true,
+    Err(_) => match cat.schema.tables.get(key) {
+      Ok(table) => table.root_page == 0,
+      Err(_) => false,
+    },
+  }
+}
+
 pure to_db_error(error: Error) -> failure.DbError {
   match error {
     failure.DbError.Sql {message} => failure.DbError.Sql(message: message),
@@ -263,6 +273,9 @@ proc drop_table(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transact
   let table = match before.schema.tables.get(lower) {
     Ok(found_table) => found_table,
     Err(_) => { return Err(failure.DbError.Corrupt(page: 1, message: f"malformed schema row: table {entry.name} is missing from the catalog")) },
+  }
+  if table.root_page == 0 {
+    return Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table {table.name} is not supported"))
   }
   var doomed: List[Entry] = [entry]
   var index_rows: List[Entry] = []
@@ -2995,6 +3008,9 @@ proc require_alter_table(stmt: ast.AlterTable, lookup: AlterLookup, view_error: 
     Ok(found) => found,
     Err(_) => { return Err(failure.DbError.Corrupt(page: 1, message: f"malformed schema row: table {entry.name} is missing from the catalog")) },
   }
+  if table.root_page == 0 {
+    return Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table {table.name} is not supported"))
+  }
   let _ = stmt
   Ok({before: lookup.before, entries: lookup.entries, entry: entry, table: table})
 }
@@ -3076,6 +3092,12 @@ proc rename_table_op(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Alt
     Ok(object) => { return Err(failure.DbError.Unsupported(feature: object.feature, message: object.message)) },
     Err(_) => {},
   }
+  match lookup.before.schema.tables.get(old_lower) {
+    Ok(table) => if table.root_page == 0 {
+      return Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table {table.name} is not supported"))
+    },
+    Err(_) => {},
+  }
   if ascii_lower(new_name).starts_with("sqlite_") {
     return Err(failure.DbError.Sql(message: "object name reserved for internal use: " + new_name))
   }
@@ -3091,7 +3113,7 @@ proc rename_table_op(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Alt
   var prepared: List[PreparedRow] = []
   for item in lookup.entries {
     let item_key = ascii_lower(item.name)
-    let item_unsupported = match lookup.before.unsupported.get(item_key) { Ok(_) => true, Err(_) => false }
+    let item_unsupported = is_untouchable(lookup.before, item_key)
     if item.kind == "table" {
       let is_target = item_key == old_lower
       if !is_target and item_unsupported {
@@ -3292,7 +3314,7 @@ proc drop_column_op(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Alte
     }
   }
   for item in target.entries {
-    let skip_unsupported = match target.before.unsupported.get(ascii_lower(item.name)) { Ok(_) => true, Err(_) => false }
+    let skip_unsupported = is_untouchable(target.before, ascii_lower(item.name))
     if item.kind == "view" {
       if skip_unsupported {
         continue
@@ -3363,7 +3385,7 @@ proc rename_column_op(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Al
   var prepared: List[PreparedRow] = []
   for item in lookup.entries {
     let item_key = ascii_lower(item.name)
-    let item_unsupported = match target.before.unsupported.get(item_key) { Ok(_) => true, Err(_) => false }
+    let item_unsupported = is_untouchable(target.before, item_key)
     if item.kind == "table" {
       if item_key != table_key and item_unsupported {
         continue

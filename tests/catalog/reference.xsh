@@ -1240,8 +1240,9 @@ proc check_unsupported_objects(dir: Path) -> Result[Stats] {
   let _ = db.execute("INSERT INTO keep VALUES (7)")?
   let _ = db.execute("CREATE TABLE gen(a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL)")?
   let _ = db.execute("INSERT INTO gen(a) VALUES (1)")?
-  let _ = db.execute("CREATE VIRTUAL TABLE ft USING fts5(a)")?
-  let _ = db.execute("INSERT INTO ft VALUES ('hello')")?
+  let _ = db.execute("CREATE VIRTUAL TABLE ft USING fts5(a, b UNINDEXED)")?
+  let _ = db.execute("INSERT INTO ft VALUES ('hello', 'tag')")?
+  let _ = db.execute("CREATE VIRTUAL TABLE rt USING rtree(id, minx, maxx, miny, maxy)")?
   let _ = db.execute("CREATE TABLE coll(x TEXT)")?
   let _ = db.execute("INSERT INTO coll VALUES ('c')")?
   let _ = db.execute("PRAGMA writable_schema=ON")?
@@ -1264,19 +1265,25 @@ proc check_unsupported_objects(dir: Path) -> Result[Stats] {
     else => false
   }
   assert gen_ok, "generated column fails Unsupported naming the feature"
-  let ft_outcome = catalog.find_table(cat, "ft")
-  let ft_ok = match ft_outcome {
+  let ft_found = catalog.find_table(cat, "ft")?
+  assert ft_found != null, "fts5 virtual table loads as a supported table"
+  let ft_table = ft_found ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+  assert ft_table.root_page == 0 and ft_table.columns.len() == 2, "fts5 columns resolve"
+  assert ft_table.columns[0].definition.name == "a" and ft_table.columns[1].definition.name == "b", "fts5 column names"
+  assert ft_table.columns[0].affinity == value.BlobAffinity and ft_table.columns[0].collation == value.Binary, "fts5 columns have no affinity"
+  let rt_outcome = catalog.find_table(cat, "rt")
+  let rt_ok = match rt_outcome {
     Err(failure.DbError.Unsupported {feature, ..}) => feature == "virtual table",
     else => false
   }
-  assert ft_ok, "virtual table fails Unsupported naming the feature"
+  assert rt_ok, "unsupported virtual table module fails Unsupported naming the feature"
   let coll_outcome = catalog.find_table(cat, "coll")
   let coll_ok = match coll_outcome {
     Err(failure.DbError.Unsupported {feature, ..}) => feature == "custom collation",
     else => false
   }
   assert coll_ok, "custom collation fails Unsupported naming the feature"
-  Ok(Stats(tables: 1, columns: 1, indexes: 0, rows: 1, views: 0, triggers: 0, disagreements: 0))
+  Ok(Stats(tables: 2, columns: 3, indexes: 0, rows: 1, views: 0, triggers: 0, disagreements: 0))
 }
 
 proc check_negative_control(dir: Path) -> Result[Bool] {

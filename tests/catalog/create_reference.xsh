@@ -527,7 +527,7 @@ proc run_negative(dir: Path, stats: Stats) -> Result[Stats] {
     FeatureCase(sql: "CREATE TEMP TRIGGER ttr AFTER INSERT ON t BEGIN SELECT 1; END", feature: "temporary trigger"),
     FeatureCase(sql: "CREATE INDEX temp.idx_tmp ON t(a)", feature: "temporary index"),
     FeatureCase(sql: "CREATE TABLE ct AS SELECT 1", feature: "create table as select"),
-    FeatureCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(a)", feature: "virtual table"),
+    FeatureCase(sql: "CREATE VIRTUAL TABLE vt USING rtree(id, minx, maxx, miny, maxy)", feature: "virtual table"),
     FeatureCase(sql: "CREATE TABLE gen(a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL)", feature: "generated column"),
     FeatureCase(sql: "CREATE TABLE ccol(a TEXT COLLATE CUSTOM)", feature: "custom collation"),
     FeatureCase(sql: "CREATE INDEX expr_idx ON t(lower(b))", feature: "expression index"),
