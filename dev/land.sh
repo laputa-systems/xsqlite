@@ -23,7 +23,8 @@ make ratchet
 awk -v unit="$UNIT" 'BEGIN { FS = OFS = "\t" } $1 == unit { $4 = "landed" } { print }' conformance/units.tsv > conformance/units.tsv.new
 mv conformance/units.tsv.new conformance/units.tsv
 make check-ledger
-cp .work/conformance/score.tsv conformance/native.tsv
+awk -f dev/conformance/record.awk conformance/native.tsv .work/conformance/score.tsv > conformance/native.tsv.new
+mv conformance/native.tsv.new conformance/native.tsv
 git add conformance/units.tsv conformance/native.tsv
 git commit -q -m "chore($UNIT): record the unit as landed" -m "Its check, the native tests, the purity audit and the score ratchet passed on the merged tree."
 git push origin "HEAD:refs/heads/main"
