@@ -1,0 +1,106 @@
+schema	qualification-receipt/1
+commit	c7d79fc14ee68c27740b9d2bd3852697bc66f211
+host	macos-arm64
+platform	darwin/arm64
+arch	arm64
+libc	libSystem
+kernel	27.3.0
+distribution	macOS 27.3 (26C62)
+image	-
+emulated	no
+xsh_sha256	2bd61338da75b2f677deccd9d3309fada0b49ff0ce32a7f6a13c3790ced051ee
+xsh_version	xsh 0.0.1 (aefac4c66738423eabc7269fb7cf824be13aa592)
+xsht_sha256	846b49f4a3537e9eb82e15042b44f76c0da0c44d82d280f3db31e37e656510ff
+xsht_version	xsht 0.0.1 (aefac4c66738423eabc7269fb7cf824be13aa592)
+compiler	Apple clang version 21.0.0 (clang-2100.4.1.1)
+cap_ms	900000
+durability_profile	durable
+excluded_profiles	unsafe
+crash_profile	durable
+wal_profile	durable
+corpus_scope	bounded
+corpus_limit	smallest_records:25
+corpus_shards	10
+check_check	pass 370 s
+check_pure	pass 168 s
+check_controls	pass 9 s
+check_interop	pass 813 s
+check_differential	pass 76 s
+check_conformance	pass 5 s
+pack_fts_match	pass 192/192
+pack_fts_write	pass 144/144
+pack_function_date	divergent 54/63
+pack_function_json	pass 141/141
+pack_function_scalar	timeout 0/225
+pack_query_aggregate	pass 103/103
+pack_query_compound	pass 112/112
+pack_query_cte	pass 100/100
+pack_query_join	pass 120/120
+pack_query_select	pass 100/100
+pack_query_subquery	pass 100/100
+pack_query_window	pass 145/145
+pack_schema_alter_drop	divergent 209/211
+pack_schema_create	divergent 203/220
+pack_schema_pragma	pass 127/127
+pack_schema_transaction	pass 206/206
+pack_write_conflict	timeout 0/214
+pack_write_constraints	timeout 0/206
+pack_write_foreign_key	timeout 0/239
+pack_write_insert	timeout 0/167
+pack_write_trigger	timeout 0/167
+pack_write_update_delete	divergent 150/165
+packs_total	22
+packs_pass	12
+packs_partial	0
+packs_divergent	4
+packs_unsupported	0
+packs_limited	0
+packs_timeout	6
+packs_crashed	0
+packs_missing	0
+packs_records_passed	2206
+packs_records_total	3467
+check_packs	fail 608 s
+crash_seeds	6
+crash_trials	6
+crash_comparisons	91
+crash_negative_controls	2
+crash_profile	durable
+check_crash_campaign	pass 223 s
+wal_seeds	4
+wal_trials	24
+wal_commit_trials	4
+wal_checkpoint_trials	16
+wal_recovery_trials	4
+wal_comparisons	180
+wal_negative_controls	2
+wal_profile	durable
+check_wal_campaign	pass 242 s
+replays_scripts	4
+replays_pass	4
+replays_divergent	0
+replays_unsupported	0
+replays_crashed	0
+replays_missing	0
+replays_comparisons	280
+check_replays	pass 701 s
+freeze_cases	622
+freeze_required_cases	618
+freeze_features	392
+freeze_packs	22
+freeze_covered	255
+freeze_blockers	0
+check_freeze	pass 1 s
+corpus_files	622
+corpus_pass	14
+corpus_partial	0
+corpus_divergent	1
+corpus_unsupported	2
+corpus_limited	0
+corpus_timeout	8
+corpus_crashed	0
+corpus_missing	597
+corpus_records_passed	4175
+corpus_records_total	5939879
+check_corpus	fail 1143 s
+result	fail
