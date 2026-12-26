@@ -1054,7 +1054,7 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     "UPDATE sqlite_sequence SET seq = 2 WHERE name = 'seq_low'",
     "CREATE VIEW v2 AS SELECT id, a FROM plain",
     "CREATE TRIGGER v2_ins INSTEAD OF INSERT ON v2 BEGIN INSERT INTO plain VALUES (NEW.id, NEW.a, 'via_view'); END",
-    "CREATE VIRTUAL TABLE ft USING fts5(x)",
+    "CREATE VIRTUAL TABLE ft USING rtree(id, minx, maxx, miny, maxy)",
     "CREATE TABLE junk(b BLOB)",
     "INSERT INTO junk VALUES(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900)),(zeroblob(900))",
     "DELETE FROM junk",
@@ -1099,7 +1099,7 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "INSERT INTO pidx VALUES(1,2)", feature: "partial index", part: "partial"),
     RefusalCase(sql: "INSERT INTO eidx VALUES(1,2)", feature: "expression index", part: "expression"),
     RefusalCase(sql: "INSERT INTO gen VALUES(1,2)", feature: "generated column", part: "generated"),
-    RefusalCase(sql: "INSERT INTO ft VALUES('x')", feature: "virtual table", part: "virtual table"),
+    RefusalCase(sql: "INSERT INTO ft VALUES(1, 0.0, 1.0, 0.0, 1.0)", feature: "virtual table", part: "virtual table"),
   ]
   for item in refusals {
     let refused = check_refusal(stats, "built", connection, saved, item.sql, item.feature, item.part)?

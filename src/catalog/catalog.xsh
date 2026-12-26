@@ -30,6 +30,7 @@ type KeyCandidate = {keys: List[KeySpec], origin: Str, column_level: Bool}
 type AutoSpec = {name: Str, keys: List[KeySpec], synthetic: Bool, origin: Str}
 type TableBuild = {name: Str, row: RawRow, table: schema.Table, body: ast.TableBody, autos: List[AutoSpec], explicit: List[schema.Index]}
 enum TableOutcome { TableSupported(TableBuild), TableUnsupported(UnsupportedObject) }
+type FtsGobble = {word: Str, next: Int}
 
 pure corrupt(page: Int, message: Str) -> failure.DbError {
   failure.DbError.Corrupt(page: page, message: message)
@@ -446,6 +447,140 @@ pure unsupported_table(row: RawRow, feature: Str, message: Str) -> TableOutcome 
   TableUnsupported(UnsupportedObject(kind: "table", name: row.name, table: row.name, feature: feature, message: message))
 }
 
+pure fts_skip_space(text: Str, start: Int) -> Int {
+  var pos = start
+  let n = text.byte_len()
+  while pos < n {
+    let byte = text.byte_at(pos) ?? 0
+    if byte == 32 or byte == 9 or byte == 10 or byte == 13 {
+      pos += 1
+    } else {
+      return pos
+    }
+  }
+  pos
+}
+
+pure fts_bare_byte(byte: Int) -> Bool {
+  if byte >= 128 { return true }
+  if byte == 26 { return true }
+  if byte >= 48 and byte <= 57 { return true }
+  if byte >= 65 and byte <= 90 { return true }
+  if byte >= 97 and byte <= 122 { return true }
+  byte == 95
+}
+
+pure fts_dequote(raw: Str) -> Str {
+  if raw.byte_len() < 2 { return raw }
+  let first = raw.byte_at(0) ?? 0
+  if first == 39 {
+    let inner = raw.byte_slice(offset: 1, length: raw.byte_len() - 2)
+    inner.replace("''", with: "'")
+  } else {
+    dequote_single(raw)
+  }
+}
+
+pure fts_gobble_word(text: Str, start_in: Int) -> Result[FtsGobble, failure.DbError] {
+  let n = text.byte_len()
+  let start = fts_skip_space(text, start_in)
+  if start >= n {
+    return Err(corrupt(1, "malformed fts5 table definition"))
+  }
+  let first = text.byte_at(start) ?? 0
+  if first == 34 or first == 39 or first == 96 or first == 91 {
+    let close = if first == 91 { 93 } else { first }
+    var i = start + 1
+    var closed = false
+    while i < n and !closed {
+      let byte = text.byte_at(i) ?? 0
+      if byte == close {
+        if i + 1 < n and (text.byte_at(i + 1) ?? 0) == close {
+          i += 2
+        } else {
+          i += 1
+          closed = true
+        }
+      } else {
+        i += 1
+      }
+    }
+    if !closed {
+      return Err(corrupt(1, "malformed fts5 table definition"))
+    }
+    let raw = text.byte_slice(offset: start, length: i - start)
+    return Ok(FtsGobble(word: fts_dequote(raw), next: i))
+  }
+  var j = start
+  while j < n and fts_bare_byte(text.byte_at(j) ?? 0) {
+    j += 1
+  }
+  if j == start {
+    return Err(corrupt(1, "malformed fts5 table definition"))
+  }
+  Ok(FtsGobble(word: text.byte_slice(offset: start, length: j - start), next: j))
+}
+
+proc fts5_column_names(args: List[Str]) -> Result[List[Str], failure.DbError] {
+  var columns: List[Str] = []
+  for raw in args {
+    let n = raw.byte_len()
+    let first = fts_gobble_word(raw, 0)?
+    var pos = fts_skip_space(raw, first.next)
+    if pos < n and (raw.byte_at(pos) ?? 0) == 61 {
+      continue
+    }
+    if pos < n {
+      let second = fts_gobble_word(raw, pos)?
+      pos = fts_skip_space(raw, second.next)
+      if pos != n or ascii_lower(second.word) != "unindexed" {
+        return Err(corrupt(1, "malformed fts5 column option"))
+      }
+    }
+    columns += [first.word]
+  }
+  if columns.len() == 0 {
+    return Err(corrupt(1, "fts5 table has no columns"))
+  }
+  Ok(columns)
+}
+
+pure fts5_column_def(name: Str) -> ast.ColumnDef {
+  ast.ColumnDef(name: name, declared_type: null, primary_key: false, primary_key_descending: false, primary_key_conflict: ast.ConflictDefault, autoincrement: false, not_null: false, not_null_conflict: ast.ConflictDefault, unique: false, unique_conflict: ast.ConflictDefault, default_value: null, default_text: null, collation: null, checks: [], references: null, generated: null)
+}
+
+proc resolve_virtual_table(row: RawRow, sql_text: Str, virtual: ast.CreateVirtual) -> Result[TableOutcome, failure.DbError] {
+  if !ascii_equal(virtual.module_name, "fts5") {
+    return Ok(unsupported_table(row, "virtual table", f"virtual table module {virtual.module_name} is not supported"))
+  }
+  if virtual.name.schema != null and !ascii_equal(virtual.name.schema ?? "", "main") {
+    return Ok(unsupported_table(row, "virtual table", "virtual table schema is not supported"))
+  }
+  if !ascii_equal(virtual.name.name, row.name) or !ascii_equal(row.tbl_name, row.name) {
+    return Err(corrupt(1, f"malformed schema row: table {row.name} name mismatch"))
+  }
+  if row.root != 0 {
+    return Err(corrupt(1, f"malformed schema row: virtual table {row.name} has root page {row.root}"))
+  }
+  let names = fts5_column_names(virtual.args)?
+  var columns: List[schema.Column] = []
+  var defs: List[ast.ColumnDef] = []
+  var seen: Map[Bool] = {}
+  for column_name in names {
+    let key = ascii_lower(column_name)
+    if seen.get(key) is Ok(_) {
+      return Err(corrupt(1, f"malformed schema row: duplicate column {column_name} in table {row.name}"))
+    }
+    seen[key] = true
+    let definition = fts5_column_def(column_name)
+    defs += [definition]
+    columns += [schema.Column(definition: definition, affinity: value.BlobAffinity, collation: value.Binary, hidden: false)]
+  }
+  let body = ast.TableBody(columns: defs, keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false)
+  let table = schema.Table(name: row.name, root_page: 0, columns: columns, body: body, rowid_alias: null, indexes: [], sql: sql_text)
+  Ok(TableSupported(TableBuild(name: row.name, row: row, table: table, body: body, autos: [], explicit: [])))
+}
+
 pure pk_alias_like(keys: List[KeySpec], column_level: Bool, columns: List[schema.Column]) -> Bool {
   if keys.len() != 1 {
     return false
@@ -504,7 +639,7 @@ proc resolve_table(row: RawRow, snapshot: cpage.Snapshot, limits: transaction.Li
     Ok(value) => value
   }
   let create = match parsed.statement {
-    ast.MakeVirtual(virtual) => { return Ok(unsupported_table(row, "virtual table", f"virtual table module {virtual.module_name} is not supported")) },
+    ast.MakeVirtual(virtual) => { return resolve_virtual_table(row, sql_text, virtual) },
     ast.MakeTable(table) => table,
     else => { return Err(corrupt(1, f"malformed schema row: table {row.name} sql is not CREATE TABLE")) }
   }

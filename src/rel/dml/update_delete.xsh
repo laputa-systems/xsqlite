@@ -10,6 +10,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.fts.sql as fts_sql
 use src.rel.dml.conflict as dml_conflict
 use src.rel.dml.foreign_key as foreign_key
 use src.rel.expr as rel_expr
@@ -1058,6 +1059,9 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
   check_index_hint(update.target.hint)?
   refuse_update_conflict_clauses(update, table)?
   validate_table_indexes(table, cat)?
+  if fts_sql.is_virtual(table) {
+    return fts_sql.update_rows(connection, update, parameters, table)
+  }
   let target_name = if update.target.alias != null { update.target.alias ?? table.name } else { table.name }
   let target_scope = table_scope(table, target_name)
   let returning_scope = table_scope(table, table.name)
