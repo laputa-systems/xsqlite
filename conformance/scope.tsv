@@ -1,0 +1,393 @@
+# feature	uses	projects	unlisted_use	disposition	status	tests	reason	note
+allow-extension-false	1		yes	required	blocker	BLOCKER	used by a consumer not listed here	no extension-loading surface or refusal test in src or tests; required by unlisted census consumer
+alter-table	28	boxes,laputa,stats	yes	required	covered	tests/packs/schema_alter_drop.test	used by boxes,laputa,stats; used by a consumer not listed here	-
+analyze	0		no	required	blocker	BLOCKER	used at runtime by syncthing	parser refuses ANALYZE by name (tests/sql/parser.xsh, tests/sql/differential.xsh, tests/cli/protocol.xsh assert the refusal); runtime census uses it; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-batch-execute	1	laputa	yes	required	covered	tests/cli/protocol.xsh	used by laputa; used by a consumer not listed here	multi-statement exec returns one block per statement
+api-bind-params	6	boxes,laputa,stats	yes	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	used by boxes,laputa,stats; used by a consumer not listed here	-
+api-busy-retry	0		no	required	covered	tests/api/file_reference.xsh,tests/io/lock_reference.xsh	busy_timeout and BUSY retry semantics required across consumers	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-busy-timeout	0		yes	required	covered	tests/api/file_reference.xsh,tests/packs/schema_pragma.test	used by a consumer not listed here	-
+api-changes-count	0		no	required	covered	tests/api/engine_reference.xsh,tests/packs/write_update_delete.test	changes()/last_insert_rowid()/total_changes() used by tinysentry/stats	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-close	0		no	required	covered	tests/api/file_reference.xsh	connection close semantics required by all drivers	close releases locks and rolls back; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-database-size	1	stats	no	conditional	conditional	-	stats databaseBytes for DO databaseSize; file/page-size reporting useful but not core SQL surface	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-execute-prepared	4	boxes,laputa,stats	yes	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	used by boxes,laputa,stats; used by a consumer not listed here	-
+api-extension-load-refused	0		no	required	blocker	BLOCKER	allowExtension:false / loadable extension exclusion must fail closed	no extension-loading surface or refusal test in src or tests; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-in-transaction	1	boxes	yes	required	covered	tests/api/engine_reference.xsh,tests/api/file_reference.xsh	used by boxes and by a consumer not listed here	-
+api-iterate	1	stats	no	conditional	conditional	-	stats node:sqlite streaming iterate; engine row iteration API can cover it	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-online-backup	0		no	required	covered	tests/api/backup_reference.xsh	used by a consumer not listed here	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis; flagged: reason cites an unlisted consumer but unlisted_use=no; recommended unlisted_use=yes
+api-open	7	boxes,laputa,stats	yes	required	covered	tests/api/file_reference.xsh,tests/api/engine_reference.xsh	used by boxes,laputa,stats; used by a consumer not listed here	-
+api-open-flags	0		yes	required	covered	tests/api/file_reference.xsh	used by a consumer not listed here	read-only, read-write and create modes
+api-optional-row	1	laputa	no	conditional	conditional	-	laputa OptionalExtension is rusqlite convenience around query_row returning no rows	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-parameter-binding	0		no	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	prepared parameter binding required by every consumer	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-pragma-query	0		yes	required	covered	tests/api/pragma_reference.xsh	used by a consumer not listed here	-
+api-pragma-update	0		yes	required	covered	tests/api/pragma_reference.xsh	used by a consumer not listed here	-
+api-prepare	2	laputa,stats	yes	required	covered	tests/api/engine_reference.xsh	used by laputa,stats; used by a consumer not listed here	parse then step/execute with bindings
+api-prepare-cached	1	laputa	yes	required	blocker	BLOCKER	used by laputa; used by a consumer not listed here	no test reuses a cached prepared statement; engine_reference parses each statement once
+api-query-map	1	laputa	no	conditional	conditional	-	laputa query_map over prepared statement; engine binding/step API covers semantics	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-query-prepared	4	boxes,stats	yes	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	used by boxes,stats; used by a consumer not listed here	-
+api-query-row	1	laputa	no	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	used by laputa	-
+api-read-bigints	0		yes	required	covered	tests/cli/protocol.xsh	used by a consumer not listed here	int64 min/max typed cells and bindings
+api-result-blob	0		yes	required	covered	tests/cli/protocol.xsh,tests/api/file_reference.xsh	used by a consumer not listed here	-
+api-return-arrays	0		yes	conditional	conditional	-	seen only in tests or as driver convenience	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-row-values	0		no	required	covered	tests/api/engine_reference.xsh,tests/cli/protocol.xsh	result rows with typed values required	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-rows-read-written	1	stats	no	conditional	conditional	-	Cloudflare DO cursor rowsRead/rowsWritten telemetry; engine may expose statistics but not required for SQL correctness	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+api-schema-inspection	1		yes	required	covered	tests/packs/schema_create.test,tests/catalog/reference.xsh	sqlite_schema/sqlite_master inspection used for schema validation and introspection; used at runtime by a consumer not listed here	-
+api-transaction	6	boxes,laputa,stats	yes	required	covered	tests/api/engine_reference.xsh,tests/api/file_reference.xsh	used by boxes,laputa,stats; used by a consumer not listed here	-
+api-transaction-control	0		no	required	covered	tests/api/engine_reference.xsh,tests/packs/schema_transaction.test	explicit begin/commit/rollback/savepoint control required	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+api-transaction-sync	1	stats	no	conditional	conditional	-	stats Cloudflare DO transactionSync wrapper; engine explicit transaction API covers semantics	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+attach	1	stats	no	conditional	conditional	-	appears only in a stats node storage-fallback test; no production multi-database ATTACH is used	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+autoincrement	0		yes	required	covered	tests/packs/write_insert.test,tests/packs/schema_create.test	used by a consumer not listed here	-
+backup-api	0		yes	required	covered	tests/api/backup_reference.xsh	used by a consumer not listed here	-
+begin	6		yes	required	covered	tests/packs/schema_transaction.test	used by a consumer not listed here	-
+begin-deferred	4		yes	required	covered	tests/packs/schema_transaction.test	used by a consumer not listed here	-
+begin-exclusive	0		yes	conditional	conditional	-	seen only in tests or as driver convenience	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+begin-immediate	7	boxes,stats,tinysentry	yes	required	covered	tests/packs/schema_transaction.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+between	7	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+blob-api	0		no	conditional	conditional	-	zero uses of incremental blob I/O (sqlite3_blob_open); storage-class BLOB is required via blob-literal/value-class-blob	-
+blob-literal	0		yes	required	covered	tests/packs/query_select.test,tests/packs/write_constraints.test	BLOB value class required by roadmap; x-literals used by usr export-cookies tests and schema BLOB columns	-
+busy-timeout	1	tinysentry	yes	required	covered	tests/api/file_reference.xsh,tests/io/lock_reference.xsh,tests/packs/schema_pragma.test	busy timeout values and API used across consumers (0/1000/5000 ms, 30s rusqlite, 10s node:sqlite)	-
+busy-timeout-option	0		yes	required	covered	tests/api/file_reference.xsh,tests/packs/schema_pragma.test	used by a consumer not listed here	-
+byte-values	0		yes	required	covered	tests/storage/record.xsh,tests/cli/protocol.xsh	byte-exact BLOB handling	-
+c-api	0		yes	excluded	excluded	-	the SQLite C ABI is out of scope	flagged: excluded despite unlisted_use=yes; reason documents product non-goal
+case-expression	16	stats,tinysentry	yes	required	covered	tests/packs/write_update_delete.test,tests/packs/query_cte.test	used by stats,tinysentry; used by a consumer not listed here	-
+cast	4	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+check-constraint	46	boxes,stats	yes	required	covered	tests/packs/write_constraints.test	used by boxes,stats; used by a consumer not listed here	-
+cli-bail	4	tinysentry	no	conditional	conditional	-	sqlite3 -bail/-batch used by tinysentry scripts; CLI error-stop behavior, not engine contract	flagged: conditional with uses=4; reason documents consumer-driver, CLI or test-only basis; kept conditional
+cli-json-output	0		yes	conditional	conditional	-	sqlite3 -json output used by usr export-cookies; CLI convenience, not engine SQL semantics	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+cli-readonly	2	tinysentry	no	conditional	conditional	-	sqlite3 -readonly used by tinysentry receipt checks; CLI flag, library has read-only open	flagged: conditional with uses=2; reason documents consumer-driver, CLI or test-only basis; kept conditional
+cli-timeout	3	tinysentry	no	conditional	conditional	-	sqlite3 .timeout 5000 used by tinysentry scripts; equivalent busy_timeout pragma/API required	flagged: conditional with uses=3; reason documents consumer-driver, CLI or test-only basis; kept conditional
+collate-binary	0		yes	required	covered	tests/packs/query_select.test	used by a consumer not listed here	-
+collate-nocase	0		yes	required	covered	tests/packs/query_select.test	used by a consumer not listed here	-
+collate-other	0		no	conditional	conditional	-	zero uses; custom or unknown collations must fail closed before mutation	-
+collate-rtrim	0		no	required	covered	tests/packs/query_select.test	roadmap explicitly requires BINARY/NOCASE/RTRIM collations; zero explicit RTRIM use	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+column-affinity	143	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test,tests/packs/write_constraints.test	SQLite dynamic affinity and coercion required by roadmap	-
+column-type-blob	0		yes	required	covered	tests/packs/schema_create.test	used by a consumer not listed here	-
+column-type-integer	117	boxes,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+column-type-real	4	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+column-type-text	121	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+commit	3	boxes,stats,tinysentry	yes	required	covered	tests/packs/schema_transaction.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+composite-index	20	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+composite-primary-key	41	boxes,stats	yes	required	covered	tests/packs/schema_create.test	used by boxes,stats; used by a consumer not listed here	-
+create-index	77	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+create-table	211	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+cte	0		yes	required	covered	tests/packs/query_cte.test	used by a consumer not listed here	-
+custom-collation	0		no	conditional	conditional	-	zero uses; no consumer registers custom collations; refuse	-
+custom-function	0		no	conditional	conditional	-	zero uses; no consumer registers custom SQL functions; refuse registration surface	-
+default-value	20	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test,tests/packs/write_insert.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+defer-foreign-keys	0		no	conditional	conditional	-	zero uses; FK checks are immediate in consumers	-
+delete	127	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_update_delete.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+detach	0		no	conditional	conditional	-	zero uses; ATTACH appears only in a stats test; no production multi-database use	-
+disable-wal-option	0		yes	required	blocker	BLOCKER	used by a consumer not listed here	no disable-wal option or test in src or tests; DELETE journal switching is journal-mode-delete
+distinct	5	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+driver-durable-object-sqlite	0		no	excluded	excluded	-	Cloudflare Durable Objects storage binding is platform-specific and out of scope; SQL/schema semantics captured	-
+driver-effect-sql	0		no	conditional	conditional	-	consumer Effect SQL tag binding; semantics captured as SQL, binding out of engine core	-
+driver-node-sqlite	3		no	conditional	conditional	-	consumer Node driver binding; engine exposes native XSH library; adapter deferred	flagged: conditional with uses=3; reason documents consumer-driver, CLI or test-only basis; kept conditional
+driver-rusqlite	0		no	conditional	conditional	-	consumer Rust driver binding; engine exposes native XSH library; adapter deferred	-
+driver-sqlite3-cli	0		no	conditional	conditional	-	sqlite3 CLI is used by usr/tinysentry operational scripts; engine library contract is primary, minimal CLI only for tests	-
+drop-index	2	stats	yes	required	covered	tests/packs/schema_alter_drop.test	used by stats; used by a consumer not listed here	-
+drop-table	24	boxes,stats,tinysentry	yes	required	covered	tests/packs/schema_alter_drop.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+drop-trigger	9	stats,tinysentry	yes	required	covered	tests/packs/schema_alter_drop.test	used by stats,tinysentry; used by a consumer not listed here	-
+drop-view	1	stats	yes	required	covered	tests/packs/schema_alter_drop.test	used by stats; used by a consumer not listed here	-
+durable-object-sqlite	4	stats	no	excluded	excluded	-	Cloudflare Durable Objects storage binding is platform-specific and out of scope; stats SQL/schema/transaction semantics captured	flagged: excluded despite uses=4; reason documents product non-goal
+effect-sql	0		yes	conditional	conditional	-	Effect SQL tagged-template driver binding is consumer-side; SQL semantics captured	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+encoding-utf16be	0		no	conditional	conditional	-	zero uses; unsupported encoding must fail closed before mutation	-
+encoding-utf16le	0		no	conditional	conditional	-	zero uses; unsupported encoding must fail closed before mutation	-
+encoding-utf8	0		no	required	covered	tests/storage/header.xsh,tests/storage/interop.xsh	SQLite default text encoding; required baseline for admitted files even with zero PRAGMA encoding uses	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+exists-subquery	9	laputa,stats	yes	required	covered	tests/packs/query_subquery.test	used by laputa,stats; used by a consumer not listed here	-
+expression-index	3	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+fk-action-cascade	0		yes	required	covered	tests/packs/write_foreign_key.test	used by a consumer not listed here	-
+fk-action-no-action	0		no	conditional	conditional	-	zero uses in named projects; default NO ACTION semantics covered by foreign key checks	-
+fk-action-restrict	0		no	conditional	conditional	-	zero uses in named projects; fail closed until admitted	-
+fk-action-set-default	0		no	conditional	conditional	-	zero uses in named projects; fail closed until admitted	-
+fk-action-set-null	0		no	conditional	conditional	-	zero uses in named projects; only ON DELETE/UPDATE CASCADE is used; fail closed otherwise	-
+fn-abs	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-avg	0		no	conditional	conditional	-	zero uses	-
+fn-ceil	0		no	conditional	conditional	-	zero uses	-
+fn-changes	1	tinysentry	no	required	covered	tests/packs/function_scalar.test	used by tinysentry	-
+fn-char	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-coalesce	26	boxes,stats,tinysentry	yes	required	covered	tests/packs/function_scalar.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+fn-count	108	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/function_scalar.test,tests/packs/query_aggregate.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+fn-cume_dist	0		no	conditional	conditional	-	zero uses window function	-
+fn-date	0		no	conditional	conditional	-	zero uses	-
+fn-datetime	19	laputa	no	required	covered	tests/packs/function_date.test	used by laputa	-
+fn-dense_rank	0		no	conditional	conditional	-	zero uses window function	-
+fn-distinct-aggregate	0		yes	required	covered	tests/packs/query_aggregate.test	used at runtime by stats; tinysentry scripts/receipts.xsh verification query uses count(DISTINCT id); used at runtime by a consumer not listed here	-
+fn-exp	0		no	conditional	conditional	-	zero uses	-
+fn-first_value	0		no	conditional	conditional	-	zero uses window function	-
+fn-floor	0		no	conditional	conditional	-	zero uses	-
+fn-format	0		no	conditional	conditional	-	zero uses	-
+fn-group_concat	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-hex	1	stats	yes	required	covered	tests/packs/function_scalar.test	used by stats; used by a consumer not listed here	-
+fn-ifnull	0		no	conditional	conditional	-	zero uses; coalesce/nulled used	-
+fn-iif	0		no	conditional	conditional	-	zero uses	-
+fn-instr	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-json	1	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_array	1	stats	no	required	covered	tests/packs/function_json.test	used by stats	-
+fn-json_array_length	1	stats	no	required	covered	tests/packs/function_json.test	used by stats	-
+fn-json_each	15	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_error_position	0		no	conditional	conditional	-	zero uses	-
+fn-json_extract	23	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_group_array	1	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_group_object	0		no	conditional	conditional	-	zero uses; JSON1 subset required	-
+fn-json_insert	0		no	conditional	conditional	-	zero uses; JSON1 subset required	-
+fn-json_object	3	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_patch	0		yes	required	covered	tests/packs/function_json.test	used by a consumer not listed here	-
+fn-json_pretty	0		no	conditional	conditional	-	zero uses	-
+fn-json_quote	0		no	conditional	conditional	-	zero uses; JSON1 subset required	-
+fn-json_remove	0		yes	required	covered	tests/packs/function_json.test	used by a consumer not listed here	-
+fn-json_replace	0		no	conditional	conditional	-	zero uses; JSON1 subset required	-
+fn-json_set	0		yes	required	covered	tests/packs/function_json.test	used by a consumer not listed here	-
+fn-json_tree	0		no	conditional	conditional	-	zero uses; JSON1 subset required; json_tree refused until admitted	-
+fn-json_type	4	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-json_valid	3	stats	yes	required	covered	tests/packs/function_json.test	used by stats; used by a consumer not listed here	-
+fn-jsonb	0		no	conditional	conditional	-	zero uses; JSONB excluded from initial scope	-
+fn-julianday	0		no	conditional	conditional	-	zero uses	-
+fn-lag	0		no	conditional	conditional	-	zero uses window function; lead/row_number used	-
+fn-last_insert_rowid	1	tinysentry	no	required	covered	tests/packs/function_scalar.test	used by tinysentry	-
+fn-last_value	0		no	conditional	conditional	-	zero uses window function	-
+fn-lead	0		yes	required	covered	tests/packs/query_window.test,tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-length	1	stats	yes	required	covered	tests/packs/function_scalar.test	used by stats; used by a consumer not listed here	-
+fn-likelihood	0		no	conditional	conditional	-	zero uses	-
+fn-likely	0		no	conditional	conditional	-	zero uses	-
+fn-ln	0		no	conditional	conditional	-	zero uses	-
+fn-log	0		no	conditional	conditional	-	zero uses	-
+fn-lower	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-ltrim	0		no	conditional	conditional	-	zero uses	-
+fn-max	30	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/function_scalar.test,tests/packs/query_aggregate.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+fn-min	34	stats,tinysentry	yes	required	covered	tests/packs/function_scalar.test,tests/packs/query_aggregate.test	used by stats,tinysentry; used by a consumer not listed here	-
+fn-mod	0		no	conditional	conditional	-	zero uses	-
+fn-nth_value	0		no	conditional	conditional	-	zero uses window function	-
+fn-ntile	0		no	conditional	conditional	-	zero uses window function	-
+fn-nullif	3	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-octet_length	2	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-percent_rank	0		no	conditional	conditional	-	zero uses window function	-
+fn-pow	0		no	conditional	conditional	-	zero uses	-
+fn-printf	0		no	conditional	conditional	-	zero uses	-
+fn-quote	5	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-randomblob	0		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-rank	0		no	conditional	conditional	-	zero uses window function	-
+fn-replace	1	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-round	0		no	conditional	conditional	-	zero uses	-
+fn-row_number	0		yes	required	covered	tests/packs/query_window.test,tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-rtrim	0		no	conditional	conditional	-	zero uses	-
+fn-sign	0		no	conditional	conditional	-	zero uses	-
+fn-sqlite_compileoption_used	0		no	conditional	conditional	-	zero uses	-
+fn-sqlite_source_id	0		no	conditional	conditional	-	zero uses in named projects; oracle probes it at C0	-
+fn-sqlite_version	1		yes	required	covered	tests/packs/function_scalar.test	used by a consumer not listed here	-
+fn-sqrt	0		no	conditional	conditional	-	zero uses	-
+fn-strftime	0		no	required	covered	tests/packs/function_date.test	used at runtime by shadowdriver schema defaults	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+fn-string_agg	0		no	conditional	conditional	-	zero uses	-
+fn-substr	1	stats	yes	required	covered	tests/packs/function_scalar.test	used by stats; used by a consumer not listed here	-
+fn-substring	1	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-sum	48	stats,tinysentry	yes	required	covered	tests/packs/function_scalar.test,tests/packs/query_aggregate.test	used by stats,tinysentry; used by a consumer not listed here	-
+fn-time	0		yes	required	covered	tests/packs/function_date.test	used by a consumer not listed here	-
+fn-total	0		no	conditional	conditional	-	zero uses; sum/count/max/min/avg used	-
+fn-total_changes	2	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+fn-trim	0		no	conditional	conditional	-	zero uses	-
+fn-trunc	0		no	conditional	conditional	-	zero uses	-
+fn-typeof	0		no	conditional	conditional	-	zero uses; value classes still required	-
+fn-unixepoch	1	laputa	yes	required	covered	tests/packs/function_date.test	used by laputa; used by a consumer not listed here	-
+fn-unlikely	0		no	conditional	conditional	-	zero uses	-
+fn-upper	0		no	conditional	conditional	-	zero uses; lower used	-
+fn-zeroblob	1	stats	no	required	covered	tests/packs/function_scalar.test	used by stats	-
+foreign-keys	9	boxes,laputa	yes	required	covered	tests/packs/write_foreign_key.test	used by boxes,laputa; used by a consumer not listed here	-
+fts5	1		yes	required	covered	tests/packs/fts_match.test,tests/packs/fts_write.test	used by a consumer not listed here	-
+fts5-bm25	0		yes	required	covered	tests/packs/fts_match.test	used by a consumer not listed here	-
+fts5-columnsize	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-content-rowid	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-contentless	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-detail	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-external-content	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-highlight	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-match	0		yes	required	covered	tests/packs/fts_match.test	used by a consumer not listed here	-
+fts5-prefix	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-rank	0		no	conditional	conditional	-	zero uses	-
+fts5-snippet	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-tokenize-ascii	0		no	conditional	conditional	-	zero uses; fail closed until admitted	-
+fts5-tokenize-porter	0		no	conditional	conditional	-	zero uses; required FTS5 subset uses unicode61 with remove_diacritics 2	-
+fts5-tokenize-unicode61	1		yes	required	covered	tests/packs/fts_match.test	used by a consumer not listed here	-
+fts5-tokenize-unicode61-remove-diacritics	0		yes	required	covered	tests/packs/fts_match.test	used by a consumer not listed here	-
+fts5-unindexed	0		yes	required	covered	tests/packs/fts_match.test,tests/packs/fts_write.test	used at runtime by extensions and node-build	-
+generated-column	0		no	conditional	conditional	-	zero uses in named projects; refuse generated columns explicitly until admitted	-
+glob	0		yes	required	covered	tests/packs/query_select.test	used by a consumer not listed here	-
+group-by	45	stats	yes	required	covered	tests/packs/query_aggregate.test	used by stats; used by a consumer not listed here	-
+having	4	stats	yes	required	covered	tests/packs/query_aggregate.test	used by stats; used by a consumer not listed here	-
+if-not-exists	89	laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by laputa,stats,tinysentry; used by a consumer not listed here	-
+in-list	100	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/query_select.test,tests/packs/query_subquery.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+in-subquery	44	laputa,stats	yes	required	covered	tests/packs/query_subquery.test	used by laputa,stats; used by a consumer not listed here	-
+index	78	boxes,stats	yes	required	covered	tests/packs/schema_create.test,tests/packs/query_join.test	used by boxes,stats; used by a consumer not listed here	-
+insert	213	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_insert.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+insert-or-ignore	12	stats	yes	required	covered	tests/packs/write_conflict.test	used by stats; used by a consumer not listed here	-
+insert-or-replace	7	laputa,stats	yes	required	covered	tests/packs/write_conflict.test	used by laputa,stats; used at runtime by a consumer not listed here	-
+insert-select	24	boxes,stats,tinysentry	yes	required	covered	tests/packs/write_insert.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+integer-primary-key	33	stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by stats,tinysentry; used by a consumer not listed here	-
+is-not-null	26	laputa,stats	yes	required	covered	tests/packs/query_select.test	used by laputa,stats; used by a consumer not listed here	-
+is-null	18	boxes,laputa,stats	yes	required	covered	tests/packs/query_select.test	used by boxes,laputa,stats; used by a consumer not listed here	-
+join	27	laputa,stats	yes	required	covered	tests/packs/query_join.test	used by laputa,stats; used by a consumer not listed here	-
+journal-mode-delete	1		yes	required	covered	tests/api/wal_file_reference.xsh,tests/api/file_reference.xsh	used by a consumer not listed here	-
+journal-mode-memory	0		no	excluded	excluded	-	zero uses; unsafe journal mode refused (roadmap)	-
+journal-mode-off	0		no	required	blocker	BLOCKER	set by syncthing bulk migration mode and smolvm auxiliary queue	file layer refuses journal modes other than DELETE and WAL (src/api/file.xsh); in-memory pragma roundtrip returns memory and does not exercise OFF; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+journal-mode-persist	0		no	excluded	excluded	-	zero uses; unsupported journal mode must be refused before mutation	-
+journal-mode-truncate	0		no	excluded	excluded	-	zero uses; unsupported journal mode must be refused before mutation	-
+journal-mode-wal	7	boxes,laputa,stats	yes	required	covered	tests/api/wal_file_reference.xsh,tests/io/wal_write_reference.xsh	WAL is used by every named consumer with a schema; required by roadmap after rollback journal	-
+json-operator-arrow	0		no	conditional	conditional	-	zero uses	-
+json-operator-arrow2	0		yes	required	covered	tests/packs/function_json.test	used by a consumer not listed here	-
+json-operator-hash	0		no	conditional	conditional	-	zero uses of #>; JSON operators required subset is ->>	-
+left-join	3	stats	yes	required	covered	tests/packs/query_join.test	used by stats; used by a consumer not listed here	-
+like	13	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+limit	97	boxes,stats,tinysentry	yes	required	covered	tests/packs/query_select.test	used by boxes,stats,tinysentry; used by a consumer not listed here	-
+node-sqlite	6	stats	yes	conditional	conditional	-	Node driver binding is consumer-side; engine exposes native XSH library and Node adapter is deferred; SQL semantics captured	flagged: conditional with uses=6 and unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+node-sqlite-backup-api	0		yes	required	covered	tests/api/backup_reference.xsh	used by a consumer not listed here	engine connection backup snapshot API served to adapters; node binding itself deferred as driver-node-sqlite
+not-exists	4	laputa,stats	yes	required	covered	tests/packs/query_subquery.test	used by laputa,stats; used by a consumer not listed here	-
+not-null	140	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_constraints.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+offset	5	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+on-conflict	28	stats,tinysentry	yes	required	covered	tests/packs/write_conflict.test	used by stats,tinysentry; used by a consumer not listed here	-
+on-conflict-do-nothing	4	stats,tinysentry	yes	required	covered	tests/packs/write_conflict.test	used by stats,tinysentry; used by a consumer not listed here	-
+open-mode-create	2	boxes	yes	required	covered	tests/api/file_reference.xsh	default/create open used by boxes and usr tests	-
+open-mode-memory	2	tinysentry	yes	required	covered	tests/api/engine_reference.xsh	used by tinysentry and by a consumer not listed here	-
+open-mode-read-only	2		yes	required	covered	tests/api/file_reference.xsh	used by a consumer not listed here	-
+open-mode-read-write	1	boxes	yes	required	covered	tests/api/file_reference.xsh	used by boxes and by a consumer not listed here	-
+order-by	157	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/query_select.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+order-direction	47	stats	yes	required	covered	tests/packs/query_select.test	used by stats; used by a consumer not listed here	-
+page-size-16384	0		no	conditional	conditional	-	zero uses; no consumer writes non-default page size; explicit refusal until admitted	-
+page-size-32768	0		no	conditional	conditional	-	zero uses; no consumer writes non-default page size; explicit refusal until admitted	-
+page-size-4096	0		no	required	covered	tests/storage/interop.xsh,tests/packs/schema_pragma.test	default SQLite page size; required baseline for admitted files with zero explicit page_size sets	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+page-size-65536	0		no	conditional	conditional	-	zero uses; no consumer writes non-default page size; explicit refusal until admitted	-
+page-size-8192	0		no	conditional	conditional	-	zero uses; no consumer writes non-default page size; explicit refusal until admitted	-
+partial-index	12	boxes,stats	yes	required	covered	tests/packs/schema_create.test	used by boxes,stats; used by a consumer not listed here	-
+pragma-application-id	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-application-id-dynamic	0		no	conditional	conditional	-	zero uses	-
+pragma-auto-vacuum	1		no	required	covered	tests/packs/schema_pragma.test,tests/storage/space_reference.xsh	used at runtime by omlx and syncthing	-
+pragma-auto-vacuum-incremental	1		no	required	covered	tests/packs/schema_pragma.test	used at runtime by omlx and syncthing	-
+pragma-busy-timeout	7	boxes,stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by boxes,stats; used by a consumer not listed here	-
+pragma-busy-timeout-0	1	boxes	yes	required	covered	tests/packs/schema_pragma.test	used by boxes; used by a consumer not listed here	-
+pragma-busy-timeout-1000	1	stats	no	required	covered	tests/packs/schema_pragma.test	used by stats	-
+pragma-busy-timeout-5000	2		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-busy-timeout-dynamic	1	boxes	no	required	covered	tests/api/pragma_reference.xsh,tests/packs/schema_pragma.test	PRAGMA busy_timeout restored from a queried limit in boxes	-
+pragma-busy-timeout-query	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-cache-size	3	stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by stats; used by a consumer not listed here	-
+pragma-cache-size--65536	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-cache-size-dynamic	2	stats	no	required	covered	tests/api/pragma_reference.xsh,tests/packs/schema_pragma.test	PRAGMA cache_size temporarily changed and restored in stats node observations	-
+pragma-compile-options	0		no	conditional	conditional	-	zero uses in named projects; xsh install probe queries sqlite_version only in C0 target, not consumers	-
+pragma-database-list	1	stats	no	conditional	conditional	-	used only by a bench script; not required by production consumers	flagged: conditional with uses=1; reason documents consumer-driver, CLI or test-only basis; kept conditional
+pragma-defer-foreign-keys	0		no	conditional	conditional	-	zero uses; not configured by consumers; refuse before mutation	-
+pragma-encoding	0		no	conditional	conditional	-	zero uses; encoding is not set or queried by named projects	-
+pragma-encoding-set	0		no	conditional	conditional	-	zero uses; engine admits UTF-8 default and refuses other encodings initially	-
+pragma-foreign-key-check	0		yes	required	covered	tests/packs/schema_pragma.test,tests/storage/integrity_reference.xsh,tests/packs/write_foreign_key.test	used by a consumer not listed here	-
+pragma-foreign-key-check-query	0		no	conditional	conditional	-	zero uses	-
+pragma-foreign-key-list	0		no	conditional	conditional	-	zero uses	-
+pragma-foreign-keys	3	laputa	yes	required	covered	tests/packs/schema_pragma.test	used by laputa; used by a consumer not listed here	-
+pragma-foreign-keys-off	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-foreign-keys-on	5	laputa	yes	required	covered	tests/packs/schema_pragma.test	used by laputa; used by a consumer not listed here	-
+pragma-foreign-keys-query	0		yes	required	covered	tests/packs/schema_pragma.test	used at runtime by a consumer not listed here to verify connection settings on open	-
+pragma-ignore-check-constraints	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-ignore-check-constraints-on	0		yes	conditional	conditional	-	seen only in tests or as driver convenience	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+pragma-incremental-vacuum	1		no	required	covered	tests/packs/schema_pragma.test	used at runtime by omlx and syncthing	-
+pragma-index-info	0		no	conditional	conditional	-	zero uses	-
+pragma-index-list	0		no	conditional	conditional	-	zero uses; catalog introspection used only through sqlite_master/sqlite_schema and table_info	-
+pragma-integrity-check	1		yes	required	covered	tests/packs/schema_pragma.test,tests/storage/integrity_reference.xsh	used by a consumer not listed here	-
+pragma-integrity-check-query	0		no	conditional	conditional	-	zero uses of standalone PRAGMA integrity_check without table arg; integrity_check and quick_check are required	-
+pragma-journal-mode	10	boxes,laputa,stats	yes	required	covered	tests/api/pragma_reference.xsh,tests/api/wal_file_reference.xsh,tests/packs/schema_pragma.test	used by boxes,laputa,stats; used by a consumer not listed here	-
+pragma-journal-mode-delete	1		yes	required	covered	tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
+pragma-journal-mode-memory	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
+pragma-journal-mode-off	0		no	required	blocker	BLOCKER	set by syncthing bulk migration mode and smolvm auxiliary queue	file layer refuses journal modes other than DELETE and WAL (src/api/file.xsh); no test sets OFF on a file database; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+pragma-journal-mode-persist	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
+pragma-journal-mode-query	0		yes	required	covered	tests/api/wal_file_reference.xsh,tests/packs/schema_pragma.test	journal_mode is read to verify WAL after enabling; used at runtime by a consumer not listed here	-
+pragma-journal-mode-truncate	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
+pragma-journal-mode-wal	7	boxes,laputa,stats	yes	required	covered	tests/api/wal_file_reference.xsh	used by boxes,laputa,stats; used by a consumer not listed here	-
+pragma-journal-size-limit	1		no	required	covered	tests/api/pragma_reference.xsh	used at runtime by kache and syncthing	-
+pragma-legacy-alter-table	0		no	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used at runtime by syncthing	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+pragma-locking-mode	2	stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by stats; used by a consumer not listed here	-
+pragma-locking-mode-exclusive	1	stats	yes	required	covered	tests/packs/schema_pragma.test	used by stats; used by a consumer not listed here	-
+pragma-max-page-count	0		yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by a consumer not listed here	-
+pragma-max-page-count-2	0		yes	conditional	conditional	-	used only in a test resource-bound check; max_page_count enforcement is resource-bound correctness but the PRAGMA is not a production consumer setting	flagged: conditional with unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+pragma-mmap-size	0		yes	required	covered	tests/api/pragma_reference.xsh	used by smolvm; used at runtime by a consumer not listed here	-
+pragma-optimize	0		yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used at runtime by syncthing and a consumer not listed here	-
+pragma-page-count	1	stats	no	required	covered	tests/packs/schema_pragma.test	used by stats	-
+pragma-page-size	1	stats	no	required	covered	tests/packs/schema_pragma.test	used by stats	-
+pragma-page-size-set	0		no	conditional	conditional	-	zero uses; no consumer sets page_size; engine default 4096 and explicit refusal for others	-
+pragma-query-only	1		no	required	covered	tests/api/pragma_reference.xsh,tests/api/engine_correctness_reference.xsh	used by smolvm	-
+pragma-quick-check	0		yes	required	covered	tests/packs/schema_pragma.test,tests/storage/integrity_reference.xsh	used by a consumer not listed here	-
+pragma-recursive-triggers	2		no	conditional	conditional	-	zero uses; not configured by consumers; refuse before mutation	flagged: conditional with uses=2; reason documents consumer-driver, CLI or test-only basis; kept conditional
+pragma-schema-version	0		no	conditional	conditional	-	zero uses; schema_version pragma not used by consumers; refuse or implement later	-
+pragma-synchronous	7	boxes,stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by boxes,stats; used by a consumer not listed here	-
+pragma-synchronous-extra	0		no	conditional	conditional	-	zero uses; not required by consumers; fail closed unless admitted	-
+pragma-synchronous-full	1	stats	yes	required	covered	tests/packs/schema_pragma.test	used by stats; used by a consumer not listed here	-
+pragma-synchronous-normal	6	stats	yes	required	covered	tests/packs/schema_pragma.test	used by stats; used by a consumer not listed here	-
+pragma-synchronous-off	0		no	required	covered	tests/api/pragma_reference.xsh,tests/io/journal_reference.xsh	set by syncthing bulk migration mode and smolvm auxiliary queue	flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+pragma-synchronous-query	0		yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	synchronous is read to verify FULL/NORMAL settings; used at runtime by a consumer not listed here	-
+pragma-table-info	7	stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by stats; used by a consumer not listed here	-
+pragma-table-info-dynamic	2	stats	no	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	PRAGMA table_info with an interpolated table identifier is used in migration checks	-
+pragma-temp-store	0		yes	required	covered	tests/api/pragma_reference.xsh	used by smolvm; used at runtime by a consumer not listed here	-
+pragma-trusted-schema	2	tinysentry	yes	required	covered	tests/packs/schema_pragma.test	used by tinysentry; used by a consumer not listed here	-
+pragma-trusted-schema-off	2	tinysentry	yes	required	covered	tests/packs/schema_pragma.test	used by tinysentry; used by a consumer not listed here	-
+pragma-user-version	7	boxes	yes	required	covered	tests/packs/schema_pragma.test	used by boxes; used by a consumer not listed here	-
+pragma-user-version-1	2	boxes	yes	required	covered	tests/packs/schema_pragma.test	used by boxes; used by a consumer not listed here	-
+pragma-user-version-dynamic	1	boxes	yes	required	covered	tests/packs/schema_pragma.test,tests/api/pragma_reference.xsh	used by boxes and by a consumer not listed here	-
+pragma-user-version-set	3		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-wal-autocheckpoint	1		yes	required	covered	tests/packs/schema_pragma.test,tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
+pragma-wal-autocheckpoint-0	1		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-wal-autocheckpoint-1000	0		yes	required	covered	tests/packs/schema_pragma.test	used by a consumer not listed here	-
+pragma-wal-checkpoint	2	stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/wal_file_reference.xsh	used by stats; used by a consumer not listed here	-
+pragma-wal-checkpoint-full	0		no	conditional	conditional	-	zero uses; PASSIVE and TRUNCATE required; other modes refused until admitted	-
+pragma-wal-checkpoint-passive	0		yes	required	covered	tests/packs/schema_pragma.test,tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
+pragma-wal-checkpoint-restart	0		no	conditional	conditional	-	zero uses; PASSIVE and TRUNCATE required; other modes refused until admitted	-
+pragma-wal-checkpoint-truncate	2	stats	yes	required	covered	tests/packs/schema_pragma.test,tests/api/wal_file_reference.xsh	used by stats; used by a consumer not listed here	-
+primary-key	115	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/schema_create.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+recursive-cte	7	stats,tinysentry	yes	required	covered	tests/packs/query_cte.test	used by stats,tinysentry; used by a consumer not listed here	-
+release-savepoint	1	stats	yes	required	covered	tests/packs/schema_transaction.test	used by stats; used by a consumer not listed here	-
+returning	4	stats	yes	required	covered	tests/packs/write_update_delete.test,tests/packs/write_conflict.test	used by stats; used by a consumer not listed here	-
+rollback	2	boxes,stats	yes	required	covered	tests/packs/schema_transaction.test	used by boxes,stats; used by a consumer not listed here	-
+rollback-to-savepoint	1	stats	yes	required	covered	tests/packs/schema_transaction.test	used by stats; used at runtime by a consumer not listed here	-
+rowid-table	162	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_insert.test,tests/packs/schema_create.test	ordinary rowid tables are the base storage form required by roadmap and used tables	-
+rusqlite	10	laputa	yes	conditional	conditional	-	Rust rusqlite driver binding is consumer-side; engine exposes native XSH library and Rust adapter is deferred; SQL semantics captured	flagged: conditional with uses=10 and unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+rusqlite-ffi	0		yes	excluded	excluded	-	the SQLite C ABI is out of scope	flagged: excluded despite unlisted_use=yes; reason documents product non-goal
+savepoint	2	stats	yes	required	covered	tests/packs/schema_transaction.test	used by stats; used by a consumer not listed here	-
+select	505	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/query_select.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+sqlite-schema	33	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+sqlite-sequence	0		yes	required	covered	tests/packs/write_insert.test,tests/packs/schema_create.test	used by a consumer not listed here	-
+sqlite3-cli	5	tinysentry	yes	conditional	conditional	-	usr/tinysentry operational scripts invoke host sqlite3 CLI; engine library contract is primary and CLI matches only a test/inspection subset	flagged: conditional with uses=5 and unlisted_use=yes; reason documents consumer-driver, CLI or test-only basis; kept conditional
+strict	24	stats,tinysentry	yes	required	covered	tests/packs/schema_create.test,tests/packs/write_constraints.test	used by stats,tinysentry; used by a consumer not listed here	-
+strict-without-rowid	0		yes	required	covered	tests/packs/schema_create.test	used at runtime by syncthing and a consumer not listed here; STRICT combined with WITHOUT ROWID	-
+subquery	9	stats	yes	required	covered	tests/packs/query_subquery.test	used by stats; used by a consumer not listed here	-
+table-alter-rename	0		yes	required	covered	tests/packs/schema_alter_drop.test	used at runtime by boxes, extensions, kache, stats and a consumer not listed here; boxes production migrations rename tables	-
+trigger	31	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-after	27	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-before	4	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-delete	14	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-if-not-exists	3	stats	yes	required	covered	tests/catalog/create_reference.xsh	used by stats; used by a consumer not listed here	-
+trigger-insert	15	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-new-old	21	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	triggers reference OLD/NEW rows	-
+trigger-raise-abort	4	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry; used by a consumer not listed here	-
+trigger-raise-ignore	1	tinysentry	no	required	covered	tests/packs/write_trigger.test	tinysentry trigger uses RAISE(IGNORE) to suppress redelivery	-
+trigger-update	2	stats	yes	required	covered	tests/packs/write_trigger.test	used by stats; used by a consumer not listed here	-
+trigger-when	9	stats,tinysentry	yes	required	covered	tests/packs/write_trigger.test	used by stats,tinysentry and by a consumer not listed here	-
+union	2	boxes,stats	yes	required	covered	tests/packs/query_compound.test	used by boxes,stats; used by a consumer not listed here	-
+union-all	9	laputa,stats,tinysentry	yes	required	covered	tests/packs/query_compound.test	used by laputa,stats,tinysentry; used by a consumer not listed here	-
+unique-constraint	18	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_constraints.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+unique-index	7	boxes	yes	required	covered	tests/packs/schema_create.test	used by boxes; used by a consumer not listed here	-
+update	76	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_update_delete.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+upsert	23	stats,tinysentry	yes	required	covered	tests/packs/write_conflict.test	used by stats,tinysentry; used by a consumer not listed here	-
+vacuum	0		yes	required	covered	tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
+vacuum-in-place	0		no	conditional	conditional	-	plain VACUUM not used; VACUUM INTO is used for backup	-
+vacuum-into	0		yes	required	covered	tests/api/backup_reference.xsh,tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
+value-class-affinity	4	stats	yes	required	covered	tests/packs/write_constraints.test,tests/rel/value/affinity_test.xsh	used by stats and by a consumer not listed here	-
+value-class-blob	0		yes	required	covered	tests/storage/record.xsh,tests/cli/protocol.xsh	byte-exact BLOB value class required	-
+value-class-integer	57		yes	required	covered	tests/rel/value/number_test.xsh,tests/cli/protocol.xsh,tests/packs/query_select.test	signed 64-bit integer value class required; node:sqlite readBigInts used	-
+value-class-null	172	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/query_select.test,tests/cli/protocol.xsh	NULL value class and three-valued logic required by roadmap	-
+value-class-real	0		yes	required	covered	tests/packs/write_constraints.test,tests/cli/protocol.xsh	IEEE double value class required	-
+value-class-text	14		yes	required	covered	tests/packs/query_select.test,tests/cli/protocol.xsh	UTF-8 text value class required	-
+values-row	195	boxes,laputa,stats,tinysentry	yes	required	covered	tests/packs/write_insert.test	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here	-
+view	3	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+virtual-table	1		yes	required	covered	tests/packs/fts_match.test	required for FTS5 virtual table creation	-
+vtab-csv	0		no	conditional	conditional	-	zero uses; csv virtual table excluded	-
+vtab-dbstat	0		no	conditional	conditional	-	zero uses; dbstat virtual table excluded	-
+vtab-fts3	0		no	conditional	conditional	-	zero uses; legacy FTS3 excluded	-
+vtab-fts4	0		no	conditional	conditional	-	zero uses; legacy FTS4 excluded	-
+vtab-generate-series	0		no	conditional	conditional	-	zero uses; generate_series extension excluded	-
+vtab-rtree	0		no	conditional	conditional	-	zero uses; other virtual table modules excluded from initial scope	-
+vtab-sqlite-dbdata	0		no	conditional	conditional	-	zero uses; sqlite_dbdata excluded	-
+vtab-sqlite-dbpage	0		no	conditional	conditional	-	zero uses; sqlite_dbpage excluded	-
+window-function	0		yes	required	covered	tests/packs/query_window.test	used by a consumer not listed here	-
+without-rowid	49	stats	yes	required	covered	tests/packs/schema_create.test	used by stats; used by a consumer not listed here	-
+without-rowid-default	0		no	conditional	conditional	-	zero uses; WITHOUT ROWID is used only where explicitly declared	-
+xsh-sqlite-module	8	boxes	yes	required	covered	tests/api/engine_reference.xsh,tests/api/file_reference.xsh,tests/cli/protocol.xsh	native XSH sqlite module surface used by usr/boxes; engine library boundary must serve these calls	engine library boundary serves the open/execute/query/bind/transaction/changes/close calls; no xsh sqlite module compatibility adapter test exists
