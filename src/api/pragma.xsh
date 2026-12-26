@@ -52,6 +52,7 @@ export type Settings = {
   mmap_size: Int,
   temp_store: Int,
   sync_level: Int?,
+  durability: conn.DurabilityProfile,
 }
 
 ## One connection and its pragma settings.
@@ -1124,8 +1125,16 @@ pure decode_optional(text: Str) -> Int? {
   }
 }
 
-## Returns the connection-local pragma settings SQLite uses for a freshly opened connection.
-export pure defaults() -> Settings {
+pure encode_durability(profile: conn.DurabilityProfile) -> Str {
+  if profile == conn.UnsafeNonDurable { "unsafe" } else { "durable" }
+}
+
+pure decode_durability(text: Str) -> conn.DurabilityProfile {
+  if text == "unsafe" { conn.UnsafeNonDurable } else { conn.Durable }
+}
+
+## Returns the connection-local pragma settings SQLite uses for a freshly opened connection, carrying the given durability profile.
+export pure defaults(durability: conn.DurabilityProfile = conn.Durable) -> Settings {
   Settings(
     auto_vacuum: null,
     locked: false,
@@ -1142,12 +1151,18 @@ export pure defaults() -> Settings {
     mmap_size: 0,
     temp_store: 0,
     sync_level: null,
+    durability: durability,
   )
 }
 
 ## Wraps a connection with the default pragma settings.
 export pure initial(connection: conn.Connection) -> State {
   State(connection: connection, settings: defaults())
+}
+
+## Returns the durability profile carried in a connection's encoded pragma settings.
+export pure durability_of(connection: conn.Connection) -> conn.DurabilityProfile {
+  decode(connection.pragmas).durability
 }
 
 ## Encodes settings as one text value so a connection record can carry them without a contract import cycle. Empty text decodes to defaults.
@@ -1169,6 +1184,7 @@ export pure encode(settings: Settings) -> Str {
     "mm=" + f"{settings.mmap_size}",
     "tst=" + f"{settings.temp_store}",
     "sy=" + optional_int(settings.sync_level),
+    "du=" + encode_durability(settings.durability),
   ]
   parts.join(";")
 }
@@ -1212,6 +1228,8 @@ export pure decode(text: Str) -> Settings {
       settings.temp_store = value.parse_int() ?? settings.temp_store
     } else if key == "sy" {
       settings.sync_level = decode_optional(value)
+    } else if key == "du" {
+      settings.durability = decode_durability(value)
     }
   }
   settings
@@ -1508,6 +1526,9 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
           }
           let text = arg_text(argument)?
           let value = parse_sync_level(text)
+          if value == 0 and !is_memory_connection(connection) and settings.durability != conn.UnsafeNonDurable {
+            return Err(failure.DbError.Unsupported(feature: "synchronous OFF", message: "unsupported: PRAGMA synchronous = OFF requires the unsafe non-durable connection profile"))
+          }
           let next_state = sync_set(connection, settings, value)
           return Ok(done(next_state.connection, next_state.settings, [], []))
       }
@@ -1531,6 +1552,9 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
               }
             } else {
               let target = journal_from_index(requested)
+              if target == transaction.NoJournal and settings.durability != conn.UnsafeNonDurable {
+                return Err(failure.DbError.Unsupported(feature: "journal mode", message: "unsupported: journal mode OFF requires the unsafe non-durable connection profile (PRAGMA journal_mode = OFF)"))
+              }
               next_connection.journal = target
             }
           }

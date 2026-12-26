@@ -740,7 +740,7 @@ proc check_alternating(dir: Path, stats_in: Stats) -> Result[Stats] {
     let _ = sq.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, writer TEXT, round INTEGER, payload TEXT)")?
     sq.close()?
   }
-  var db = file.open(pth, conn.OpenReadWrite, limits())?
+  var db = file.open(pth, conn.OpenReadWrite, limits(), conn.UnsafeNonDurable)?
   let set_sync = run_sql(db, "PRAGMA synchronous = OFF", [])?
   db = set_sync.db
   let _ = set_sync.result?
@@ -921,7 +921,7 @@ proc run_writer() -> Result[Unit] {
   let start_path = fp"{env.get_or("FR_START", "")?}"
   let result_path = fp"{env.get_or("FR_RESULT", "")?}"
   let rounds = env.int("FR_ROUNDS", ROUNDS)?
-  var db = file.open(db_path, conn.OpenReadWrite, limits())?
+  var db = file.open(db_path, conn.OpenReadWrite, limits(), conn.UnsafeNonDurable)?
   let set_timeout = child_step(db, "PRAGMA busy_timeout = 10000", [])?
   db = set_timeout.db
   let _ = set_timeout.result?

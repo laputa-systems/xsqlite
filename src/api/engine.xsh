@@ -94,11 +94,11 @@ proc run_vacuum(connection: conn.Connection, vacuum: ast.Vacuum, parameters: Lis
   Ok(empty_execution(next))
 }
 
-## Opens an in-memory database with an empty schema for the given open mode.
-export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits) -> Result[conn.Connection, failure.DbError] {
+## Opens an in-memory database with an empty schema for the given open mode and durability profile.
+export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable) -> Result[conn.Connection, failure.DbError] {
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
-  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: []))
+  Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: pragma.encode(pragma.defaults(profile)), attached: []))
 }
 
 pure write_check(connection: conn.Connection) -> Result[Unit, failure.DbError] {

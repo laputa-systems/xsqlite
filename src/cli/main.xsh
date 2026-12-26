@@ -437,11 +437,13 @@ proc parse_protocol_value(field: Bytes) -> Result[value.Value, Str] {
   Err("malformed value")
 }
 
-proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes, mode: Bytes) -> OperationOutcome {
+proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes, mode: Bytes, profile: conn.DurabilityProfile, has_profile: Bool) -> OperationOutcome {
   if !valid_connection_name(name) { fatal("invalid connection name") }
   if has_connection(connections, name) { fatal("connection already open") }
   if connections.len() >= MAX_CONNECTIONS { fatal("too many connections") }
   if mode != b"ro" and mode != b"rw" and mode != b"rwc" { fatal("invalid open mode") }
+  var receipt_lines: List[Str] = []
+  if has_profile { receipt_lines += [f"receipt\tdurability={conn.durability_text(profile)}"] }
   var path = b""
   match decode_hex(path_hex) {
     Ok(decoded) => path = decoded,
@@ -457,11 +459,11 @@ proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes
     conn.OpenCreate
   }
   if path == b":memory:" {
-    match engine.open_memory(open_mode, driver_limits()) {
+    match engine.open_memory(open_mode, driver_limits(), profile) {
       Ok(connection) => {
         var next_connections = connections
         next_connections += [OpenConnection(name: name, handle: Memory(connection))]
-        OperationOutcome(connections: next_connections, lines: [])
+        OperationOutcome(connections: next_connections, lines: receipt_lines)
       },
       Err(error) => OperationOutcome(connections: connections, lines: [error_line(error)])
     }
@@ -470,11 +472,11 @@ proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes
       Ok(text) => text,
       Err(_) => { return OperationOutcome(connections: connections, lines: [error_line(failure.DbError.CantOpen(message: "unable to open database file"))]) }
     }
-    match file.open(Path(path_text), open_mode, driver_limits()) {
+    match file.open(Path(path_text), open_mode, driver_limits(), profile) {
       Ok(database) => {
         var next_connections = connections
         next_connections += [OpenConnection(name: name, handle: Disk(database))]
-        OperationOutcome(connections: next_connections, lines: [])
+        OperationOutcome(connections: next_connections, lines: receipt_lines)
       },
       Err(error) => OperationOutcome(connections: connections, lines: [error_line(error)])
     }
@@ -563,8 +565,20 @@ proc main() {
       let op = fields[0]
       var outcome = OperationOutcome(connections: connections, lines: [])
       if op == b"open" {
-        if fields.len() != 4 { fatal("open expects three fields") }
-        outcome = handle_open(connections, fields[1], fields[2], fields[3])
+        if fields.len() != 4 and fields.len() != 5 { fatal("open expects three or four fields") }
+        var profile = conn.Durable
+        var has_profile = false
+        if fields.len() == 5 {
+          has_profile = true
+          if fields[4] == b"unsafe" {
+            profile = conn.UnsafeNonDurable
+          } else if fields[4] == b"durable" {
+            profile = conn.Durable
+          } else {
+            fatal("invalid open profile")
+          }
+        }
+        outcome = handle_open(connections, fields[1], fields[2], fields[3], profile, has_profile)
       } else if op == b"close" {
         if fields.len() != 2 { fatal("close expects one field") }
         outcome = handle_close(connections, fields[1])
