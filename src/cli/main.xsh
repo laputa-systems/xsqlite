@@ -1,6 +1,7 @@
 use bytes
 use io
 use src.api.engine as engine
+use src.api.file as file
 use src.contracts.ast
 use src.contracts.connection as conn
 use src.contracts.failure
@@ -18,9 +19,11 @@ const READ_CHUNK = 65536
 
 type Reader = {buffer: Bytes, done: Bool}
 type LineRead = {reader: Reader, line: Bytes?}
-type OpenConnection = {name: Bytes, connection: conn.Connection}
+enum DriverConnection { Memory(conn.Connection), Disk(file.Database) }
+type OpenConnection = {name: Bytes, handle: DriverConnection}
 type OperationOutcome = {connections: List[OpenConnection], lines: List[Str]}
-type SqlOutcome = {connection: conn.Connection, lines: List[Str], failed: Bool}
+type HandleOutcome = {handle: DriverConnection, lines: List[Str], failed: Bool}
+type StepLines = {lines: List[Str], failed: Bool}
 
 pure driver_limits() -> transaction.Limits {
   transaction.Limits(value_bytes: 1000000, sql_bytes: 1048576, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 1000, sort_rows: 1000)
@@ -241,53 +244,96 @@ proc row_line(cells: List[value.Value]) -> Result[Str, failure.DbError] {
   Ok(parts.join("\t"))
 }
 
-proc run_parsed(connection: conn.Connection, parsed: ast.Parsed, bindings: List[value.Value]) -> SqlOutcome {
-  match engine.step(connection, parsed, bindings) {
-    Err(failed) => match failed {
-      engine.StatementFailure.Failed {connection: next, cause: cause} => SqlOutcome(connection: next, lines: [error_line(cause)], failed: true)
-    },
-    Ok(execution) => {
+proc encode_rows(columns: List[Str], rows: List[List[value.Value]], connection: conn.Connection) -> StepLines {
+  var lines: List[Str] = [columns_line(columns)]
+  var encode_error = ""
+  for row in rows {
+    match row_line(row) {
+      Ok(text) => lines += [text],
+      Err(error) => {
+        encode_error = error_line(error)
+        break
+      }
+    }
+  }
+  if encode_error != "" {
+    lines += [encode_error]
+    StepLines(lines: lines, failed: true)
+  } else {
+    lines += [f"done\t{connection.changes}\t{connection.last_rowid}"]
+    StepLines(lines: lines, failed: false)
+  }
+}
+
+proc execution_lines(execution: conn.Execution) -> StepLines {
+  if execution.cursor.columns.len() == 0 {
+    return encode_rows(execution.cursor.columns, [], execution.connection)
+  }
+  var rows: List[List[value.Value]] = []
+  let attempt = try {
+    for row in execution.cursor.rows {
+      rows += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => encode_rows(execution.cursor.columns, rows, execution.connection),
+    Err(error) => {
       var lines: List[Str] = [columns_line(execution.cursor.columns)]
-      var encode_error = ""
-      let attempt = try {
-        for row in execution.cursor.rows {
-          match row_line(row) {
-            Ok(text) => lines += [text],
-            Err(error) => {
-              encode_error = error_line(error)
-              break
-            }
-          }
-        }
-        Ok(())
-      }
-      match attempt {
-        Ok(_) => {
-          if encode_error != "" {
-            lines += [encode_error]
-            SqlOutcome(connection: execution.connection, lines: lines, failed: true)
-          } else {
-            lines += [f"done\t{execution.connection.changes}\t{execution.connection.last_rowid}"]
-            SqlOutcome(connection: execution.connection, lines: lines, failed: false)
-          }
-        },
-        Err(error) => {
-          lines += [error_line(to_db_error(error))]
-          SqlOutcome(connection: execution.connection, lines: lines, failed: true)
+      for row in rows {
+        match row_line(row) {
+          Ok(text) => lines += [text],
+          Err(_) => { break }
         }
       }
+      lines += [error_line(to_db_error(error))]
+      StepLines(lines: lines, failed: true)
     }
   }
 }
 
-proc execute_sql(connection: conn.Connection, sql_bytes: Bytes, parameters: List[value.Value]) -> SqlOutcome {
+proc run_memory(connection: conn.Connection, parsed: ast.Parsed, bindings: List[value.Value]) -> HandleOutcome {
+  match engine.step(connection, parsed, bindings) {
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause: cause} => HandleOutcome(handle: Memory(next), lines: [columns_line([]), error_line(cause)], failed: true)
+    },
+    Ok(execution) => {
+      let encoded = execution_lines(execution)
+      HandleOutcome(handle: Memory(execution.connection), lines: encoded.lines, failed: encoded.failed)
+    }
+  }
+}
+
+proc run_disk(database: file.Database, parsed: ast.Parsed, bindings: List[value.Value]) -> HandleOutcome {
+  let call = file.step(database, parsed, bindings)
+  match call.result {
+    Err(error) => HandleOutcome(handle: Disk(call.database), lines: [columns_line([]), error_line(error)], failed: true),
+    Ok(ready) => {
+      let encoded = encode_rows(ready.columns, ready.rows, ready.connection)
+      HandleOutcome(handle: Disk(call.database), lines: encoded.lines, failed: encoded.failed)
+    }
+  }
+}
+
+proc run_parsed(handle: DriverConnection, parsed: ast.Parsed, bindings: List[value.Value]) -> HandleOutcome {
+  match handle {
+    Memory(connection) => run_memory(connection, parsed, bindings),
+    Disk(database) => run_disk(database, parsed, bindings)
+  }
+}
+
+proc execute_sql(handle: DriverConnection, sql_bytes: Bytes, parameters: List[value.Value]) -> HandleOutcome {
   var sql_text = ""
   match sql_bytes.utf8() {
     Ok(text) => sql_text = text,
-    Err(_) => return SqlOutcome(connection: connection, lines: [error_line_coded(1, 1, "SQL text is not valid UTF-8")], failed: true)
+    Err(_) => return HandleOutcome(handle: handle, lines: [error_line_coded(1, 1, "SQL text is not valid UTF-8")], failed: true)
   }
-  let limits = connection.limits
-  var current = connection
+  var limits = driver_limits()
+  match handle {
+    Memory(connection) => { limits = connection.limits },
+    Disk(database) => { limits = database.connection.limits }
+  }
+  var current = handle
   var lines: List[Str] = []
   var remaining = sql_text
   var first = true
@@ -309,7 +355,7 @@ proc execute_sql(connection: conn.Connection, sql_bytes: Bytes, parameters: List
           remaining = parsed.tail
           let outcome = run_parsed(current, parsed, bindings)
           lines += outcome.lines
-          current = outcome.connection
+          current = outcome.handle
           if outcome.failed {
             aborted = true
             going = false
@@ -327,7 +373,7 @@ proc execute_sql(connection: conn.Connection, sql_bytes: Bytes, parameters: List
   if !aborted and !saw_statement and parameters.len() > 0 {
     fatal("binding count mismatch")
   }
-  SqlOutcome(connection: current, lines: lines, failed: aborted)
+  HandleOutcome(handle: current, lines: lines, failed: aborted)
 }
 
 proc parse_protocol_int(data: Bytes) -> Result[Int, Str] {
@@ -403,9 +449,6 @@ proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes
   }
   if path.len() == 0 { fatal("empty path") }
   if has_zero_byte(path) { fatal("NUL byte in path") }
-  if path != b":memory:" {
-    return OperationOutcome(connections: connections, lines: [error_line(unsupported("file database"))])
-  }
   let open_mode: conn.OpenMode = if mode == b"ro" {
     conn.OpenReadOnly
   } else if mode == b"rw" {
@@ -413,28 +456,51 @@ proc handle_open(connections: List[OpenConnection], name: Bytes, path_hex: Bytes
   } else {
     conn.OpenCreate
   }
-  match engine.open_memory(open_mode, driver_limits()) {
-    Ok(connection) => {
-      var next_connections = connections
-      next_connections += [OpenConnection(name: name, connection: connection)]
-      OperationOutcome(connections: next_connections, lines: [])
-    },
-    Err(error) => OperationOutcome(connections: connections, lines: [error_line(error)])
+  if path == b":memory:" {
+    match engine.open_memory(open_mode, driver_limits()) {
+      Ok(connection) => {
+        var next_connections = connections
+        next_connections += [OpenConnection(name: name, handle: Memory(connection))]
+        OperationOutcome(connections: next_connections, lines: [])
+      },
+      Err(error) => OperationOutcome(connections: connections, lines: [error_line(error)])
+    }
+  } else {
+    let path_text = match path.utf8() {
+      Ok(text) => text,
+      Err(_) => { return OperationOutcome(connections: connections, lines: [error_line(failure.DbError.CantOpen(message: "unable to open database file"))]) }
+    }
+    match file.open(Path(path_text), open_mode, driver_limits()) {
+      Ok(database) => {
+        var next_connections = connections
+        next_connections += [OpenConnection(name: name, handle: Disk(database))]
+        OperationOutcome(connections: next_connections, lines: [])
+      },
+      Err(error) => OperationOutcome(connections: connections, lines: [error_line(error)])
+    }
   }
 }
 
 proc handle_close(connections: List[OpenConnection], name: Bytes) -> OperationOutcome {
   var found = false
   var kept: List[OpenConnection] = []
+  var lines: List[Str] = []
   for item in connections {
     if item.name == name {
       found = true
+      match item.handle {
+        Memory(_) => {},
+        Disk(database) => match file.close(database) {
+          Ok(_) => {},
+          Err(error) => { lines += [error_line(error)] }
+        }
+      }
     } else {
       kept += [item]
     }
   }
   if !found { fatal("unknown connection") }
-  OperationOutcome(connections: kept, lines: [])
+  OperationOutcome(connections: kept, lines: lines)
 }
 
 proc handle_exec(connections: List[OpenConnection], name: Bytes, sql_hex: Bytes, value_fields: List[Bytes]) -> OperationOutcome {
@@ -459,12 +525,12 @@ proc handle_exec(connections: List[OpenConnection], name: Bytes, sql_hex: Bytes,
     }
   }
   let target = connections[position]
-  let outcome = execute_sql(target.connection, sql_bytes, parameters)
+  let outcome = execute_sql(target.handle, sql_bytes, parameters)
   var updated: List[OpenConnection] = []
   var j = 0
   while j < connections.len() {
     if j == position {
-      updated += [OpenConnection(name: target.name, connection: outcome.connection)]
+      updated += [OpenConnection(name: target.name, handle: outcome.handle)]
     } else {
       updated += [connections[j]]
     }

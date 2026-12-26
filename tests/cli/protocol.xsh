@@ -880,7 +880,15 @@ proc main() {
   let file_create = exec_protocol(handle, "f", "CREATE TABLE t(a INTEGER); INSERT INTO t VALUES(7)", [])?
   tally = compare_int(tally, "file_open.create.errored", 0, if file_create.errored { 1 } else { 0 })
   let file_select = exec_protocol(handle, "f", "SELECT a FROM t", [])?
-  tally = compare_single_block(tally, "file_open.select", file_select, ["a"], [[value.SqlInt(7)]])
+  tally = compare_int(tally, "file_open.select.errored", 0, if file_select.errored { 1 } else { 0 })
+  tally = compare_int(tally, "file_open.select.blocks", 1, file_select.blocks.len())
+  if file_select.blocks.len() == 1 {
+    let block = file_select.blocks[0]
+    tally = compare_block_columns(tally, "file_open.select.columns", block, ["a"])
+    tally = compare_block_rows(tally, "file_open.select.rows", block, [[value.SqlInt(7)]])
+    tally = compare_int(tally, "file_open.select.changes", 1, block.changes)
+    tally = compare_int(tally, "file_open.select.last_rowid", 1, block.last_rowid)
+  }
   let file_close = close_protocol(handle, "f")?
   tally = compare_int(tally, "file_open.close.errored", 0, if file_close.errored { 1 } else { 0 })
   let file_reopen = open_protocol(handle, "f", bytes.from_text(".work/tmp/protocol_file.db").hex(), "ro")?
