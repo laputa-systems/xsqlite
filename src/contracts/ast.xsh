@@ -222,12 +222,15 @@ export type AttachDatabase = {file: Expr, name: Str}
 ## ANALYZE. schema is the optional database qualifier and name is null for a whole database or the table or index to analyze. A bare name that matches a database analyzes that database.
 export type AnalyzeTarget = {schema: Str?, name: Str?}
 
+## REINDEX. schema is the optional database qualifier and name is null to rebuild every database; otherwise name is a table, index, collation or EXPRESSIONS.
+export type ReindexTarget = {schema: Str?, name: Str?}
+
 ## One SQL statement.
 export enum Statement {
   Query(Select), InsertRows(Insert), UpdateRows(Update), DeleteRows(Delete), MakeTable(CreateTable), MakeIndex(CreateIndex),
   MakeView(CreateView), MakeTrigger(CreateTrigger), MakeVirtual(CreateVirtual), Drop(DropObject), Alter(AlterTable),
   Begin(BeginMode), Commit, RollbackAll, RollbackTo(Str), Savepoint(Str), Release(Str), RunPragma(Pragma), RunVacuum(Vacuum),
-  Attach(AttachDatabase), Detach(Str), Analyze(AnalyzeTarget)
+  Attach(AttachDatabase), Detach(Str), Analyze(AnalyzeTarget), Reindex(ReindexTarget)
 }
 
 ## A parsed statement with its source text and parameters. parameter_names is indexed by binding index minus one; null marks an anonymous parameter.

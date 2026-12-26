@@ -176,15 +176,16 @@ pure parse_analyze(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressi
 }
 
 pure parse_reindex(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expression.Step[ast.Statement], failure.DbError] {
+  let _ = depth
   let p = pos + 1
   let next = expression.peek(ctx, p)
   if next.kind == token.Eof or expression.is_op(next, ";") {
-    Err(unsupported_statement("REINDEX"))
+    Ok(expression.Step(pos: p, value: ast.Reindex(ast.ReindexTarget(schema: null, name: null))))
   } else {
     let target = expression.parse_table_name(ctx, p)?
     let after = expression.peek(ctx, target.pos)
     if after.kind == token.Eof or expression.is_op(after, ";") {
-      Err(unsupported_statement("REINDEX"))
+      Ok(expression.Step(pos: target.pos, value: ast.Reindex(ast.ReindexTarget(schema: target.value.schema, name: target.value.name))))
     } else {
       Err(expression.fail_at(after))
     }

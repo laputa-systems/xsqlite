@@ -998,6 +998,7 @@ pure is_write_statement(statement: ast.Statement) -> Bool {
     ast.Alter(_) => true,
     ast.RunVacuum(vacuum) => vacuum.into == null,
     ast.Analyze(_) => true,
+    ast.Reindex(_) => true,
     else => false
   }
 }
