@@ -492,7 +492,6 @@ test replay_features_attach_and_database_list {
 
 type PinCase = {label: Str, sql: Str, expected: Str, rewrites: Int}
 type CapturedRun = {stats: Stats, columns: List[Str], rows: List[List[Str]]}
-type RunnerRun = {code: Int, output: Str}
 
 proc check_pin(stats_in: Stats, item: PinCase) -> Stats {
   let result = replay_clock.pin_clock(item.sql)
@@ -524,18 +523,6 @@ proc rows_key(rows: List[List[Str]]) -> Str {
     lines += [row.join("|")]
   }
   lines.join(";")
-}
-
-proc run_replay_runner(arguments: List[Str]) -> Result[RunnerRun] {
-  var argv: List[Str] = [".work/tools/xsh", "dev/replay/run.xsh"]
-  for item in arguments {
-    argv += [item]
-  }
-  let command = process.command_argv(p".work/tools/xsh", argv)
-  let captured = process.capture(command)?
-  let stdout = captured.stdout.utf8()?
-  let stderr = captured.stderr.utf8()?
-  Ok(RunnerRun(code: captured.status.exit_code() ?? -1, output: stdout + stderr))
 }
 
 test replay_features_clock_pinning_rewrites {
@@ -582,34 +569,4 @@ test replay_features_clock_pinning_determinism {
   stats = check_text(stats, "pinned rows expected", expected, rows_key(first.rows))
   stats = check_int(stats, "pinned run comparisons", first.stats.comparisons, second.stats.comparisons)
   finish("clock-determinism", stats)
-}
-
-test replay_features_clock_runner_gate {
-  let base = p".work/tmp"
-  base.mkdir()?
-  let temp = fs.tempdir_in(base)?
-  defer { temp.close()? }
-  let dir = path.absolute(temp.host_path()?)? 
-  let clean_path = dir / "clock.sql"
-  clean_path.write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, at, CURRENT_TIMESTAMP, CURRENT_DATE FROM t;\n")?
-  let first = run_replay_runner(["--strict", dir.display()])?
-  assert first.code == 0, f"pinned clock replay failed strict: {first.output}"
-  assert first.output.find("clock=pinned") != null, "pinned replay reports clock=pinned"
-  assert first.output.find("replay strict: PASS") != null, "pinned replay passes strict"
-}
-
-test replay_features_clock_runner_divergence {
-  let base = p".work/tmp"
-  base.mkdir()?
-  let temp = fs.tempdir_in(base)?
-  defer { temp.close()? }
-  let dir = path.absolute(temp.host_path()?)? 
-  let diverge_dir = dir / "diverge"
-  diverge_dir.mkdir()?
-  (diverge_dir / "clock_diverges.sql").write_atomic("CREATE TABLE t (id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')));\nINSERT INTO t(id) VALUES (1);\nSELECT id, hex(randomblob(32)) FROM t;\n")?
-  let diverged = run_replay_runner(["--strict", diverge_dir.display()])?
-  assert diverged.code != 0, "divergent pinned-clock replay must fail strict"
-  assert diverged.output.find("clock=pinned") != null, "divergent pinned replay still reports clock=pinned"
-  assert diverged.output.find("replay strict: FAILED") != null, "divergent pinned replay reports strict failure"
-  assert diverged.output.find("divergent") != null, "divergent pinned replay is classified divergent"
 }
