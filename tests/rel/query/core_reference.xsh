@@ -1342,7 +1342,6 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "WITH c AS (SELECT 1) SELECT * FROM c", feature: "common table expression"),
     RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
     RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
     RefusalCase(sql: "SELECT json_valid('{}')", feature: "json function"),
