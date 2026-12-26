@@ -74,7 +74,7 @@ export pure decode(data: Bytes) -> Result[DbHeader, failure.DbError] {
   Ok(header)
 }
 
-## Validates a header for writing, refusing auto_vacuum, incremental_vacuum and newer write versions.
+## Validates a header for writing, requiring consistent auto-vacuum fields and refusing newer write versions.
 export pure validate_for_write(header: DbHeader) -> Result[Unit, failure.DbError] {
   validate_header(header, true)
 }
@@ -173,11 +173,14 @@ pure validate_header(header: DbHeader, for_write: Bool) -> Result[Unit, failure.
     or header.sqlite_version < 0 or header.sqlite_version > 4294967295 {
     return Err(failure.DbError.Corrupt(page: 1, message: "header field is outside the unsigned 32-bit range"))
   }
-  if for_write and header.largest_root_page != 0 {
-    return Err(failure.DbError.Unsupported(feature: "auto_vacuum", message: "auto-vacuum databases are not supported for writing"))
+  if for_write and header.incremental_vacuum > 1 {
+    return Err(failure.DbError.Unsupported(feature: "incremental_vacuum", message: "incremental vacuum flag is not zero or one"))
   }
-  if for_write and header.incremental_vacuum != 0 {
-    return Err(failure.DbError.Unsupported(feature: "incremental_vacuum", message: "incremental-vacuum databases are not supported for writing"))
+  if for_write and header.largest_root_page == 0 and header.incremental_vacuum != 0 {
+    return Err(failure.DbError.Unsupported(feature: "incremental_vacuum", message: "incremental vacuum requires an auto-vacuum database"))
+  }
+  if for_write and header.largest_root_page > header.page_count {
+    return Err(failure.DbError.Unsupported(feature: "auto_vacuum", message: "auto-vacuum largest root page is past the page count"))
   }
   Ok(())
 }

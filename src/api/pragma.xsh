@@ -460,6 +460,7 @@ proc auto_vacuum_locked(connection: conn.Connection, settings: Settings) -> Resu
   if !is_schema_empty(connection) { return Ok(true) }
   if connection.snapshot.page_count != 1 { return Ok(true) }
   let current = space.read_header(connection.snapshot)?
+  if current.largest_root_page != 0 or current.incremental_vacuum != 0 { return Ok(true) }
   Ok(current.change_counter != 1)
 }
 
@@ -496,7 +497,7 @@ proc header_read(connection: conn.Connection) -> Result[header.DbHeader, failure
 proc page_count_value(connection: conn.Connection) -> Result[Int, failure.DbError] {
   if connection.snapshot.path == null and connection.snapshot.page_count == 1 and is_schema_empty(connection) {
     let current = space.read_header(connection.snapshot)?
-    if current.change_counter == 1 {
+    if current.change_counter == 1 and current.largest_root_page == 0 and current.incremental_vacuum == 0 {
       return Ok(0)
     }
   }
@@ -957,6 +958,18 @@ pure parse_fk_line(line: Str, names: List[Str]) -> ForeignKeyRow? {
   out
 }
 
+pure never_used_page(line: Str) -> Int? {
+  let suffix = " is never used"
+  if line.byte_len() <= 5 + suffix.byte_len() { return null }
+  if line.byte_slice(offset: 0, length: 5) != "Page " { return null }
+  if line.byte_slice(offset: line.byte_len() - suffix.byte_len(), length: suffix.byte_len()) != suffix { return null }
+  let number_text = line.byte_slice(offset: 5, length: line.byte_len() - 5 - suffix.byte_len())
+  match number_text.parse_int() {
+    Ok(number) => { let out: Int? = number; out },
+    Err(_) => null,
+  }
+}
+
 proc integrity_rows(connection: conn.Connection, quick: Bool, table_arg: Str?) -> Result[List[List[value.Value]], failure.DbError> {
   if table_arg != null {
     let name = table_arg ?? ""
@@ -976,9 +989,24 @@ proc integrity_rows(connection: conn.Connection, quick: Bool, table_arg: Str?) -
   } else {
     integrity.integrity_check(connection.snapshot, connection.limits)?
   }
+  let pointer_maps = space.pointer_map_pages(connection.snapshot)?
   var rows: List[List[value.Value]] = []
   for line in lines {
-    rows += [[value.SqlText(bytes.from_text(line))]]
+    var skip = false
+    if pointer_maps.len() > 0 {
+      let page = never_used_page(line)
+      if page != null {
+        for number in pointer_maps {
+          if (page ?? 0) == number { skip = true }
+        }
+      }
+    }
+    if !skip {
+      rows += [[value.SqlText(bytes.from_text(line))]]
+    }
+  }
+  if rows.len() == 0 {
+    rows += [[value.SqlText(bytes.from_text("ok"))]]
   }
   Ok(rows)
 }
@@ -1235,8 +1263,7 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
           }
           if requested_enabled {
             let _ = writable(connection, settings)?
-            let current_header = header_read(connection)?
-            let next_snapshot = space.set_schema_cookie(connection.snapshot, current_header.schema_cookie, connection.limits)?
+            let next_snapshot = space.set_auto_vacuum(connection.snapshot, requested, connection.limits)?
             var next_connection = connection
             next_connection.snapshot = next_snapshot
             next_settings.auto_vacuum = requested
@@ -1249,10 +1276,30 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
     },
     "incremental_vacuum" => {
       let _ = writable(connection, settings)?
-      let mode = effective_auto_vacuum(connection, settings)?
       let current = header_read(connection)?
-      if mode == 2 and current.freelist_pages > 0 {
-        return Err(failure.DbError.Unsupported(feature: "PRAGMA incremental_vacuum", message: "incremental_vacuum with free pages is not supported"))
+      var limit = 2147483647
+      if pragma.argument != null {
+        let argument = pragma.argument ?? ast.Literal(value.SqlNull)
+        let text = arg_text(argument)?
+        let parsed = get_int32(text)
+        if parsed != null and (parsed ?? 0) > 0 {
+          limit = parsed ?? 2147483647
+        }
+      }
+      if current.largest_root_page != 0 {
+        var next_settings = settings
+        next_settings.locked = true
+        if current.freelist_pages > 0 {
+          let vacuumed = space.incremental_vacuum(connection.snapshot, limit, connection.limits)?
+          var rows: List[List[value.Value]] = []
+          for _ in range(vacuumed.steps) {
+            rows += [[]]
+          }
+          var next_connection = connection
+          next_connection.snapshot = vacuumed.snapshot
+          return Ok(done(upgrade(next_connection), next_settings, [], rows))
+        }
+        return Ok(done(connection, next_settings, [], []))
       }
       let next_snapshot = space.set_schema_cookie(connection.snapshot, current.schema_cookie, connection.limits)?
       var next_connection = connection

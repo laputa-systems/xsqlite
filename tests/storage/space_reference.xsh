@@ -1,11 +1,16 @@
 ##! Reference tests for writable page space against SQLite's header layout and PRAGMA integrity_check. Empty databases must equal SQLite's byte for byte, 2000 random allocations and frees per page size must materialize into files SQLite accepts without freelist errors, and databases SQLite left with a long freelist must continue cleanly.
 
+use src.api.file as file
+use src.contracts.ast
+use src.contracts.connection as conn
 use src.contracts.failure
 use src.contracts.page as cpage
 use src.contracts.transaction
+use src.contracts.value
 use src.storage.codec.page as pagecodec
 use src.storage.space
 use src.storage.tree.source
+use src.sql.parser
 
 type FreeCount = {trunks: Int, leaves: Int}
 type RunStats = {operations: Int, checks: Int, trunks: Int, leaves: Int}
@@ -359,37 +364,108 @@ proc check_sqlite_long(dir: Path) -> Result[RunStats] {
   Ok(stats)
 }
 
-proc check_writable_refusals(dir: Path) -> Result[Int] {
-  var refused = 0
-  let full_path = dir / "auto_full.db"
-  {
-    let db = sqlite.open(full_path)?
-    let _ = db.execute("PRAGMA auto_vacuum=FULL")?
-    let _ = db.execute("CREATE TABLE t(x)")?
-    let _ = db.execute("INSERT INTO t VALUES (1)")?
+proc check_empty_auto_vacuum(dir: Path) -> Result[Int] {
+  var count = 0
+  for mode in [1, 2] {
+    let word = if mode == 2 { "INCREMENTAL" } else { "FULL" }
+    let fresh = space.new_database(4096)?
+    let converted = space.set_auto_vacuum(fresh, mode, lim(10))?
+    let db_header = space.read_header(converted)?
+    assert db_header.largest_root_page == 1, f"auto_vacuum={word} records largest root page 1"
+    assert db_header.incremental_vacuum == (if mode == 2 { 1 } else { 0 }), f"auto_vacuum={word} records the incremental flag"
+    assert db_header.change_counter == 1 and db_header.schema_cookie == 1 and db_header.page_count == 1, f"auto_vacuum={word} keeps the fresh counters"
+    let made = dir / f"empty_auto_{mode}.db"
+    materialize(converted, made)?
+    let oracle_path = dir / f"empty_auto_sqlite_{mode}.db"
+    {
+      let db = sqlite.open(oracle_path)?
+      let _ = db.execute("PRAGMA page_size=4096")?
+      let _ = db.execute("VACUUM")?
+      db.close()
+    }
+    let baseline = oracle_path.read_bytes()?
+    let with_root = patched(baseline, 55, 1)?
+    let expected = patched(with_root, 67, if mode == 2 { 1 } else { 0 })?
+    let actual = made.read_bytes()?
+    assert actual.hex() == expected.hex(), f"PRAGMA auto_vacuum={word} page 1 matches SQLite's header layout"
+    let lines = integrity_lines(made)?
+    assert freelist_clean(lines), f"auto_vacuum={word} empty database passes integrity_check: {joined(lines)}"
+    count += 1
+  }
+  Ok(count)
+}
+
+proc build_auto_table(path: Path, mode: Str, rows: Int) -> Result[Unit] {
+  let db = sqlite.open(path)?
+  let _ = db.execute("PRAGMA page_size=512")?
+  let _ = db.execute(f"PRAGMA auto_vacuum={mode}")?
+  let _ = db.execute("CREATE TABLE big(id INTEGER PRIMARY KEY, tag TEXT, b BLOB)")?
+  let _ = db.execute("CREATE INDEX big_tag ON big(tag)")?
+  for i in range(rows) {
+    let _ = db.execute(f"INSERT INTO big VALUES({i}, 'tag{i}', zeroblob(900))")?
+  }
+  db.close()
+  Ok(())
+}
+
+proc check_auto_vacuum_files(dir: Path) -> Result[Int] {
+  var checks = 0
+  for mode in ["FULL", "INCREMENTAL"] {
+    let path = dir / f"auto_{mode}.db"
+    {
+      let db = sqlite.open(path)?
+      let _ = db.execute(f"PRAGMA auto_vacuum={mode}")?
+      let _ = db.execute("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)")?
+      let _ = db.execute("INSERT INTO t VALUES(1, 'a'), (2, 'b')")?
+      db.close()
+    }
+    let snapshot = source.open_quiescent(path)?
+    let opened = space.open(snapshot)?
+    let db_header = space.read_header(opened)?
+    assert db_header.largest_root_page == 3, f"SQLite {mode} header largest root page is 3"
+    assert db_header.incremental_vacuum == (if mode == "INCREMENTAL" { 1 } else { 0 }), f"SQLite {mode} header incremental flag"
+    assert opened.page_count == 3, f"SQLite {mode} database has schema, pointer map and root"
+    let ptrmaps = space.pointer_map_pages(opened)?
+    assert ptrmaps.len() == 1 and ptrmaps[0] == 2, f"SQLite {mode} pointer map is page 2"
+    let page_two = source.read_page(opened, 2)?
+    assert page_two[..5].hex() == "0100000000", f"SQLite {mode} pointer map records root page 3"
+    let overwrite = match space.put_page(opened, 2, page_two, lim(10)) {
+      Err(failure.DbError.Misuse {..}) => true,
+      else => false,
+    }
+    assert overwrite, "the pointer-map page cannot be overwritten"
+    let free_map = match space.free(opened, 2, lim(10)) {
+      Err(failure.DbError.Misuse {..}) => true,
+      else => false,
+    }
+    assert free_map, "the pointer-map page cannot be freed"
+    let grown = space.allocate(opened, lim(100))?
+    assert grown.page == 4, "auto-vacuum growth allocates past the pointer map"
+    let grown_map = source.read_page(grown.snapshot, 2)?
+    assert (grown_map.byte_at(5) ?? 0) == 2, "the grown page is recorded free in the pointer map"
+    let cooked = space.set_schema_cookie(opened, 2, lim(100))?
+    let out = dir / f"auto_{mode}_cooked.db"
+    let _ = check_snapshot(cooked, out)?
+    let db = sqlite.open(out)?
+    let rows = db.query("SELECT id, v FROM t ORDER BY id")?
     db.close()
+    assert int_cell(rows.rows[0][0]) == 1 and int_cell(rows.rows[1][0]) == 2, f"SQLite reads {mode} rows after our header rewrite"
+    checks += 6
   }
-  let full = source.open_quiescent(full_path)?
-  assert space.open(full) is Err(failure.DbError.Unsupported {..}), "FULL auto-vacuum is refused by open"
-  assert space.allocate(full, lim(100)) is Err(failure.DbError.Unsupported {..}), "FULL auto-vacuum is refused by allocate"
-  assert space.free(full, 2, lim(100)) is Err(failure.DbError.Unsupported {..}), "FULL auto-vacuum is refused by free"
-  assert space.set_schema_cookie(full, 2, lim(100)) is Err(failure.DbError.Unsupported {..}), "FULL auto-vacuum is refused by set_schema_cookie"
-  refused += 1
-  let inc_path = dir / "auto_incremental.db"
-  {
-    let db = sqlite.open(inc_path)?
-    let _ = db.execute("PRAGMA auto_vacuum=INCREMENTAL")?
-    let _ = db.execute("CREATE TABLE t(x)")?
-    let _ = db.execute("INSERT INTO t VALUES (1)")?
-    db.close()
-  }
-  let inc = source.open_quiescent(inc_path)?
-  let inc_ok = match space.open(inc) {
-    Err(failure.DbError.Unsupported {feature, ..}) => feature == "auto_vacuum" or feature == "incremental_vacuum",
-    else => false
-  }
-  assert inc_ok, "incremental auto-vacuum is refused by name"
-  refused += 1
+  let multi_path = dir / "auto_multi.db"
+  let _ = build_auto_table(multi_path, "INCREMENTAL", 110)?
+  let multi_snapshot = source.open_quiescent(multi_path)?
+  let multi_open = space.open(multi_snapshot)?
+  let multi_maps = space.pointer_map_pages(multi_open)?
+  assert multi_maps.len() >= 2, f"database spans {multi_maps.len()} pointer-map pages"
+  let touched = space.set_schema_cookie(multi_open, 2, lim(100000))?
+  let multi_out = dir / "auto_multi_cooked.db"
+  let _ = check_snapshot(touched, multi_out)?
+  let db = sqlite.open(multi_out)?
+  let rows = db.query("SELECT count(*), sum(id) FROM big")?
+  db.close()
+  assert int_cell(rows.rows[0][0]) == 110 and int_cell(rows.rows[0][1]) == 5995, "SQLite reads all rows after rebuilding pointer maps"
+  checks += 2
   let fresh = space.new_database(512)?
   var frames: Map[Int] = {}
   frames["1"] = 1
@@ -400,8 +476,103 @@ proc check_writable_refusals(dir: Path) -> Result[Int] {
   }
   assert wal_ok, "a snapshot with WAL frames is refused for writing"
   assert space.read_header(wal) is Err(failure.DbError.Unsupported {..}), "reading the header also refuses WAL frames"
-  refused += 1
-  Ok(refused)
+  checks += 1
+  Ok(checks)
+}
+
+proc check_incremental_vacuum(dir: Path) -> Result[RunStats] {
+  let base = dir / "vacuum_base.db"
+  let _ = build_auto_table(base, "INCREMENTAL", 60)?
+  {
+    let db = sqlite.open(base, mode: .ReadWrite, busy_timeout: 0ms)?
+    let _ = db.execute("DELETE FROM big WHERE id >= 10")?
+    db.close()
+  }
+  let base_snapshot = source.open_quiescent(base)?
+  let base_header = space.read_header(base_snapshot)?
+  assert base_snapshot.page_count > 105 and base_snapshot.page_count <= 208, f"base database spans a second pointer-map page with {base_snapshot.page_count} pages"
+  assert base_header.freelist_pages >= 80, f"base database has {base_header.freelist_pages} free pages"
+  let base_ptrs = space.pointer_map_pages(base_snapshot)?
+  assert base_ptrs.len() == 2, f"base database has {base_ptrs.len()} pointer-map pages"
+  let limits = lim(100000)
+  let partial = space.incremental_vacuum(base_snapshot, 3, limits)?
+  assert partial.steps == 3, f"three incremental steps ran {partial.steps}"
+  assert partial.snapshot.page_count == base_snapshot.page_count - 3, "three steps truncate three pages"
+  let partial_header = space.read_header(partial.snapshot)?
+  assert partial_header.freelist_pages == base_header.freelist_pages - 3, "three steps remove three free pages"
+  let partial_path = dir / "vacuum_partial.db"
+  let _ = check_snapshot(partial.snapshot, partial_path)?
+  let full = space.incremental_vacuum(partial.snapshot, 100000, limits)?
+  assert full.snapshot.page_count < partial.snapshot.page_count, "full incremental vacuum truncates more pages"
+  let full_header = space.read_header(full.snapshot)?
+  assert full_header.freelist_pages == 0 and full_header.freelist_trunk == 0, "full incremental vacuum empties the freelist"
+  assert full.snapshot.page_count <= 105, "full incremental vacuum removes the second pointer-map page"
+  let full_maps = space.pointer_map_pages(full.snapshot)?
+  assert full_maps.len() == 1 and full_maps[0] == 2, "only the first pointer-map page remains"
+  let full_path = dir / "vacuum_full.db"
+  let _ = check_snapshot(full.snapshot, full_path)?
+  let db = sqlite.open(full_path)?
+  let rows = db.query("SELECT count(*), sum(id) FROM big")?
+  db.close()
+  assert int_cell(rows.rows[0][0]) == 10 and int_cell(rows.rows[0][1]) == 45, "rows survive incremental vacuum"
+  let expected_final = base_snapshot.page_count - base_header.freelist_pages - base_ptrs.len() + full_maps.len()
+  assert full.snapshot.page_count == expected_final, f"full vacuum page count {full.snapshot.page_count} matches live pages plus pointer maps {expected_final}"
+  Ok(RunStats(operations: full.steps, checks: 2, trunks: 0, leaves: 0))
+}
+
+pure engine_limits() -> transaction.Limits {
+  transaction.Limits(value_bytes: 1000000, sql_bytes: 1048576, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 100000, sort_rows: 1000)
+}
+
+proc engine_step(db: file.Database, sql: Str, params: List[value.Value]) -> Result[file.Database] {
+  let maybe = parser.parse_next(sql, engine_limits())?
+  if maybe == null { fail "empty engine statement" }
+  let parsed = maybe ?? ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
+  let call = file.step(db, parsed, params)
+  let _ = call.result?
+  Ok(call.database)
+}
+
+proc check_engine_auto_vacuum(dir: Path) -> Result[Int] {
+  let path = dir / "engine_auto.db"
+  var db = file.open(path, conn.OpenCreate, engine_limits())?
+  db = engine_step(db, "PRAGMA auto_vacuum = INCREMENTAL", [])?
+  db = engine_step(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", [])?
+  db = engine_step(db, "CREATE INDEX t_v ON t(v)", [])?
+  let payload = bytes.zero(6000)?
+  for i in range(10) {
+    db = engine_step(db, "INSERT INTO t VALUES(?, ?)", [value.SqlInt(i), value.SqlBlob(payload)])?
+  }
+  db = engine_step(db, "DELETE FROM t WHERE id >= 5", [])?
+  db = engine_step(db, "PRAGMA incremental_vacuum", [])?
+  let _ = file.close(db)?
+  let lines = integrity_lines(path)?
+  assert freelist_clean(lines), f"SQLite accepts the engine's auto-vacuum database: {joined(lines)}"
+  let snapshot = source.open_quiescent(path)?
+  let header = space.read_header(snapshot)?
+  assert header.largest_root_page > 0 and header.incremental_vacuum == 1, "engine header keeps auto-vacuum incremental flags"
+  let ptrs = space.pointer_map_pages(snapshot)?
+  assert ptrs.len() >= 1 and ptrs[0] == 2, "engine database uses pointer map page 2"
+  {
+    let check = sqlite.open(path)?
+    let count = check.query("SELECT count(*) FROM t")?
+    let vacuum = check.query("PRAGMA auto_vacuum")?
+    check.close()
+    assert int_cell(count.rows[0][0]) == 5, "rows survive SQLite read of the engine database"
+    assert int_cell(vacuum.rows[0][0]) == 2, "SQLite reports the engine database as incremental auto-vacuum"
+  }
+  var reopened = file.open(path, conn.OpenReadWrite, engine_limits())?
+  reopened = engine_step(reopened, "DROP INDEX t_v", [])?
+  reopened = engine_step(reopened, "DROP TABLE t", [])?
+  let _ = file.close(reopened)?
+  let after_lines = integrity_lines(path)?
+  assert freelist_clean(after_lines), f"SQLite accepts the engine database after DROP: {joined(after_lines)}"
+  let after_snapshot = source.open_quiescent(path)?
+  let after_header = space.read_header(after_snapshot)?
+  assert after_header.largest_root_page == 1, f"dropping all tables lowers the largest root page to 1, got {after_header.largest_root_page}"
+  let after_ptrs = space.pointer_map_pages(after_snapshot)?
+  assert after_ptrs.len() == 1 and after_ptrs[0] == 2, "empty engine database keeps pointer map page 2"
+  Ok(3)
 }
 
 proc check_limits_and_errors(dir: Path) -> Result[Int] {
@@ -517,7 +688,10 @@ proc main() {
   let negative = check_freelist_negative_control(dir)?
   let takeover = check_sqlite_consumes_our_freelist(dir)?
   let long = check_sqlite_long(dir)?
-  let refused = check_writable_refusals(dir)?
+  let auto_empty = check_empty_auto_vacuum(dir)?
+  let auto_files = check_auto_vacuum_files(dir)?
+  let vacuum = check_incremental_vacuum(dir)?
+  let engine_auto = check_engine_auto_vacuum(dir)?
   let bounds = check_limits_and_errors(dir)?
 
   var random_operations = 0
@@ -534,6 +708,6 @@ proc main() {
   assert random_operations == 6000, f"expected 6000 random operations, ran {random_operations}"
   assert random_checks == 60, f"expected 60 integrity checks, ran {random_checks}"
   assert negative == 1, "the negative control detects a wrong freelist count"
-  print f"reference empty_databases={empties} random_operations={random_operations} integrity_checks={random_checks + multi.checks + takeover.checks + long.checks} multi_trunk={multi.trunks} sqlite_takeover_trunks={takeover.trunks} refusals={refused} boundary_checks={bounds} negative_controls={negative} disagreements=0"
+  print f"reference empty_databases={empties} auto_empty={auto_empty} auto_files={auto_files} vacuum_steps={vacuum.operations} engine_auto={engine_auto} random_operations={random_operations} integrity_checks={random_checks + multi.checks + takeover.checks + long.checks + vacuum.checks} multi_trunk={multi.trunks} sqlite_takeover_trunks={takeover.trunks} boundary_checks={bounds} negative_controls={negative} disagreements=0"
   print "reference ok"
 }
