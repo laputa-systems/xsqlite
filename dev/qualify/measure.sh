@@ -517,12 +517,12 @@ measure_freeze() {
     progress "start freeze"
     st=0
     "$XSH" conformance/freeze.xsh > "$log" 2>&1 || st=$?
-    cases=$(int_or_zero "$(line_kv "$log" "freeze: cases " "cases")")
-    required=$(int_or_zero "$(line_kv "$log" "freeze: cases " "required")")
-    features=$(int_or_zero "$(line_kv "$log" "freeze: features " "features")")
+    cases=$(int_or_zero "$(line_kv "$log" "freeze: cases" "cases")")
+    required=$(int_or_zero "$(line_kv "$log" "freeze: cases" "required")")
+    features=$(int_or_zero "$(line_kv "$log" "freeze: features" "features")")
     covered=$(int_or_zero "$(line_kv "$log" "freeze: scope " "covered")")
     blockers=$(int_or_zero "$(line_kv "$log" "freeze: scope " "blockers")")
-    packs=$(int_or_zero "$(line_kv "$log" "freeze: suites " "packs")")
+    packs=$(int_or_zero "$(line_kv "$log" "freeze: suites" "packs")")
     field freeze_cases "$cases"
     field freeze_required_cases "$required"
     field freeze_features "$features"

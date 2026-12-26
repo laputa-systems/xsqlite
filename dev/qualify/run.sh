@@ -117,6 +117,10 @@ measure_linux() {
     st=0
     CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" CORPUS_LIMIT="$CORPUS_LIMIT" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" \
         sh "$ROOT/dev/qualify/linux.sh" "$arch" "$COMMIT" "$receipt" > "$logdir/run.log" 2>&1 || st=$?
+    linux_logs="$PRIMARY/.work/tmp/linux-build/$arch/out/logs"
+    if [ -d "$linux_logs" ]; then
+        cp -R "$linux_logs" "$logdir/logs" 2>/dev/null || true
+    fi
     if [ "$st" -ne 0 ]; then
         printf 'qualify: %s measurement failed (exit %s); log %s\n' "$host" "$st" "$logdir/run.log" >&2
     fi

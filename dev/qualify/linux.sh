@@ -116,12 +116,15 @@ if [ "$cached" != "$ADAPTER_STAMP" ]; then
 fi
 
 out="$scratch/out"
+mkdir -p "$out/logs"
 st=0
 "$DOCKER" run --rm --platform "$platform" \
+    --tmpfs /src/.work/tmp:rw \
     -e ARCH="$ARCH" -e HOST="$host" -e COMMIT="$COMMIT" -e RECEIPT="/out/$host.tsv" \
     -e EMULATED="$emulated" -e IMAGE="$IMAGE" -e CAP_MS="$CAP_MS" -e JOBS="$JOBS" \
     -e PACK_JOBS="$PACK_JOBS" -e CORPUS_LIMIT="$CORPUS_LIMIT" -e CR_SEEDS="$CR_SEEDS" -e WC_SEEDS="$WC_SEEDS" \
     -e ADAPTER_STAMP="$ADAPTER_STAMP" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    -e LOGDIR="/out/logs" \
     -v "$scratch/src:/src" \
     -v "$scratch/cache/tools:/src/.work/tools" \
     -v "$scratch/cache/src:/src/.work/src" \
