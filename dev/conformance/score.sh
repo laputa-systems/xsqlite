@@ -48,6 +48,7 @@ done
 REPORTS=$OUT/native.tsv
 INVENTORIES=conformance/cases.tsv
 PACK_JOBS=${SCORE_PACK_JOBS:-4}
+mkdir -p "$OUT/packs"
 rm -f "$OUT"/packs/*.native.tsv "$OUT"/packs/*.log
 packs=""
 for file in tests/packs/*.test; do
