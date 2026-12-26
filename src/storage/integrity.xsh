@@ -30,6 +30,7 @@ type AutoRow = {root: Int, tbl_name: Str}
 type AutoDef = {name: Str, keys: List[schema.IndexKey], unique: Bool, root: Int, need_row: Bool}
 type PendingTable = {name: Str, root_page: Int, columns: List[schema.Column], body: ast.TableBody, rowid_alias: Int?, sql: Str, autos: List[AutoDef]}
 type PendingExplicit = {name: Str, tbl_name: Str, root_page: Int, unique: Bool, keys: List[schema.IndexKey], sql: Str}
+enum ScopedTarget { ScopedTable(schema.Table), ScopedView }
 
 pure to_db_error(error: Error) -> failure.DbError {
   match error {
@@ -767,8 +768,105 @@ proc problems_lines(state: Map[Str]) -> List[Str] {
   lines
 }
 
-proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool) -> Result[List[Str], Error] {
+pure is_schema_table_name(name: Str) -> Bool {
+  let lower = ascii_lower(name)
+  lower == "sqlite_schema" or lower == "sqlite_master"
+}
+
+proc raw_schema_view_named(snapshot: page.Snapshot, max_payload: Int, name: Str) -> Result[Bool, Error] {
   if snapshot.page_count == 0 {
+    return Ok(false)
+  }
+  let scanned = raw_scan_table_page(snapshot, 1, RawScan(visited: {}, rows: []), 1, max_payload)?
+  for entry in scanned.rows {
+    if entry.all_null {
+      return Err(failure.DbError.Corrupt(page: 1, message: "malformed schema row"))
+    }
+    let vals = match record.decode(entry.payload) {
+      Ok(values) => values,
+      Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: 1, message: message)) },
+      Err(error) => { return Err(error) },
+    }
+    if vals.len() == 5 {
+      let kind = match vals[0] {
+        value.SqlText(data) => decode_raw_text(data),
+        else => { return Err(failure.DbError.Corrupt(page: 1, message: "malformed schema row: type is not text")) },
+      }
+      if kind == "view" {
+        let obj_name = match vals[1] {
+          value.SqlText(data) => decode_raw_text(data),
+          else => { return Err(failure.DbError.Corrupt(page: 1, message: "malformed schema row: name is not text")) },
+        }
+        if same_text(obj_name, name) {
+          return Ok(true)
+        }
+      }
+    }
+  }
+  Ok(false)
+}
+
+proc find_scoped_target(tables: List[schema.Table], snapshot: page.Snapshot, max_payload: Int, name: Str) -> Result[ScopedTarget, Error] {
+  for candidate in tables {
+    if same_text(candidate.name, name) {
+      return Ok(ScopedTable(candidate))
+    }
+  }
+  if raw_schema_view_named(snapshot, max_payload, name)? {
+    return Ok(ScopedView)
+  }
+  Err(failure.DbError.Sql(message: "no such table: " + name))
+}
+
+proc walk_table_tree(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, quick: Bool, resolved: schema.Table) -> Result[Map[Str], Error] {
+  var current = state
+  if resolved.body.without_rowid {
+    var primary_root = false
+    for target in resolved.indexes {
+      if target.automatic and target.root_page == resolved.root_page {
+        primary_root = true
+        let key_parts = catalog.index_key_parts(resolved, target)?
+        current = walk_index(current, snapshot, page_count, max_payload, key_parts, resolved.root_page, index_root_bounds(), !quick, 1)?
+      }
+    }
+    if !primary_root {
+      return Err(failure.DbError.Corrupt(page: resolved.root_page, message: f"table {resolved.name} has no primary key index"))
+    }
+  } else {
+    current = walk_table(current, snapshot, page_count, max_payload, resolved.root_page, table_root_bounds(), 1)?
+  }
+  for target in resolved.indexes {
+    if target.automatic and target.root_page == resolved.root_page {
+      continue
+    }
+    let key_parts = catalog.index_key_parts(resolved, target)?
+    current = walk_index(current, snapshot, page_count, max_payload, key_parts, target.root_page, index_root_bounds(), !quick, 1)?
+  }
+  Ok(current)
+}
+
+proc capped_lines(state: Map[Str], max_errors: Int) -> List[Str] {
+  let lines = problems_lines(state)
+  if lines.len() == 0 {
+    let ok: List[Str] = ["ok"]
+    return ok
+  }
+  let count = if lines.len() < max_errors { lines.len() } else { max_errors }
+  var out: List[Str] = []
+  var index = 0
+  while index < count {
+    out += [lines[index]]
+    index += 1
+  }
+  out
+}
+
+proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool, target: Str?, max_errors_requested: Int) -> Result[List[Str], Error] {
+  let max_errors = if max_errors_requested > 0 { max_errors_requested } else { 100 }
+  if snapshot.page_count == 0 {
+    if target != null {
+      return Err(failure.DbError.Sql(message: "no such table: " + (target ?? "")))
+    }
     let empty: List[Str] = ["ok"]
     return Ok(empty)
   }
@@ -784,67 +882,60 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool)
   let page1 = source.read_page(snapshot, 1)?
   let freelist_trunk = raw_u32(page1, 32)
   let freelist_pages = raw_u32(page1, 36)
-  state = walk_table(state, snapshot, page_count, max_payload, 1, table_root_bounds(), 1)?
-  for resolved in tables {
-    if resolved.body.without_rowid {
-      var primary_root = false
-      for target in resolved.indexes {
-        if target.automatic and target.root_page == resolved.root_page {
-          primary_root = true
-          let key_parts = catalog.index_key_parts(resolved, target)?
-          state = walk_index(state, snapshot, page_count, max_payload, key_parts, resolved.root_page, index_root_bounds(), !quick, 1)?
-        }
-      }
-      if !primary_root {
-        return Err(failure.DbError.Corrupt(page: resolved.root_page, message: f"table {resolved.name} has no primary key index"))
-      }
-    } else {
-      state = walk_table(state, snapshot, page_count, max_payload, resolved.root_page, table_root_bounds(), 1)?
+  if target == null {
+    state = walk_table(state, snapshot, page_count, max_payload, 1, table_root_bounds(), 1)?
+    for resolved in tables {
+      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, resolved)?
     }
-    for target in resolved.indexes {
-      if target.automatic and target.root_page == resolved.root_page {
-        continue
-      }
-      let key_parts = catalog.index_key_parts(resolved, target)?
-      state = walk_index(state, snapshot, page_count, max_payload, key_parts, target.root_page, index_root_bounds(), !quick, 1)?
-    }
-  }
-  state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count)?
-  var unused = 0
-  for number in range(1, page_count + 1) {
-    let key = f"v{number}"
-    match state.get(key) {
-      Ok(_) => {}
-      Err(_) => {
-        unused += 1
-        if unused <= 100 {
-          state = with_problem(state, f"Page {number} is never used")
+    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count)?
+    var unused = 0
+    for number in range(1, page_count + 1) {
+      let key = f"v{number}"
+      match state.get(key) {
+        Ok(_) => {}
+        Err(_) => {
+          unused += 1
+          if unused <= 100 {
+            state = with_problem(state, f"Page {number} is never used")
+          }
         }
       }
     }
+    for resolved in tables {
+      state = check_table_content(state, snapshot, resolved, quick, max_payload)?
+    }
+    return Ok(capped_lines(state, max_errors))
   }
-  for resolved in tables {
-    state = check_table_content(state, snapshot, resolved, quick, max_payload)?
+  let wanted = target ?? ""
+  if is_schema_table_name(wanted) {
+    state = walk_table(state, snapshot, page_count, max_payload, 1, table_root_bounds(), 1)?
+    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count)?
+    return Ok(capped_lines(state, max_errors))
   }
-  let lines = problems_lines(state)
-  if lines.len() == 0 {
-    let ok: List[Str] = ["ok"]
-    return Ok(ok)
+  match find_scoped_target(tables, snapshot, schema_max, wanted)? {
+    ScopedView => {
+      let ok: List[Str] = ["ok"]
+      return Ok(ok)
+    },
+    ScopedTable(resolved) => {
+      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, resolved)?
+      state = check_table_content(state, snapshot, resolved, quick, max_payload)?
+      return Ok(capped_lines(state, max_errors))
+    },
   }
-  Ok(lines)
 }
 
-## Walks the whole database read-only and reports "ok" or a list of problems; every page is read at most once.
-export proc integrity_check(snapshot: page.Snapshot, limits: transaction.Limits) -> Result[List[Str], failure.DbError] {
-  match run_check(snapshot, limits, false) {
+## Walks the whole database read-only, or only the named table's trees, and reports "ok" or up to max_errors problems; every page is read at most once.
+export proc integrity_check(snapshot: page.Snapshot, limits: transaction.Limits, target: Str?, max_errors: Int) -> Result[List[Str], failure.DbError] {
+  match run_check(snapshot, limits, false, target, max_errors) {
     Ok(lines) => Ok(lines),
     Err(error) => Err(to_db_error(error))
   }
 }
 
-## Runs the structural walk, NOT NULL, CHECK and type checks without the index content cross-check.
-export proc quick_check(snapshot: page.Snapshot, limits: transaction.Limits) -> Result[List[Str], failure.DbError] {
-  match run_check(snapshot, limits, true) {
+## Runs the structural walk, NOT NULL, CHECK and type checks without the index content cross-check, optionally on only the named table's trees and limited to max_errors problem rows.
+export proc quick_check(snapshot: page.Snapshot, limits: transaction.Limits, target: Str?, max_errors: Int) -> Result[List[Str], failure.DbError] {
+  match run_check(snapshot, limits, true, target, max_errors) {
     Ok(lines) => Ok(lines),
     Err(error) => Err(to_db_error(error))
   }

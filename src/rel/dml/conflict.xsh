@@ -2227,21 +2227,8 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
   let target_name = if insert.alias != null { insert.alias ?? table.name } else { table.name }
   let upsert_scope = table_scope(table, target_name)
   let excluded_scope = table_scope(table, "excluded")
-  let compiled_upserts = match compile_upserts(insert.upserts, table, upsert_scope, excluded_scope, context) {
-    Ok(compiled) => compiled,
-    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
-  }
-  var return_plan: ReturnPlanOption = NoReturnPlan
-  var return_names: List[Str] = []
-  if insert.returning.len() > 0 {
-    let compiled_return = match compile_returning(table, check_scope, insert.returning) {
-      Ok(plan) => plan,
-      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
-    }
-    return_names = compiled_return.names
-    return_plan = HasReturnPlan(compiled_return)
-  }
   var source_rows: List[List[value.Value]] = []
+  var pending_cursor: conn.Cursor? = null
   var defaults_row = false
   match insert.source {
     ast.InsertDefaults => {
@@ -2281,12 +2268,30 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
           }
           return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Sql(message: f"table {table.name} has {expected} columns but {actual} values were supplied")))
         }
-        source_rows = match collect_value_rows(cursor.rows) {
-          Ok(rows) => rows,
-          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
-        }
+        pending_cursor = cursor
       }
     },
+  }
+  let compiled_upserts = match compile_upserts(insert.upserts, table, upsert_scope, excluded_scope, context) {
+    Ok(compiled) => compiled,
+    Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  var return_plan: ReturnPlanOption = NoReturnPlan
+  var return_names: List[Str] = []
+  if insert.returning.len() > 0 {
+    let compiled_return = match compile_returning(table, check_scope, insert.returning) {
+      Ok(plan) => plan,
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
+    return_names = compiled_return.names
+    return_plan = HasReturnPlan(compiled_return)
+  }
+  if pending_cursor != null {
+    let cursor = pending_cursor ?? conn.Cursor(columns: [], rows: materialized_rows([]))
+    source_rows = match collect_value_rows(cursor.rows) {
+      Ok(rows) => rows,
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
   }
   let before_insert = match trig.triggers_for(writable, cat, table.name, ast.Before, ast.OnInsert, limits) {
     Ok(found) => found,
