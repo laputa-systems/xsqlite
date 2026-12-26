@@ -69,7 +69,7 @@ wal-read	D	wal-format,locks,shm,shared-map	landed	src/io/wal_read.xsh,tests/io/w
 wal-write	D	wal-read,rollback	landed	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
 crash	D	file-engine,wal-write	pending	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
 backup	E	file-engine,wal-write,grammar-rest	pending	src/api/backup.xsh,tests/api/backup_reference.xsh	xsh tests/api/backup_reference.xsh
-replay	E	file-engine,triggers,pragma,census-traces	active	dev/replay/	xsh dev/replay/run.xsh
+replay	E	file-engine,triggers,pragma,census-traces	landed	dev/replay/	xsh dev/replay/run.xsh
 qualification	F	scope-freeze,linux,replay,crash,backup,fts-write,select-cte,select-window,foreign-keys,fn-json,fn-date,ddl-change	pending	conformance/receipts/	make qualify
 perf-baseline	coordinator	qualification	pending	bench/	make qualify
 perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
