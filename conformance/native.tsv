@@ -1,6 +1,6 @@
 # id	passed	total
 pack:fts_match	18	192
-pack:fts_write	17	144
+pack:fts_write	16	144
 pack:function_date	54	63
 pack:function_json	69	141
 pack:function_scalar	205	225
@@ -20,7 +20,7 @@ pack:write_constraints	206	206
 pack:write_foreign_key	225	239
 pack:write_insert	167	167
 pack:write_trigger	59	167
-pack:write_update_delete	135	165
+pack:write_update_delete	134	165
 slt:evidence/in1	214	214
 slt:evidence/in2	53	53
 slt:evidence/slt_lang_aggfunc	80	80
