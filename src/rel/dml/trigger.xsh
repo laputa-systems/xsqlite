@@ -466,6 +466,11 @@ proc eval_controlled_case(connection: conn.Connection, node: ast.CaseExpr, envir
         return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside a simple CASE is not supported"))
       }
     }
+    if rel_expr.contains_subquery(ast.Case(node)) {
+      let computed = query.evaluate_over_rows(connection, ast.Case(node), environment.scopes, [environment.rows], environment.parameters)?
+      let item = if computed.len() > 0 { computed[0] } else { value.SqlNull }
+      return Ok(EvalOperand(plain_operand(item)))
+    }
     let operand = rel_expr.evaluate(ast.Case(node), environment, dispatch_scalar, no_subquery)?
     return Ok(EvalOperand(operand))
   }
@@ -474,9 +479,13 @@ proc eval_controlled_case(connection: conn.Connection, node: ast.CaseExpr, envir
     if condition_flags.has_raise {
       return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside an expression is not supported"))
     }
-    let condition = rel_expr.evaluate(arm.condition, environment, dispatch_scalar, no_subquery)?
-    if arithmetic.truth_of(condition.value) == value.IsTrue {
-      return eval_controlled(connection, arm.result, environment)
+    match eval_controlled(connection, arm.condition, environment)? {
+      EvalSignal(signal) => { return Ok(EvalSignal(signal)) },
+      EvalOperand(condition) => {
+        if arithmetic.truth_of(condition.value) == value.IsTrue {
+          return eval_controlled(connection, arm.result, environment)
+        }
+      },
     }
   }
   let fallback = node.otherwise

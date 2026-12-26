@@ -157,7 +157,9 @@ pure check_scalar_arity(name: Str, lower: Str, argc: Int) -> Result[Unit, failur
     ok = argc == 2 or argc == 3
   } else if lower == "glob" {
     ok = argc == 2
-  } else if lower == "printf" or lower == "format" {
+  } else if lower == "printf" {
+    ok = true
+  } else if lower == "format" {
     ok = argc >= 1
   }
   if ok { Ok(()) } else { Err(wrong_arguments(name)) }

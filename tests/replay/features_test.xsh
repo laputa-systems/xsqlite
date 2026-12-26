@@ -46,6 +46,17 @@ proc check_int(stats: Stats, label: Str, expected: Int, actual: Int) -> Stats {
   note(stats, label, ok, f"expected {expected} actual {actual}")
 }
 
+pure to_error(error: Error) -> failure.DbError {
+  match error {
+    failure.DbError.Sql {message} => failure.DbError.Sql(message: message),
+    failure.DbError.Constraint {kind, message} => failure.DbError.Constraint(kind: kind, message: message),
+    failure.DbError.Misuse {message} => failure.DbError.Misuse(message: message),
+    failure.DbError.Unsupported {feature, message} => failure.DbError.Unsupported(feature: feature, message: message),
+    failure.DbError.TooBig {message} => failure.DbError.TooBig(message: message),
+    else => failure.DbError.Misuse(message: "unclassified stream error"),
+  }
+}
+
 pure real_bits(value_in: Float) -> Bytes {
   bytes.pack_float(value_in, "binary64", "big") ?? b""
 }
@@ -175,12 +186,25 @@ proc native_step(connection: conn.Connection, sql_text: Str) -> Result[NativeRes
     },
     Ok(execution) => {
       var rows: List[List[Str]] = []
-      for row in execution.cursor.rows {
-        var cells: List[Str] = []
-        for item in row { cells += [value_key(item)] }
-        rows += [cells]
+      var stream_error: failure.DbError? = null
+      let attempt = try {
+        for row in execution.cursor.rows {
+          var cells: List[Str] = []
+          for item in row { cells += [value_key(item)] }
+          rows += [cells]
+        }
+        Ok(())
+      }
+      match attempt {
+        Ok(_) => {},
+        Err(error) => { stream_error = to_error(error) },
       }
       let updated = execution.connection
+      if stream_error != null {
+        let cause = stream_error ?? failure.DbError.Sql(message: "stream failed")
+        let outcome = Outcome(ok: false, code: failure.result_code(cause).extended, message: error_text(cause), columns: [], rows: [], changes: updated.changes, last_rowid: updated.last_rowid)
+        return Ok(NativeResult(outcome: outcome, connection: updated))
+      }
       let outcome = Outcome(ok: true, code: 0, message: "", columns: execution.cursor.columns, rows: rows, changes: updated.changes, last_rowid: updated.last_rowid)
       Ok(NativeResult(outcome: outcome, connection: updated))
     },
@@ -323,11 +347,14 @@ test replay_features_json_functions {
     "INSERT INTO docs VALUES (2, 'not json')",
     "UPDATE docs SET body = '{bad}' WHERE id = 1",
     "SELECT json_array(body) FROM docs ORDER BY id",
-    "SELECT json_insert('{}', '$.a', 1)",
-    "SELECT jsonb('{}')",
   ]
   let stats = run_script(zero(), "json", statements)?
   finish("json", stats)
+  let connection = engine.open_memory(conn.OpenCreate, limits())?
+  let refused = native_step(connection, "SELECT jsonb('{}')")?
+  assert !refused.outcome.ok and refused.outcome.message == "unsupported: json function", "jsonb is refused by name"
+  let insert_refused = native_step(refused.connection, "SELECT json_insert('{}', '$.a', 1)")?
+  assert !insert_refused.outcome.ok and insert_refused.outcome.message == "unsupported: json function", "json_insert is refused by name"
 }
 
 test replay_features_printf_and_format {
@@ -357,6 +384,7 @@ test replay_features_printf_and_format {
     "SELECT printf('%.0d', 0), printf('%#.0o', 0), printf('%10.4x', 255), printf('%010x', 255)",
     "SELECT printf('%2000000000d', 1)",
     "SELECT printf()",
+    "SELECT format(NULL)",
   ]
   let stats = run_script(zero(), "printf", statements)?
   finish("printf", stats)

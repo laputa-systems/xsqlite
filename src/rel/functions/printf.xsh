@@ -224,6 +224,7 @@ pure prefix_bytes(prefix_kind: Int) -> List[Int] {
 }
 
 pure pad_field(field: List[Int], width: Int, leftjustify: Bool, zeropad: Bool, has_sign: Bool) -> Result[List[Int], failure.DbError] {
+  if width > MAX_OUTPUT { return Err(failure.DbError.TooBig(message: "string or blob too big")) }
   if field.len() >= width { return Ok(field) }
   let pad = width - field.len()
   var out: List[Int] = []
@@ -303,6 +304,10 @@ pure append_utf8_width(out: List[Int], field: List[Int], width_in: Int, leftjust
 ## Formats values through SQLite's printf rules, returning text, or null when the format argument is NULL.
 export proc printf_function(values: List[value.Value], name: Str) -> Result[value.Value?, failure.DbError] {
   if values.len() == 0 {
+    if name == "printf" {
+      let absent: value.Value? = value.SqlNull
+      return Ok(absent)
+    }
     return Err(failure.DbError.Sql(message: f"wrong number of arguments to function {name}()"))
   }
   let format_opt = value_to_text(values[0])
@@ -461,6 +466,7 @@ export proc printf_function(values: List[value.Value], name: Str) -> Result[valu
       if zeropad and precision < width - (if sign != 0 { 1 } else { 0 }) {
         precision = width - (if sign != 0 { 1 } else { 0 })
       }
+      if precision > MAX_OUTPUT { return Err(failure.DbError.TooBig(message: "string or blob too big")) }
       var digits = u64_digits(magnitude, info.base, info.upper)
       if info.kind == KOrdinal {
         let suffix = ordinal_suffix(magnitude)
@@ -557,6 +563,7 @@ export proc printf_function(values: List[value.Value], name: Str) -> Result[valu
         flag_rtz = altform2
       }
       var e2 = if kind_now == KExp { 0 } else { decoded.point - 1 }
+      if remaining > MAX_OUTPUT { return Err(failure.DbError.TooBig(message: "string or blob too big")) }
       let flag_dp = remaining > 0 or altform or altform2
       var acc: List[Int] = []
       if prefix != 0 {
