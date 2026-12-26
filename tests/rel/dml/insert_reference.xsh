@@ -9,7 +9,7 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
-use src.rel.dml.insert as ins
+use src.api.engine as engine
 use src.sql.parser
 use src.storage.space
 use src.storage.tree.source
@@ -233,12 +233,14 @@ proc oracle_step(odb, sql_text: Str, has_returning: Bool, parameters: List[value
   }
 }
 
-proc native_step(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[NativeStep] {
-  match ins.run_insert(connection, insert, parameters) {
-    Err(error) => {
-      let code = failure.result_code(error).extended
-      let result = StepResult(ok: false, code: code, message: native_message(error), fields: [], columns: [], rows: [])
-      Ok(NativeStep(result: result, connection: connection))
+proc native_step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[NativeStep] {
+  match engine.step(connection, parsed, parameters) {
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause: error} => {
+        let code = failure.result_code(error).extended
+        let result = StepResult(ok: false, code: code, message: native_message(error), fields: [], columns: [], rows: [])
+        Ok(NativeStep(result: result, connection: next))
+      }
     },
     Ok(execution) => {
       var rows: List[List[Str]] = []
@@ -280,7 +282,7 @@ proc compare_statement(stats_in: Stats, label: Str, odb, connection: conn.Connec
   let parsed = parse_insert(sql_text)?
   let has_returning = parsed.insert.returning.len() > 0
   let oracle = oracle_step(odb, sql_text, has_returning, parameters)?
-  let native = native_step(connection, parsed.insert, parameters)?
+  let native = native_step(connection, parsed.parsed, parameters)?
   let left = oracle
   let right = native.result
   stats = note_bool(stats, label + " outcome " + sql_text, left.ok == right.ok, f"ok={left.ok}", f"ok={right.ok}")
@@ -315,11 +317,18 @@ proc count_refusal(stats_in: Stats) -> Stats {
   Stats(scenarios: stats_in.scenarios, comparisons: stats_in.comparisons, disagreements: stats_in.disagreements, reported: stats_in.reported, refusals: stats_in.refusals + 1, negative_checks: stats_in.negative_checks)
 }
 
+proc statement_failure_cause(failed: engine.StatementFailure) -> failure.DbError {
+  match failed {
+    engine.StatementFailure.Failed {connection: _, cause} => cause,
+  }
+}
+
 proc check_refusal(stats_in: Stats, label: Str, connection: conn.Connection, saved_pages: Bytes, sql_text: Str, feature: Str, message_part: Str) -> Result[RefusalReturn] {
   var stats = note_scenario(stats_in)
   let parsed = parse_insert(sql_text)?
-  match ins.run_insert(connection, parsed.insert, []) {
-    Err(error) => {
+  match engine.step(connection, parsed.parsed, []) {
+    Err(failed) => {
+      let error = statement_failure_cause(failed)
       match error {
         failure.DbError.Unsupported {feature: actual_feature, message} => {
           stats = check_text(stats, label + " feature " + sql_text, feature, actual_feature)
@@ -962,23 +971,33 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     "CREATE TABLE rnn(a INT NOT NULL ON CONFLICT REPLACE)",
   ]
   let connection = native_schema(ddl, 4096)?
-  let saved = snapshot_pages(connection.snapshot)?
-  var c = connection
-  var s = saved
+  var odb_supported_path = dir / "supported_oracle.db"
+  let _ = odb_supported_path.remove()
+  let odb_supported = sqlite.open(odb_supported_path)?
+  for sql_text in ddl {
+    let _ = odb_supported.execute(sql_text)?
+  }
+  let supported = [
+    "INSERT OR IGNORE INTO r(a) VALUES(1)",
+    "INSERT OR REPLACE INTO r(a) VALUES(1)",
+    "INSERT OR ABORT INTO r(a) VALUES(1)",
+    "INSERT OR FAIL INTO r(a) VALUES(2)",
+    "INSERT OR ROLLBACK INTO r(a) VALUES(3)",
+    "REPLACE INTO r(a) VALUES(1)",
+    "INSERT INTO r(a) VALUES(1) ON CONFLICT DO NOTHING",
+    "INSERT INTO r(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET b = 'y'",
+    "INSERT INTO rc(a,b) VALUES(1,2)",
+    "INSERT INTO rk(a,b) VALUES(1,2)",
+    "INSERT INTO rpk(a,b) VALUES(1,'x')",
+    "INSERT INTO rnn(a) VALUES(1)",
+  ]
+  let ran_supported = run_statements(stats, "supported", odb_supported, connection, supported)?
+  stats = ran_supported.stats
+  let _ = odb_supported.close()?
+  var c = ran_supported.connection
+  var s = snapshot_pages(c.snapshot)?
   let refusals = [
-    RefusalCase(sql: "INSERT OR IGNORE INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR IGNORE"),
-    RefusalCase(sql: "INSERT OR REPLACE INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR REPLACE"),
-    RefusalCase(sql: "INSERT OR ABORT INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR ABORT"),
-    RefusalCase(sql: "INSERT OR FAIL INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR FAIL"),
-    RefusalCase(sql: "INSERT OR ROLLBACK INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR ROLLBACK"),
-    RefusalCase(sql: "REPLACE INTO r(a) VALUES(1)", feature: "conflict clause", part: "OR REPLACE"),
-    RefusalCase(sql: "INSERT INTO r(a) VALUES(1) ON CONFLICT DO NOTHING", feature: "upsert", part: "DO NOTHING"),
-    RefusalCase(sql: "INSERT INTO r(a) VALUES(1) ON CONFLICT(a) DO UPDATE SET b = 'y'", feature: "upsert", part: "DO UPDATE"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS a) INSERT INTO r(a) SELECT a FROM c", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "INSERT INTO rc(a,b) VALUES(1,2)", feature: "conflict clause", part: "IGNORE"),
-    RefusalCase(sql: "INSERT INTO rk(a,b) VALUES(1,2)", feature: "conflict clause", part: "REPLACE"),
-    RefusalCase(sql: "INSERT INTO rpk(a,b) VALUES(1,'x')", feature: "conflict clause", part: "FAIL"),
-    RefusalCase(sql: "INSERT INTO rnn(a) VALUES(1)", feature: "conflict clause", part: "REPLACE"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING count(*)", feature: "aggregate function", part: "count"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING row_number() OVER ()", feature: "window function", part: "row_number"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING json(1)", feature: "json function", part: "json"),
@@ -1088,14 +1107,14 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     "INSERT INTO v VALUES(5,50)",
     "INSERT INTO ck_rowid VALUES(2, 6)",
     "INSERT INTO ck_rowid VALUES(-1, 0)",
+    "INSERT INTO trig VALUES(1,1)",
+    "INSERT INTO v2 VALUES(6,60)",
   ]
   let ran = run_statements(stats, "built", odb, connection, statements)?
   stats = ran.stats
   connection = ran.connection
   var saved = snapshot_pages(connection.snapshot)?
   let refusals = [
-    RefusalCase(sql: "INSERT INTO trig VALUES(1,1)", feature: "trigger", part: "trig_ai"),
-    RefusalCase(sql: "INSERT INTO v2 VALUES(6,60)", feature: "trigger", part: "v2_ins"),
     RefusalCase(sql: "INSERT INTO pidx VALUES(1,2)", feature: "partial index", part: "partial"),
     RefusalCase(sql: "INSERT INTO eidx VALUES(1,2)", feature: "expression index", part: "expression"),
     RefusalCase(sql: "INSERT INTO gen VALUES(1,2)", feature: "generated column", part: "generated"),
@@ -1401,7 +1420,7 @@ proc scenario_random(stats_in: Stats, dir: Path) -> Result[Stats] {
 
 proc native_step_sql(connection: conn.Connection, sql_text: Str) -> Result[NativeStep] {
   let parsed = parse_insert(sql_text)?
-  native_step(connection, parsed.insert, [])
+  native_step(connection, parsed.parsed, [])
 }
 
 proc scenario_random_rowid(stats_in: Stats, dir: Path) -> Result[Stats] {

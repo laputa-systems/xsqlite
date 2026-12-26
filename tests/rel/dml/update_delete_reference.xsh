@@ -8,7 +8,7 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
-use src.rel.dml.update_delete as dml
+use src.api.engine as engine
 use src.sql.parser
 use src.storage.tree.source
 use sqlite
@@ -236,19 +236,34 @@ proc oracle_step(odb, sql_text: Str, has_returning: Bool, parameters: List[value
   }
 }
 
-proc native_dispatch(connection: conn.Connection, prepared: Prepared, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+pure prepared_parsed(prepared: Prepared) -> ast.Parsed {
   match prepared {
-    PreparedUpdate(update) => dml.run_update(connection, update, parameters),
-    PreparedDelete(deletion) => dml.run_delete(connection, deletion, parameters),
+    PreparedUpdate(update) => ast.Parsed(statement: ast.UpdateRows(update), text: "", parameter_names: [], tail: ""),
+    PreparedDelete(deletion) => ast.Parsed(statement: ast.DeleteRows(deletion), text: "", parameter_names: [], tail: ""),
+  }
+}
+
+proc statement_failure_cause(failed: engine.StatementFailure) -> failure.DbError {
+  match failed {
+    engine.StatementFailure.Failed {connection: _, cause} => cause,
+  }
+}
+
+proc refusal_error(connection: conn.Connection, prepared: Prepared, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  match engine.step(connection, prepared_parsed(prepared), parameters) {
+    Ok(execution) => Ok(execution),
+    Err(failed) => Err(statement_failure_cause(failed)),
   }
 }
 
 proc native_step(connection: conn.Connection, prepared: Prepared, parameters: List[value.Value]) -> Result[NativeStep] {
-  match native_dispatch(connection, prepared, parameters) {
-    Err(error) => {
-      let code = failure.result_code(error).extended
-      let result = StepResult(ok: false, code: code, message: native_message(error), fields: [], columns: [], rows: [])
-      Ok(NativeStep(result: result, connection: connection))
+  match engine.step(connection, prepared_parsed(prepared), parameters) {
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause: error} => {
+        let code = failure.result_code(error).extended
+        let result = StepResult(ok: false, code: code, message: native_message(error), fields: [], columns: [], rows: [])
+        Ok(NativeStep(result: result, connection: next))
+      }
     },
     Ok(execution) => {
       var rows: List[List[Str]] = []
@@ -361,7 +376,7 @@ proc count_refusal(stats_in: Stats) -> Stats {
 proc check_refusal(stats_in: Stats, label: Str, connection: conn.Connection, saved_pages: Bytes, sql_text: Str, feature: Str, message_part: Str) -> Result[RefusalReturn] {
   var stats = note_scenario(stats_in)
   let prepared = parse_prepared(sql_text)?
-  match native_dispatch(connection, prepared, []) {
+  match refusal_error(connection, prepared, []) {
     Err(error) => {
       match error {
         failure.DbError.Unsupported {feature: actual_feature, message} => {
@@ -887,6 +902,9 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     "CREATE TABLE rc(a INT UNIQUE ON CONFLICT IGNORE, b INT NOT NULL ON CONFLICT REPLACE)",
     "CREATE TABLE rpk(a INTEGER PRIMARY KEY ON CONFLICT FAIL, b TEXT UNIQUE ON CONFLICT ABORT)",
     "CREATE TABLE rkey(a INT, b INT, UNIQUE(a) ON CONFLICT ROLLBACK)",
+    "INSERT INTO rc VALUES(1, 10), (2, 20)",
+    "INSERT INTO rpk VALUES(1, 'x'), (2, 'y')",
+    "INSERT INTO rkey VALUES(1, 10), (2, 20)",
     "CREATE TABLE partial(id INTEGER PRIMARY KEY, a INT, b INT)",
     "CREATE INDEX partial_a ON partial(a) WHERE a IS NOT NULL",
     "CREATE TABLE expr_idx(id INTEGER PRIMARY KEY, a INT, b INT)",
@@ -927,15 +945,26 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   let compare_statements = [
     "UPDATE trig_ins SET x = x + 1 WHERE id = 1",
     "DELETE FROM trig_ins WHERE id = 1",
+    "UPDATE trig_upd_only SET x = 1",
     "DELETE FROM trig_upd_only WHERE id = 1",
     "UPDATE trig_del_other SET x = x + 1 WHERE id = 1",
+    "UPDATE OR IGNORE base SET a = 1 WHERE id = 1",
+    "UPDATE OR REPLACE base SET a = 1 WHERE id = 1",
+    "UPDATE OR ABORT base SET a = 1 WHERE id = 1",
+    "UPDATE OR FAIL base SET a = 1 WHERE id = 1",
+    "UPDATE OR ROLLBACK base SET a = 1 WHERE id = 1",
+    "UPDATE rc SET a = 1 WHERE 1",
+    "UPDATE rpk SET a = 1 WHERE 1",
+    "UPDATE rkey SET a = 1 WHERE 1",
     "UPDATE vplain SET a = 1",
     "DELETE FROM vplain",
+    "UPDATE vupd SET a = 1",
     "DELETE FROM vupd",
     "UPDATE vdel SET a = 1",
     "UPDATE parent SET name = 'p1x' WHERE id = 1",
     "UPDATE refchild SET p = 1 WHERE id = 1",
     "DELETE FROM colref WHERE id = 1",
+    "UPDATE trig_t SET x = 1",
     "DELETE FROM trig_t",
     "DELETE FROM trig_del_other",
     "DELETE FROM vdel",
@@ -945,19 +974,8 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   var c = ran.connection
   var saved = snapshot_pages(c.snapshot)?
   let refusals = [
-    RefusalCase(sql: "UPDATE OR IGNORE base SET a = 1 WHERE id = 1", feature: "conflict clause", part: "UPDATE OR IGNORE"),
-    RefusalCase(sql: "UPDATE OR REPLACE base SET a = 1 WHERE id = 1", feature: "conflict clause", part: "UPDATE OR REPLACE"),
-    RefusalCase(sql: "UPDATE OR ABORT base SET a = 1 WHERE id = 1", feature: "conflict clause", part: "UPDATE OR ABORT"),
-    RefusalCase(sql: "UPDATE OR FAIL base SET a = 1 WHERE id = 1", feature: "conflict clause", part: "UPDATE OR FAIL"),
-    RefusalCase(sql: "UPDATE OR ROLLBACK base SET a = 1 WHERE id = 1", feature: "conflict clause", part: "UPDATE OR ROLLBACK"),
-    RefusalCase(sql: "UPDATE rc SET a = 1 WHERE 1", feature: "conflict clause", part: "UNIQUE ON CONFLICT IGNORE"),
-    RefusalCase(sql: "UPDATE rpk SET a = 1 WHERE 1", feature: "conflict clause", part: "PRIMARY KEY ON CONFLICT FAIL"),
-    RefusalCase(sql: "UPDATE rkey SET a = 1 WHERE 1", feature: "conflict clause", part: "ON CONFLICT ROLLBACK"),
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) DELETE FROM base", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "UPDATE trig_t SET x = 1", feature: "trigger", part: "trig_u"),
-    RefusalCase(sql: "UPDATE trig_upd_only SET x = 1", feature: "trigger", part: "trig_upd_only_u"),
-    RefusalCase(sql: "UPDATE vupd SET a = 1", feature: "trigger", part: "vupd_u"),
     RefusalCase(sql: "UPDATE partial SET a = 1", feature: "partial index", part: "partial"),
     RefusalCase(sql: "DELETE FROM partial", feature: "partial index", part: "partial"),
     RefusalCase(sql: "UPDATE expr_idx SET a = 1", feature: "expression index", part: "expression"),
