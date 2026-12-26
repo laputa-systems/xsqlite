@@ -869,7 +869,7 @@ type TxPair = {connection: conn.Connection}
 
 proc begin_tx(odb, connection: conn.Connection) -> Result[TxPair] {
   let _ = odb.execute("BEGIN")?
-  let frame = conn.SavepointFrame(name: "", snapshot: connection.snapshot, schema: connection.schema)
+  let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
   var next = connection
   next.state = transaction.ReadTransaction
   next.savepoints = [frame]
@@ -1133,11 +1133,6 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "UPDATE gen SET a = 1", feature: "generated column", part: "generated"),
     RefusalCase(sql: "INSERT INTO ft VALUES('x')", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "UPDATE ft SET x = 'y'", feature: "virtual table", part: "virtual table"),
-    RefusalCase(sql: "INSERT INTO trig_ins VALUES(2,20)", feature: "trigger", part: "trig_ins_i"),
-    RefusalCase(sql: "INSERT INTO trig_ins VALUES(1,20) ON CONFLICT(id) DO NOTHING", feature: "trigger", part: "trig_ins_i"),
-    RefusalCase(sql: "UPDATE trig_upd SET x = 20", feature: "trigger", part: "trig_upd_u"),
-    RefusalCase(sql: "UPDATE OR IGNORE trig_upd SET x = 20", feature: "trigger", part: "trig_upd_u"),
-    RefusalCase(sql: "INSERT INTO trig_upd VALUES(1,20) ON CONFLICT(id) DO UPDATE SET x = excluded.x", feature: "trigger", part: "trig_upd_u"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS a) INSERT INTO base(a) SELECT a FROM c", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "INSERT INTO base(a) VALUES(1) ON CONFLICT(id) DO UPDATE SET a = (SELECT 1)", feature: "subquery", part: "subqueries"),
@@ -1151,6 +1146,18 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     stats = refused.stats
     connection = refused.connection
     saved = snapshot_pages(connection.snapshot)?
+  }
+  let trigger_statements = [
+    "INSERT INTO trig_ins VALUES(2,20)",
+    "INSERT INTO trig_ins VALUES(1,20) ON CONFLICT(id) DO NOTHING",
+    "UPDATE trig_upd SET x = 20",
+    "UPDATE OR IGNORE trig_upd SET x = 20",
+    "INSERT INTO trig_upd VALUES(1,20) ON CONFLICT(id) DO UPDATE SET x = excluded.x",
+  ]
+  for sql_text in trigger_statements {
+    let step = compare_statement(stats, "ref trig", odb, connection, sql_text, [])?
+    stats = step.stats
+    connection = step.connection
   }
   let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
   let _ = odb.execute("PRAGMA foreign_keys=ON")?

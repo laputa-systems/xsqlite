@@ -8,8 +8,8 @@ use src.contracts.value
 ## How a database is opened.
 export enum OpenMode { OpenReadOnly, OpenReadWrite, OpenCreate }
 
-## A named savepoint and the state it restores.
-export type SavepointFrame = {name: Str, snapshot: page.Snapshot, schema: schema.Schema}
+## A savepoint and the state it restores. base marks the frame an explicit BEGIN created, which no name addresses.
+export type SavepointFrame = {name: Str, base: Bool, snapshot: page.Snapshot, schema: schema.Schema}
 
 ## Logical state of one connection between statements. It holds no lock or descriptor; those belong to session.Session, which procedures take separately.
 ## An operation that changes state returns the next value; the caller drops the old one.

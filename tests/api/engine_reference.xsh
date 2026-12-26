@@ -217,7 +217,10 @@ proc oracle_step(odb, parsed: ast.Parsed, sql_text: Str, parameters: List[value.
         let rows = keys_from_sqlite_rows(answer.rows)
         Ok(StepResult(ok: true, code: 0, message: "", columns: answer.columns, rows: rows, changes: fields[0], last_rowid: fields[1], total_changes: fields[2]))
       },
-      Err(error) => Ok(StepResult(ok: false, code: oracle_error_code(error.message), message: oracle_error_message(error.message), columns: [], rows: [], changes: 0, last_rowid: 0, total_changes: 0))
+      Err(error) => {
+        let fields = oracle_fields(odb)?
+        Ok(StepResult(ok: false, code: oracle_error_code(error.message), message: oracle_error_message(error.message), columns: [], rows: [], changes: fields[0], last_rowid: fields[1], total_changes: fields[2]))
+      }
     }
   } else {
     match odb.execute(sql_text, binds) {
@@ -225,7 +228,10 @@ proc oracle_step(odb, parsed: ast.Parsed, sql_text: Str, parameters: List[value.
         let fields = oracle_fields(odb)?
         Ok(StepResult(ok: true, code: 0, message: "", columns: [], rows: [], changes: fields[0], last_rowid: fields[1], total_changes: fields[2]))
       },
-      Err(error) => Ok(StepResult(ok: false, code: oracle_error_code(error.message), message: oracle_error_message(error.message), columns: [], rows: [], changes: 0, last_rowid: 0, total_changes: 0))
+      Err(error) => {
+        let fields = oracle_fields(odb)?
+        Ok(StepResult(ok: false, code: oracle_error_code(error.message), message: oracle_error_message(error.message), columns: [], rows: [], changes: fields[0], last_rowid: fields[1], total_changes: fields[2]))
+      }
     }
   }
 }
@@ -235,8 +241,14 @@ pure failure_result(error: failure.DbError) -> StepResult {
 }
 
 proc native_step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[NativeStep] {
-  match engine.execute(connection, parsed, parameters) {
-    Err(error) => Ok(NativeStep(result: failure_result(error), connection: connection)),
+  match engine.step(connection, parsed, parameters) {
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause} => {
+        let base = failure_result(cause)
+        let result = StepResult(ok: false, code: base.code, message: base.message, columns: [], rows: [], changes: next.changes, last_rowid: next.last_rowid, total_changes: next.total_changes)
+        Ok(NativeStep(result: result, connection: next))
+      }
+    },
     Ok(execution) => {
       var rows: List[List[Str]] = []
       let attempt = try {
@@ -326,13 +338,11 @@ proc compare_step(stats_in: Stats, label: Str, odb, connection: conn.Connection,
   } else if !left.ok and !right.ok {
     stats = check_int(stats, label + " error code " + item.sql, left.code, right.code)
     stats = check_text(stats, label + " error message " + item.sql, left.message, right.message)
+    stats = check_int(stats, label + " error changes " + item.sql, left.changes, right.changes)
+    stats = check_int(stats, label + " error last_rowid " + item.sql, left.last_rowid, right.last_rowid)
+    stats = check_int(stats, label + " error total_changes " + item.sql, left.total_changes, right.total_changes)
   }
-  let next_connection = if right.ok {
-    native.connection
-  } else {
-    engine.failed_statement(connection, parsed.statement)
-  }
-  Ok(PairOutcome(stats: stats, connection: next_connection))
+  Ok(PairOutcome(stats: stats, connection: native.connection))
 }
 
 proc run_sequence(stats_in: Stats, connection_in: conn.Connection, odb, prefix: Str, items: List[SqlCase]) -> Result[PairOutcome] {
@@ -519,16 +529,21 @@ proc check_atomicity(stats_in: Stats, connection: conn.Connection) -> Result[Pai
     return Err(failure.DbError.Sql(message: "atomicity statement did not parse"))
   }
   let parsed = parsed_result ?? ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
-  let attempted = engine.execute(connection, parsed, [])
+  let attempted = engine.step(connection, parsed, [])
   var refused = false
+  var failed_connection = connection
   match attempted {
-    Err(_) => { refused = true },
+    Err(failed) => {
+      refused = true
+      match failed {
+        engine.StatementFailure.Failed {connection: next, cause: ignored} => { failed_connection = next },
+      }
+    },
     Ok(_) => {}
   }
   stats = note_bool(stats, "atomicity duplicate refused", refused, "error", "no error")
   let after = snapshot_pages(connection.snapshot)?
   stats = note_bool(stats, "atomicity page image unchanged", before == after, "same", "changed")
-  let failed_connection = engine.failed_statement(connection, parsed.statement)
   stats = check_int(stats, "atomicity changes reset", 0, failed_connection.changes)
   stats = check_int(stats, "atomicity last_rowid kept", connection.last_rowid, failed_connection.last_rowid)
   stats = check_int(stats, "atomicity total_changes kept", connection.total_changes, failed_connection.total_changes)
@@ -640,6 +655,58 @@ proc check_negative_control(stats_in: Stats) -> Stats {
   stats
 }
 
+proc extended_cases() -> List[SqlCase] {
+  var cases: List[SqlCase] = []
+  cases += [SqlCase(sql: "CREATE TABLE p(id INTEGER PRIMARY KEY, v TEXT)", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id) DEFERRABLE INITIALLY DEFERRED)", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE ci(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO p VALUES(50, 'fifty'), (99, 'ninety-nine')", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO ci VALUES(1, 777), (2, 888)", params: [])]
+  cases += [SqlCase(sql: "SELECT last_insert_rowid(), changes(), total_changes()", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO ci VALUES(3, 99)", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO ci VALUES(4, 555)", params: [])]
+  cases += [SqlCase(sql: "SELECT last_insert_rowid(), changes()", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(1, 99)", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(2, 4321)", params: [])]
+  cases += [SqlCase(sql: "SELECT changes(), total_changes()", params: [])]
+  cases += [SqlCase(sql: "SAVEPOINT s1", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(3, 4321)", params: [])]
+  cases += [SqlCase(sql: "RELEASE s1", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK TO s1", params: [])]
+  cases += [SqlCase(sql: "RELEASE s1", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM c", params: [])]
+  cases += [SqlCase(sql: "BEGIN", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(4, 4321)", params: [])]
+  cases += [SqlCase(sql: "COMMIT", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM c", params: [])]
+  cases += [SqlCase(sql: "SAVEPOINT MixedCase", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(5, 99)", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK TO mixedcase", params: [])]
+  cases += [SqlCase(sql: "RELEASE MIXEDCASE", params: [])]
+  cases += [SqlCase(sql: "SAVEPOINT \"\"", params: [])]
+  cases += [SqlCase(sql: "RELEASE \"\"", params: [])]
+  cases += [SqlCase(sql: "BEGIN", params: [])]
+  cases += [SqlCase(sql: "RELEASE \"\"", params: [])]
+  cases += [SqlCase(sql: "ROLLBACK", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM c", params: [])]
+  cases += [SqlCase(sql: "PRAGMA query_only = ON", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(6, 99)", params: [])]
+  cases += [SqlCase(sql: "UPDATE c SET id = 7 WHERE id = 1", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM c WHERE id = 1", params: [])]
+  cases += [SqlCase(sql: "CREATE TABLE q(x)", params: [])]
+  cases += [SqlCase(sql: "PRAGMA query_only = OFF", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM c", params: [])]
+  cases += [SqlCase(sql: "INSERT INTO c VALUES(6, 99)", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM missing_table", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM c WHERE nope = 1", params: [])]
+  cases += [SqlCase(sql: "SELECT changes()", params: [])]
+  cases += [SqlCase(sql: "DELETE FROM p WHERE id = 99", params: [])]
+  cases += [SqlCase(sql: "SELECT changes(), last_insert_rowid()", params: [])]
+  cases += [SqlCase(sql: "SELECT count(*) FROM c", params: [])]
+  cases
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
@@ -668,6 +735,12 @@ proc main() {
   let readonly = check_readonly(stats, connection)?
   stats = readonly.stats
   connection = readonly.connection
+  var extended_connection = engine.open_memory(conn.OpenCreate, limits())?
+  let edb = sqlite.memory()?
+  let extended = run_sequence(stats, extended_connection, edb, "extended", extended_cases())?
+  stats = extended.stats
+  extended_connection = extended.connection
+  let _ = edb.close()?
   let verified = verify_snapshot(stats, connection, dir)?
   stats = verified.stats
   connection = verified.connection

@@ -1,0 +1,11 @@
+/src/.work/tools/xsh tests/storage/interop.xsh
+interop page_size=512 rows=9 indexes=3 freelist=1+14 rebuilt_page=2 ok
+interop page_size=1024 rows=9 indexes=3 freelist=1+14 rebuilt_page=2 ok
+interop page_size=4096 rows=9 indexes=3 freelist=1+14 rebuilt_page=2 ok
+interop page_size=65536 rows=9 indexes=3 freelist=1+14 rebuilt_page=2 ok
+err: fs-root: could not remove temporary root: Function not implemented (os error 38)
+executable: /src/.work/tools/xsh
+at /src/tests/storage/interop.xsh:469:1-469:14
+call path:
+  1. proc main at /src/tests/storage/interop.xsh:1:1-1:1
+make: *** [Makefile:15: interop] Error 3

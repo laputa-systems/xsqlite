@@ -1,0 +1,20 @@
+commit	7ceefc819ac82a5adc02559baacd673fc51fe868
+platform	linux/arm64
+arch	aarch64
+host_arch	arm64
+emulated	no
+image	alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+distribution	Alpine 3.20.10
+libc	musl libc (aarch64) Version 1.2.5
+kernel	7.3.7
+xsh_sha256	3a311dfcb9b05eea4b2f2f5e768c04b29387ba86a9e2fe4155f31081cd673a19
+xsht_sha256	ce65ffbe2d63b51b0f6b024bb8ea1069cf19874393e4539469a0b3149b0d8ba9
+xsh_version	xsh 0.0.1 (375bafb2724aec366a0239b931fe727b291d627f)
+xsht_version	xsht 0.0.1 (375bafb2724aec366a0239b931fe727b291d627f)
+compiler	gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309
+result	pass
+check_check	pass 2 s
+check_interop	pass 139 s
+check_differential	pass 20 s
+check_controls	pass 38 s
+check_conformance	pass 1 s
