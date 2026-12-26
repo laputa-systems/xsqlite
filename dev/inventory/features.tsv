@@ -30,7 +30,7 @@ api-result-blob	0		yes	required	used by a consumer not listed here
 api-return-arrays	0		yes	conditional	seen only in tests or as driver convenience
 api-row-values	0		no	required	result rows with typed values required
 api-rows-read-written	1	stats	no	conditional	Cloudflare DO cursor rowsRead/rowsWritten telemetry; engine may expose statistics but not required for SQL correctness
-api-schema-inspection	1		no	required	sqlite_schema/sqlite_master inspection used for schema validation and introspection
+api-schema-inspection	1		yes	required	sqlite_schema/sqlite_master inspection used for schema validation and introspection; used at runtime by a consumer not listed here
 api-transaction	6	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
 api-transaction-control	0		no	required	explicit begin/commit/rollback/savepoint control required
 api-transaction-sync	1	stats	no	conditional	stats Cloudflare DO transactionSync wrapper; engine explicit transaction API covers semantics
@@ -110,7 +110,7 @@ fn-cume_dist	0		no	conditional	zero uses window function
 fn-date	0		no	conditional	zero uses
 fn-datetime	19	laputa	no	required	used by laputa
 fn-dense_rank	0		no	conditional	zero uses window function
-fn-distinct-aggregate	0		no	required	used at runtime by stats; tinysentry scripts/receipts.xsh verification query uses count(DISTINCT id)
+fn-distinct-aggregate	0		yes	required	used at runtime by stats; tinysentry scripts/receipts.xsh verification query uses count(DISTINCT id); used at runtime by a consumer not listed here
 fn-exp	0		no	conditional	zero uses
 fn-first_value	0		no	conditional	zero uses window function
 fn-floor	0		no	conditional	zero uses
@@ -217,7 +217,7 @@ in-subquery	44	laputa,stats	yes	required	used by laputa,stats; used by a consume
 index	78	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
 insert	213	boxes,laputa,stats,tinysentry	yes	required	used by boxes,laputa,stats,tinysentry; used by a consumer not listed here
 insert-or-ignore	12	stats	yes	required	used by stats; used by a consumer not listed here
-insert-or-replace	7	laputa,stats	no	required	used by laputa,stats
+insert-or-replace	7	laputa,stats	yes	required	used by laputa,stats; used at runtime by a consumer not listed here
 insert-select	24	boxes,stats,tinysentry	yes	required	used by boxes,stats,tinysentry; used by a consumer not listed here
 integer-primary-key	33	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 is-not-null	26	laputa,stats	yes	required	used by laputa,stats; used by a consumer not listed here
@@ -263,7 +263,7 @@ pragma-busy-timeout-0	1	boxes	yes	required	used by boxes; used by a consumer not
 pragma-busy-timeout-1000	1	stats	no	required	used by stats
 pragma-busy-timeout-5000	2		yes	required	used by a consumer not listed here
 pragma-busy-timeout-dynamic	1	boxes	no	required	PRAGMA busy_timeout restored from a queried limit in boxes
-pragma-busy-timeout-query	0		no	required	used by a consumer not listed here
+pragma-busy-timeout-query	0		yes	required	used by a consumer not listed here
 pragma-cache-size	3	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-cache-size--65536	0		yes	required	used by a consumer not listed here
 pragma-cache-size-dynamic	2	stats	no	required	PRAGMA cache_size temporarily changed and restored in stats node observations
@@ -278,7 +278,7 @@ pragma-foreign-key-list	0		no	conditional	zero uses
 pragma-foreign-keys	3	laputa	yes	required	used by laputa; used by a consumer not listed here
 pragma-foreign-keys-off	0		yes	required	used by a consumer not listed here
 pragma-foreign-keys-on	5	laputa	yes	required	used by laputa; used by a consumer not listed here
-pragma-foreign-keys-query	0		no	conditional	zero uses of bare PRAGMA foreign_keys query; ON/OFF settings and reads used
+pragma-foreign-keys-query	0		yes	required	used at runtime by a consumer not listed here to verify connection settings on open
 pragma-ignore-check-constraints	0		yes	required	used by a consumer not listed here
 pragma-ignore-check-constraints-on	0		yes	conditional	seen only in tests or as driver convenience
 pragma-incremental-vacuum	1		no	required	used at runtime by omlx and syncthing
@@ -291,7 +291,7 @@ pragma-journal-mode-delete	1		yes	required	used by a consumer not listed here
 pragma-journal-mode-memory	0		no	excluded	zero uses; journal mode set refused
 pragma-journal-mode-off	0		no	required	set by syncthing bulk migration mode and smolvm auxiliary queue
 pragma-journal-mode-persist	0		no	excluded	zero uses; journal mode set refused
-pragma-journal-mode-query	0		no	required	journal_mode is read to verify WAL after enabling
+pragma-journal-mode-query	0		yes	required	journal_mode is read to verify WAL after enabling; used at runtime by a consumer not listed here
 pragma-journal-mode-truncate	0		no	excluded	zero uses; journal mode set refused
 pragma-journal-mode-wal	7	boxes,laputa,stats	yes	required	used by boxes,laputa,stats; used by a consumer not listed here
 pragma-journal-size-limit	1		no	required	used at runtime by kache and syncthing
@@ -300,8 +300,8 @@ pragma-locking-mode	2	stats	yes	required	used by stats; used by a consumer not l
 pragma-locking-mode-exclusive	1	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-max-page-count	0		yes	required	used by a consumer not listed here
 pragma-max-page-count-2	0		yes	conditional	used only in a test resource-bound check; max_page_count enforcement is resource-bound correctness but the PRAGMA is not a production consumer setting
-pragma-mmap-size	0		no	required	used by smolvm
-pragma-optimize	0		no	required	used at runtime by syncthing
+pragma-mmap-size	0		yes	required	used by smolvm; used at runtime by a consumer not listed here
+pragma-optimize	0		yes	required	used at runtime by syncthing and a consumer not listed here
 pragma-page-count	1	stats	no	required	used by stats
 pragma-page-size	1	stats	no	required	used by stats
 pragma-page-size-set	0		no	conditional	zero uses; no consumer sets page_size; engine default 4096 and explicit refusal for others
@@ -314,16 +314,16 @@ pragma-synchronous-extra	0		no	conditional	zero uses; not required by consumers;
 pragma-synchronous-full	1	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-synchronous-normal	6	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-synchronous-off	0		no	required	set by syncthing bulk migration mode and smolvm auxiliary queue
-pragma-synchronous-query	0		no	required	synchronous is read to verify FULL/NORMAL settings
+pragma-synchronous-query	0		yes	required	synchronous is read to verify FULL/NORMAL settings; used at runtime by a consumer not listed here
 pragma-table-info	7	stats	yes	required	used by stats; used by a consumer not listed here
 pragma-table-info-dynamic	2	stats	no	required	PRAGMA table_info with an interpolated table identifier is used in migration checks
-pragma-temp-store	0		no	required	used by smolvm
+pragma-temp-store	0		yes	required	used by smolvm; used at runtime by a consumer not listed here
 pragma-trusted-schema	2	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
 pragma-trusted-schema-off	2	tinysentry	yes	required	used by tinysentry; used by a consumer not listed here
 pragma-user-version	7	boxes	yes	required	used by boxes; used by a consumer not listed here
 pragma-user-version-1	2	boxes	yes	required	used by boxes; used by a consumer not listed here
 pragma-user-version-dynamic	1	boxes	yes	required	used by boxes and by a consumer not listed here
-pragma-user-version-set	3		no	required	used by a consumer not listed here
+pragma-user-version-set	3		yes	required	used by a consumer not listed here
 pragma-wal-autocheckpoint	1		yes	required	used by a consumer not listed here
 pragma-wal-autocheckpoint-0	1		yes	required	used by a consumer not listed here
 pragma-wal-autocheckpoint-1000	0		yes	required	used by a consumer not listed here
@@ -337,7 +337,7 @@ recursive-cte	7	stats,tinysentry	yes	required	used by stats,tinysentry; used by 
 release-savepoint	1	stats	yes	required	used by stats; used by a consumer not listed here
 returning	4	stats	yes	required	used by stats; used by a consumer not listed here
 rollback	2	boxes,stats	yes	required	used by boxes,stats; used by a consumer not listed here
-rollback-to-savepoint	1	stats	no	required	used by stats
+rollback-to-savepoint	1	stats	yes	required	used by stats; used at runtime by a consumer not listed here
 rowid-table	162	boxes,laputa,stats,tinysentry	yes	required	ordinary rowid tables are the base storage form required by roadmap and used tables
 rusqlite	10	laputa	yes	conditional	Rust rusqlite driver binding is consumer-side; engine exposes native XSH library and Rust adapter is deferred; SQL semantics captured
 rusqlite-ffi	0		yes	excluded	the SQLite C ABI is out of scope
@@ -347,9 +347,9 @@ sqlite-schema	33	stats	yes	required	used by stats; used by a consumer not listed
 sqlite-sequence	0		yes	required	used by a consumer not listed here
 sqlite3-cli	5	tinysentry	yes	conditional	usr/tinysentry operational scripts invoke host sqlite3 CLI; engine library contract is primary and CLI matches only a test/inspection subset
 strict	24	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
-strict-without-rowid	0		no	required	used at runtime by syncthing; STRICT combined with WITHOUT ROWID
+strict-without-rowid	0		yes	required	used at runtime by syncthing and a consumer not listed here; STRICT combined with WITHOUT ROWID
 subquery	9	stats	yes	required	used by stats; used by a consumer not listed here
-table-alter-rename	0		no	required	used at runtime by boxes, extensions, kache and stats; boxes production migrations rename tables
+table-alter-rename	0		yes	required	used at runtime by boxes, extensions, kache, stats and a consumer not listed here; boxes production migrations rename tables
 trigger	31	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 trigger-after	27	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
 trigger-before	4	stats,tinysentry	yes	required	used by stats,tinysentry; used by a consumer not listed here
