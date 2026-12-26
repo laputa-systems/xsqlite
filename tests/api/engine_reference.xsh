@@ -555,7 +555,8 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   let before = snapshot_pages(connection.snapshot)?
   let cases = [
     RefusalCase(sql: "PRAGMA table_list", feature: "PRAGMA table_list"),
-    RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING fts5(x)", feature: "virtual table"),
+    RefusalCase(sql: "CREATE VIRTUAL TABLE vt USING rtree(id, minx, maxx, miny, maxy)", feature: "virtual table"),
+    RefusalCase(sql: "CREATE VIRTUAL TABLE vt2 USING nosuchmod(x)", feature: "virtual table"),
     RefusalCase(sql: "VACUUM", feature: "VACUUM"),
   ]
   var index = 0
@@ -587,6 +588,67 @@ proc check_refusals(stats_in: Stats, connection: conn.Connection) -> Result[Pair
   let after = snapshot_pages(connection.snapshot)?
   stats = note_bool(stats, "refusals leave snapshot unchanged", before == after, "same", "changed")
   Ok(PairOutcome(stats: stats, connection: connection))
+}
+
+proc check_virtual_tables(stats_in: Stats) -> Result[Stats] {
+  var stats = stats_in
+  let odb = sqlite.memory()?
+  var connection = engine.open_memory(conn.OpenCreate, limits())?
+  let statements = [
+    "CREATE VIRTUAL TABLE ft USING fts5(title, body, tag UNINDEXED)",
+    "INSERT INTO ft(rowid, title, body, tag) VALUES (1, 'hello world', 'quick brown fox', 'a'), (2, 'café', NULL, 'b')",
+    "SELECT rowid, title, body, tag FROM ft ORDER BY rowid",
+    "SELECT rowid FROM ft WHERE ft MATCH 'quick' ORDER BY rowid",
+    "SELECT rowid FROM ft WHERE title MATCH 'café' ORDER BY rowid",
+    "SELECT rowid FROM ft WHERE ft MATCH 'quick' ORDER BY bm25(ft), rowid",
+    "SELECT rowid FROM ft WHERE tag MATCH 'a'",
+    "UPDATE ft SET body = 'updated text' WHERE rowid = 1",
+    "SELECT rowid FROM ft WHERE ft MATCH 'quick'",
+    "SELECT rowid FROM ft WHERE ft MATCH 'updated'",
+    "DELETE FROM ft WHERE rowid = 2",
+    "SELECT rowid, title, typeof(body) FROM ft ORDER BY rowid",
+    "INSERT INTO ft(ft) VALUES('rebuild')",
+    "SELECT rowid FROM ft WHERE ft MATCH 'updated'",
+    "INSERT INTO ft(ft) VALUES('bogus')",
+  ]
+  var index = 0
+  for sql_text in statements {
+    stats = note_case(stats)
+    let maybe = parser.parse_next(sql_text, limits())?
+    if maybe == null {
+      return Err(failure.DbError.Sql(message: "empty virtual table statement"))
+    }
+    let parsed = maybe ?? ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
+    let oracle = oracle_step(odb, parsed, sql_text, [])?
+    let native = native_step(connection, parsed, [])?
+    connection = native.connection
+    let left = oracle
+    let right = native.result
+    stats = note_bool(stats, f"fts5.{index} outcome " + sql_text, left.ok == right.ok, f"ok={left.ok}", f"ok={right.ok}")
+    if left.ok and right.ok {
+      stats = check_int(stats, f"fts5.{index} columns " + sql_text, left.columns.len(), right.columns.len())
+      let nc = if left.columns.len() < right.columns.len() { left.columns.len() } else { right.columns.len() }
+      var j = 0
+      while j < nc {
+        stats = check_text(stats, f"fts5.{index} column {j} " + sql_text, left.columns[j], right.columns[j])
+        j += 1
+      }
+      stats = compare_row_keys(stats, f"fts5.{index} rows " + sql_text, left.rows, right.rows)
+      let counts_rows = sql_text.starts_with("INSERT INTO ft(rowid") or sql_text.starts_with("INSERT INTO ft VALUES") or sql_text.starts_with("UPDATE ") or sql_text.starts_with("DELETE ")
+      if counts_rows {
+        stats = check_int(stats, f"fts5.{index} changes " + sql_text, left.changes, right.changes)
+      }
+      let inserts_rows = sql_text.starts_with("INSERT INTO ft(rowid") or sql_text.starts_with("INSERT INTO ft VALUES")
+      if inserts_rows {
+        stats = check_int(stats, f"fts5.{index} last_rowid " + sql_text, left.last_rowid, right.last_rowid)
+      }
+    } else if !left.ok and !right.ok {
+      stats = check_int(stats, f"fts5.{index} error code " + sql_text, left.code, right.code)
+    }
+    index += 1
+  }
+  let _ = odb.close()?
+  Ok(stats)
 }
 
 proc check_readonly(stats_in: Stats, connection_in: conn.Connection) -> Result[PairOutcome] {
@@ -732,6 +794,7 @@ proc main() {
   let refusals = check_refusals(stats, connection)?
   stats = refusals.stats
   connection = refusals.connection
+  stats = check_virtual_tables(stats)?
   let readonly = check_readonly(stats, connection)?
   stats = readonly.stats
   connection = readonly.connection
