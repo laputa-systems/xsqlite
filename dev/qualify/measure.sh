@@ -11,6 +11,7 @@ RECEIPT=${2:?usage: measure.sh HOST RECEIPT}
 COMMIT=${COMMIT:?measure.sh needs COMMIT in the environment}
 CAP_MS=${CAP_MS:-900000}
 PACK_JOBS=${PACK_JOBS:-4}
+CORPUS_LIMIT=${CORPUS_LIMIT:-}
 EMULATED=${EMULATED:-no}
 IMAGE=${IMAGE:--}
 CR_SEEDS=${CR_SEEDS:-}
@@ -137,7 +138,13 @@ field durability_profile durable
 field excluded_profiles unsafe
 field crash_profile durable
 field wal_profile durable
-field corpus_scope full
+if [ -z "$CORPUS_LIMIT" ]; then
+    field corpus_scope full
+    field corpus_limit "-"
+else
+    field corpus_scope bounded
+    field corpus_limit "smallest_records:$CORPUS_LIMIT"
+fi
 field corpus_shards "$JOBS"
 
 finish() {
@@ -293,6 +300,32 @@ measure_corpus() {
             : > "$base/manifest.tsv"
         fi
     fi
+    if [ -n "$CORPUS_LIMIT" ]; then
+        case "$CORPUS_LIMIT" in
+            ''|*[!0-9]*|0)
+                progress "invalid corpus limit $CORPUS_LIMIT"
+                : > "$base/manifest.tsv"
+                ;;
+        esac
+        awk -F '\t' -v limit="$CORPUS_LIMIT" '
+            { total[NR] = $2 + 0; id[NR] = $1 }
+            END {
+                n = NR
+                for (i = 1; i <= n; i++) idx[i] = i
+                for (i = 1; i <= n; i++) {
+                    for (j = i + 1; j <= n; j++) {
+                        if (total[idx[j]] < total[idx[i]] || (total[idx[j]] == total[idx[i]] && id[idx[j]] < id[idx[i]])) {
+                            t = idx[i]; idx[i] = idx[j]; idx[j] = t
+                        }
+                    }
+                }
+                for (i = 1; i <= n && i <= limit; i++) print id[idx[i]] "\t" total[idx[i]]
+            }
+        ' "$base/manifest.tsv" > "$base/run-manifest.tsv"
+        progress "bounded corpus selected files=$(awk 'END { print NR + 0 }' "$base/run-manifest.tsv")"
+    else
+        cp "$base/manifest.tsv" "$base/run-manifest.tsv"
+    fi
     awk -F '\t' -v jobs="$JOBS" -v out="$base" '
         { id[NR] = $1; total[NR] = $2 + 0 }
         END {
@@ -315,7 +348,7 @@ measure_corpus() {
                 load[best] += total[idx[i]]
             }
         }
-    ' "$base/manifest.tsv"
+    ' "$base/run-manifest.tsv"
     pids=""
     for ids in "$base"/ids/shard-*.ids; do
         [ -s "$ids" ] || continue

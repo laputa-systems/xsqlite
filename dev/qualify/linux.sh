@@ -14,6 +14,7 @@ RECEIPT=${3:?usage: linux.sh ARCH COMMIT RECEIPT}
 CAP_MS=${CAP_MS:-900000}
 PACK_JOBS=${PACK_JOBS:-4}
 JOBS=${JOBS:-}
+CORPUS_LIMIT=${CORPUS_LIMIT:-}
 CR_SEEDS=${CR_SEEDS:-}
 WC_SEEDS=${WC_SEEDS:-}
 BUILD_DIR=${QUALIFY_LINUX_BUILD:-$PRIMARY/.work/tmp/linux-build}
@@ -119,7 +120,7 @@ st=0
 "$DOCKER" run --rm --platform "$platform" \
     -e ARCH="$ARCH" -e HOST="$host" -e COMMIT="$COMMIT" -e RECEIPT="/out/$host.tsv" \
     -e EMULATED="$emulated" -e IMAGE="$IMAGE" -e CAP_MS="$CAP_MS" -e JOBS="$JOBS" \
-    -e PACK_JOBS="$PACK_JOBS" -e CR_SEEDS="$CR_SEEDS" -e WC_SEEDS="$WC_SEEDS" \
+    -e PACK_JOBS="$PACK_JOBS" -e CORPUS_LIMIT="$CORPUS_LIMIT" -e CR_SEEDS="$CR_SEEDS" -e WC_SEEDS="$WC_SEEDS" \
     -e ADAPTER_STAMP="$ADAPTER_STAMP" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -v "$scratch/src:/src" \
     -v "$scratch/cache/tools:/src/.work/tools" \

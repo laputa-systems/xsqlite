@@ -178,6 +178,11 @@ proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[St
   } else if get_int(fields, "cap_ms") <= 0 {
     out += [f"host {host}: invalid cap_ms {get_str(fields, "cap_ms")}"]
   }
+  if !has_field(fields, "corpus_scope") {
+    out += [f"host {host}: missing corpus_scope"]
+  } else if get_str(fields, "corpus_scope") != "full" {
+    out += [f"host {host}: corpus scope {get_str(fields, "corpus_scope")} is not the full {CORPUS_FILES}-file corpus"]
+  }
   if !has_field(fields, "durability_profile") {
     out += [f"host {host}: missing durability_profile (durable required)"]
   } else if get_str(fields, "durability_profile") != "durable" {

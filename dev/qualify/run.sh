@@ -18,6 +18,7 @@ HOSTS=${QUALIFY_HOSTS:-"macos-arm64 linux-amd64 linux-arm64"}
 CAP_MS=${QUALIFY_CAP_MS:-900000}
 PACK_JOBS=${QUALIFY_PACK_JOBS:-4}
 JOBS=${QUALIFY_JOBS:-}
+CORPUS_LIMIT=${QUALIFY_CORPUS_LIMIT:-}
 CR_SEEDS=${QUALIFY_CR_SEEDS:-}
 WC_SEEDS=${QUALIFY_WC_SEEDS:-}
 SCRATCH_ROOT=${QUALIFY_SCRATCH:-$PRIMARY/.work/tmp/qualify}
@@ -95,7 +96,7 @@ measure_macos() {
     (
         cd "$tree"
         COMMIT="$COMMIT" EMULATED=no IMAGE="-" CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" \
-            CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" LOGDIR="$logdir" \
+            CORPUS_LIMIT="$CORPUS_LIMIT" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" LOGDIR="$logdir" \
             sh dev/qualify/measure.sh "$host" "$receipt"
     ) > "$logdir/run.log" 2>&1 || st=$?
     if [ "$st" -ne 0 ]; then
@@ -114,7 +115,7 @@ measure_linux() {
     mkdir -p "$logdir"
     printf 'qualify: measuring %s at %s (cap_ms=%s jobs=%s)\n' "$host" "$COMMIT" "$CAP_MS" "${JOBS:-auto}"
     st=0
-    CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" \
+    CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" CORPUS_LIMIT="$CORPUS_LIMIT" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" \
         sh "$ROOT/dev/qualify/linux.sh" "$arch" "$COMMIT" "$receipt" > "$logdir/run.log" 2>&1 || st=$?
     if [ "$st" -ne 0 ]; then
         printf 'qualify: %s measurement failed (exit %s); log %s\n' "$host" "$st" "$logdir/run.log" >&2

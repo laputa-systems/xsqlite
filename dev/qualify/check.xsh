@@ -70,6 +70,8 @@ proc base_fields(host: Str, commit: Str, packs: List[Str]) -> Map[Str] {
   f["xsht_version"] = "xsht 0.0.1 (synthetic)"
   f["compiler"] = "cc synthetic"
   f["cap_ms"] = "900000"
+  f["corpus_scope"] = "full"
+  f["corpus_limit"] = "-"
   f["durability_profile"] = "durable"
   f["excluded_profiles"] = "unsafe"
   f["crash_profile"] = "durable"
