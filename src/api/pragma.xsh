@@ -69,6 +69,7 @@ export enum TableFunctionOutcome { PragmaTable(TableData), UnknownFunction }
 type ViewColumn = {name: Str, kind: Str}
 type ViewSpec = {columns: List[ViewColumn]}
 type ForeignKeyRow = {table: Str, rowid: value.Value, parent: Str, fkid: Int}
+type IntegrityRequest = {target: Str?, max_errors: Int}
 
 stream materialized_rows(rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   for row in rows {
@@ -925,37 +926,43 @@ pure parse_fk_line(line: Str, names: List[Str]) -> ForeignKeyRow? {
     Err(_) => { return null },
   }
   let rest = line.byte_slice(offset: 0, length: last)
-  var parent = ""
-  var parent_found = false
+  var best: ForeignKeyRow? = null
+  var best_length = 0
   for candidate in names {
-    if !parent_found {
-      let suffix_length = candidate.byte_len() + 1
-      if rest.byte_len() > suffix_length {
-        let tail = rest.byte_slice(offset: rest.byte_len() - candidate.byte_len())
-        if ascii_lower(tail) == ascii_lower(candidate) and (rest.byte_at(rest.byte_len() - suffix_length) ?? 0) == 32 {
-          parent = tail
-          parent_found = true
+    let suffix_length = candidate.byte_len() + 1
+    if rest.byte_len() > suffix_length {
+      let tail = rest.byte_slice(offset: rest.byte_len() - candidate.byte_len())
+      if ascii_lower(tail) == ascii_lower(candidate) and (rest.byte_at(rest.byte_len() - suffix_length) ?? 0) == 32 {
+        let head = rest.byte_slice(offset: 0, length: rest.byte_len() - candidate.byte_len() - 1)
+        let row_split = last_space(head)
+        if row_split >= 0 {
+          let table = head.byte_slice(offset: 0, length: row_split)
+          let rowid_text = head.byte_slice(offset: row_split + 1)
+          var rowid_ok = true
+          var rowid = value.SqlNull
+          if rowid_text == "NULL" {
+            rowid = value.SqlNull
+          } else {
+            match rowid_text.parse_int() {
+              Ok(number) => rowid = value.SqlInt(number),
+              Err(_) => { rowid_ok = false },
+            }
+          }
+          var table_known = false
+          for name in names {
+            if ascii_lower(name) == ascii_lower(table) {
+              table_known = true
+            }
+          }
+          if rowid_ok and table_known and candidate.byte_len() >= best_length {
+            best_length = candidate.byte_len()
+            best = ForeignKeyRow(table: table, rowid: rowid, parent: candidate, fkid: fkid)
+          }
         }
       }
     }
   }
-  if !parent_found { return null }
-  let head = rest.byte_slice(offset: 0, length: rest.byte_len() - parent.byte_len() - 1)
-  let row_split = last_space(head)
-  if row_split < 0 { return null }
-  let table = head.byte_slice(offset: 0, length: row_split)
-  let rowid_text = head.byte_slice(offset: row_split + 1)
-  var rowid = value.SqlNull
-  if rowid_text == "NULL" {
-    rowid = value.SqlNull
-  } else {
-    match rowid_text.parse_int() {
-      Ok(number) => rowid = value.SqlInt(number),
-      Err(_) => { return null },
-    }
-  }
-  let out: ForeignKeyRow? = ForeignKeyRow(table: table, rowid: rowid, parent: parent, fkid: fkid)
-  out
+  best
 }
 
 pure never_used_page(line: Str) -> Int? {
@@ -970,24 +977,69 @@ pure never_used_page(line: Str) -> Int? {
   }
 }
 
-proc integrity_rows(connection: conn.Connection, quick: Bool, table_arg: Str?) -> Result[List[List[value.Value]], failure.DbError> {
+proc integrity_number(argument: ast.Expr) -> Int? {
+  match argument {
+    ast.Literal(value.SqlText(_)) => null,
+    ast.Literal(value.SqlBlob(_)) => null,
+    ast.Literal(value.SqlNull) => null,
+    ast.Column(_) => null,
+    ast.Boolean(_) => null,
+    ast.Unary(_, inner) => integrity_number(inner),
+    else => integrity_int_text(argument),
+  }
+}
+
+proc integrity_int_text(argument: ast.Expr) -> Int? {
+  match arg_text(argument) {
+    Ok(text) => get_int32(text),
+    Err(_) => null,
+  }
+}
+
+proc integrity_request(argument: ast.Expr?) -> Result[IntegrityRequest, failure.DbError] {
+  if argument == null {
+    return Ok(IntegrityRequest(target: null, max_errors: 100))
+  }
+  let actual = argument ?? ast.Literal(value.SqlNull)
+  let number = integrity_number(actual)
+  if number != null {
+    let raw = number ?? 0
+    let limit = if raw > 0 { raw } else { 100 }
+    return Ok(IntegrityRequest(target: null, max_errors: limit))
+  }
+  let text = arg_text(actual)?
+  Ok(IntegrityRequest(target: text, max_errors: 100))
+}
+
+proc integrity_rows(connection: conn.Connection, quick: Bool, table_arg: Str?, max_errors: Int) -> Result[List[List[value.Value]], failure.DbError> {
   if table_arg != null {
     let name = table_arg ?? ""
-    if get_int32(name) == null {
-      let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
-      let found = catalog.find_table(cat, name)?
-      if found == null {
-        match cat.schema.views.get(ascii_lower(name)) {
-          Ok(_) => {},
-          Err(_) => return Err(failure.DbError.Sql(message: "no such table: " + name)),
-        }
+    let lower = ascii_lower(name)
+    if !(lower == "sqlite_schema" or lower == "sqlite_master") {
+      match catalog.load_catalog(connection.snapshot, connection.limits) {
+        Ok(cat) => {
+          let found = catalog.find_table(cat, name)?
+          if found == null {
+            match cat.schema.views.get(lower) {
+              Ok(_) => {
+                let ok_row: List[value.Value] = [value.SqlText(bytes.from_text("ok"))]
+                return Ok([ok_row])
+              },
+              Err(_) => return Err(failure.DbError.Sql(message: "no such table: " + name)),
+            }
+          }
+        },
+        Err(error) => match error {
+          failure.DbError.Corrupt {..} => {},
+          else => { return Err(error) },
+        },
       }
     }
   }
   let lines = if quick {
-    integrity.quick_check(connection.snapshot, connection.limits)?
+    integrity.quick_check(connection.snapshot, connection.limits, table_arg, max_errors)?
   } else {
-    integrity.integrity_check(connection.snapshot, connection.limits)?
+    integrity.integrity_check(connection.snapshot, connection.limits, table_arg, max_errors)?
   }
   let pointer_maps = space.pointer_map_pages(connection.snapshot)?
   var rows: List[List[value.Value]] = []
@@ -1035,7 +1087,9 @@ proc foreign_key_rows(connection: conn.Connection, table_arg: Str?) -> Result[Li
   var rows: List[List[value.Value]] = []
   for line in lines {
     let parsed = parse_fk_line(line, names)
-    if parsed == null { continue }
+    if parsed == null {
+      return Err(failure.DbError.Corrupt(page: 1, message: "unparsable foreign_key_check line: " + line))
+    }
     let row = parsed ?? ForeignKeyRow(table: "", rowid: value.SqlNull, parent: "", fkid: 0)
     var keep = true
     if table_arg != null {
@@ -1606,31 +1660,13 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
       }
     },
     "integrity_check" => {
-      var table_arg: Str? = null
-      if pragma.argument == null {
-        ()
-      } else {
-        let argument = pragma.argument ?? ast.Literal(value.SqlNull)
-          let text = arg_text(argument)?
-          if get_int32(text) == null {
-            table_arg = text
-          }
-      }
-      let rows = integrity_rows(connection, false, table_arg)?
+      let request = integrity_request(pragma.argument)?
+      let rows = integrity_rows(connection, false, request.target, request.max_errors)?
       return Ok(done(connection, settings, ["integrity_check"], rows))
     },
     "quick_check" => {
-      var table_arg: Str? = null
-      if pragma.argument == null {
-        ()
-      } else {
-        let argument = pragma.argument ?? ast.Literal(value.SqlNull)
-          let text = arg_text(argument)?
-          if get_int32(text) == null {
-            table_arg = text
-          }
-      }
-      let rows = integrity_rows(connection, true, table_arg)?
+      let request = integrity_request(pragma.argument)?
+      let rows = integrity_rows(connection, true, request.target, request.max_errors)?
       return Ok(done(connection, settings, ["quick_check"], rows))
     },
     "foreign_key_check" => {

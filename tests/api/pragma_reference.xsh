@@ -2,14 +2,15 @@
 
 use src.api.engine as engine
 use src.api.pragma as pragma
+use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
 use src.contracts.failure
 use src.contracts.page as cpage
 use src.contracts.transaction
 use src.contracts.value
-use src.rel.dml.update_delete as dml
 use src.sql.parser
+use src.storage.integrity
 use src.storage.tree.source
 use sqlite
 
@@ -18,6 +19,7 @@ type Outcome = {ok: Bool, code: Int, message: Str, columns: List[Str], rows: Lis
 type NativeOutcome = {outcome: Outcome, state: pragma.State}
 type PairResult = {stats: Stats, state: pragma.State}
 type PragmaCase = {label: Str, sql: Str}
+type ScopeCase = {sql: Str, limit: Int}
 type RandomKind = {name: Str, values: List[Str]}
 
 pure limits() -> transaction.Limits {
@@ -178,32 +180,6 @@ proc native_parsed(state: pragma.State, parsed: ast.Parsed, parameters: List[val
           let columns = run_value.cursor.columns
           let outcome = Outcome(ok: true, code: 0, message: "", columns: columns, rows: collected)
           Ok(NativeOutcome(outcome: outcome, state: run_value.state))
-        },
-      }
-    },
-    ast.DeleteRows(deletion) => {
-      match dml.run_delete(state.connection, deletion, parameters) {
-        Err(error) => Ok(NativeOutcome(outcome: native_error_outcome(error), state: state)),
-        Ok(execution) => {
-          let collected = collect_rows(execution.cursor.rows)?
-          let columns = execution.cursor.columns
-          var next = state
-          next.connection = execution.connection
-          let outcome = Outcome(ok: true, code: 0, message: "", columns: columns, rows: collected)
-          Ok(NativeOutcome(outcome: outcome, state: next))
-        },
-      }
-    },
-    ast.UpdateRows(update) => {
-      match dml.run_update(state.connection, update, parameters) {
-        Err(error) => Ok(NativeOutcome(outcome: native_error_outcome(error), state: state)),
-        Ok(execution) => {
-          let collected = collect_rows(execution.cursor.rows)?
-          let columns = execution.cursor.columns
-          var next = state
-          next.connection = execution.connection
-          let outcome = Outcome(ok: true, code: 0, message: "", columns: columns, rows: collected)
-          Ok(NativeOutcome(outcome: outcome, state: next))
         },
       }
     },
@@ -870,8 +846,30 @@ proc scenario_tables(stats_in: Stats) -> Result[Stats] {
     "PRAGMA quick_check",
     "PRAGMA integrity_check(pa_tba)",
     "PRAGMA quick_check(pa_tba)",
+    "PRAGMA integrity_check('pa_tba')",
+    "PRAGMA integrity_check(\"pa_tba\")",
     "PRAGMA integrity_check(5)",
     "PRAGMA quick_check(5)",
+    "PRAGMA integrity_check(1)",
+    "PRAGMA quick_check(1)",
+    "PRAGMA integrity_check(0)",
+    "PRAGMA quick_check(0)",
+    "PRAGMA integrity_check(-2)",
+    "PRAGMA quick_check(-2)",
+    "PRAGMA integrity_check('5')",
+    "PRAGMA integrity_check(\"5\")",
+    "PRAGMA integrity_check(t1)",
+    "PRAGMA quick_check(t1)",
+    "PRAGMA integrity_check(t4)",
+    "PRAGMA quick_check(t4)",
+    "PRAGMA integrity_check(v1)",
+    "PRAGMA quick_check(v1)",
+    "PRAGMA integrity_check(v2)",
+    "PRAGMA quick_check(v2)",
+    "PRAGMA integrity_check(bad)",
+    "PRAGMA quick_check(bad)",
+    "PRAGMA integrity_check(sqlite_schema)",
+    "PRAGMA quick_check(sqlite_schema)",
     "PRAGMA integrity_check(nope)",
     "PRAGMA quick_check(nope)",
     "PRAGMA foreign_key_check",
@@ -945,6 +943,21 @@ proc scenario_foreign_keys(stats_in: Stats) -> Result[Stats] {
     "PRAGMA foreign_keys = OFF",
     "DELETE FROM child WHERE id IN (2, 3)",
     "PRAGMA foreign_key_check",
+    "PRAGMA foreign_keys = ON",
+    "PRAGMA foreign_keys = OFF",
+    "CREATE TABLE \"p\"(id INTEGER PRIMARY KEY)",
+    "CREATE TABLE \"q p\"(id INTEGER PRIMARY KEY)",
+    "CREATE TABLE \"child multi\"(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES \"q p\"(id))",
+    "CREATE TABLE \"weird \"(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))",
+    "CREATE TABLE \"child wr\"(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES \"q p\"(id)) WITHOUT ROWID",
+    "INSERT INTO \"child multi\" VALUES(1, 99)",
+    "INSERT INTO \"weird \" VALUES(2, 98)",
+    "INSERT INTO \"child wr\" VALUES(3, 97)",
+    "PRAGMA foreign_key_check",
+    "PRAGMA foreign_key_check(\"q p\")",
+    "PRAGMA foreign_key_check(\"child multi\")",
+    "PRAGMA foreign_key_check(\"weird \")",
+    "PRAGMA foreign_key_check(\"child wr\")",
     "PRAGMA foreign_keys = ON",
   ]
   let result = run_sqls(stats, state, odb, "foreign_keys", sqls)?
@@ -1142,6 +1155,259 @@ proc check_settings_codec(stats_in: Stats) -> Result[Stats] {
   Ok(stats)
 }
 
+proc patched_byte(raw: Bytes, offset: Int, replacement: Int) -> Result[Bytes] {
+  var octets: List[Int] = []
+  for i in range(raw.len()) {
+    if i == offset { octets += [replacement] } else { octets += [raw.byte_at(i) ?? 0] }
+  }
+  match bytes.from_ints(octets) {
+    Ok(out) => Ok(out),
+    Err(error) => Err(failure.DbError.Misuse(message: error.message)),
+  }
+}
+
+pure raw_u32(data: Bytes, at: Int) -> Int {
+  ((data.byte_at(at) ?? 0) * 16777216) + ((data.byte_at(at + 1) ?? 0) * 65536) + ((data.byte_at(at + 2) ?? 0) * 256) + (data.byte_at(at + 3) ?? 0)
+}
+
+proc build_scope_corrupt(clean: Path, corrupt: Path) -> Result[Unit] {
+  let _ = clean.remove()
+  let _ = corrupt.remove()
+  let db = sqlite.open(clean)?
+  let _ = db.execute("PRAGMA page_size=512")?
+  let _ = db.execute("CREATE TABLE a(id INTEGER PRIMARY KEY, x TEXT NOT NULL, u TEXT UNIQUE)")?
+  let _ = db.execute("CREATE INDEX a_x ON a(x)")?
+  let _ = db.execute("CREATE TABLE b(id INTEGER PRIMARY KEY, y TEXT NOT NULL, z INT CHECK(z >= 0))")?
+  let _ = db.execute("CREATE INDEX b_y ON b(y)")?
+  let _ = db.execute("CREATE VIEW va AS SELECT id, x FROM a")?
+  let _ = db.execute("CREATE VIEW vb AS SELECT id, y FROM b")?
+  for i in range(1, 16) {
+    let _ = db.execute(f"INSERT INTO a VALUES ({i}, 'ax{i}', 'u{i}')")?
+  }
+  for i in range(1, 81) {
+    let _ = db.execute(f"INSERT INTO b VALUES ({i}, 'by{i}zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz', {i})")?
+  }
+  let answer = db.query("SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = 'b'")?
+  let _ = db.close()
+  var root = 0
+  if answer.rows.len() > 0 {
+    let dynamic: Any = answer.rows[0][0]
+    if dynamic is Int { root = dynamic }
+  }
+  assert root > 1, "b has a root page"
+  let raw = clean.read_bytes()?
+  let root_start = (root - 1) * 512
+  assert (raw.byte_at(root_start) ?? 0) == 5, "b root is an interior table page"
+  let child = raw_u32(raw, root_start + 8)
+  assert child > root, "b interior page has a child leaf"
+  let child_start = (child - 1) * 512
+  let once = patched_byte(raw, child_start + 8, 255)?
+  let mutated = patched_byte(once, child_start + 9, 255)?
+  let _ = corrupt.write(mutated)?
+  Ok(())
+}
+
+proc state_from_corrupt(path: Path) -> Result[pragma.State] {
+  let snapshot = integrity.open_database(path)?
+  let loaded = catalog.load(snapshot, limits())?
+  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  Ok(pragma.State(connection: connection, settings: pragma.defaults()))
+}
+
+proc state_with_corrupt_root(clean: Path, out: Path) -> Result[pragma.State] {
+  let _ = out.remove()
+  let db = sqlite.open(clean)?
+  let answer = db.query("SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name = 'b'")?
+  let _ = db.close()?
+  var root = 0
+  if answer.rows.len() > 0 {
+    let dynamic: Any = answer.rows[0][0]
+    if dynamic is Int { root = dynamic }
+  }
+  assert root > 1, "b has a root page"
+  let raw = clean.read_bytes()?
+  let start = (root - 1) * 512
+  let once = patched_byte(raw, start + 8, 255)?
+  let mutated = patched_byte(once, start + 9, 255)?
+  let _ = out.write(mutated)?
+  let clean_snapshot = integrity.open_database(clean)?
+  let loaded = catalog.load(clean_snapshot, limits())?
+  let corrupt_snapshot = integrity.open_database(out)?
+  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: corrupt_snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  Ok(pragma.State(connection: connection, settings: pragma.defaults()))
+}
+
+pure reports_ok(outcome: Outcome) -> Bool {
+  outcome.ok and outcome.rows.len() == 1 and outcome.rows[0].len() == 1 and outcome.rows[0][0] == value_key(value.SqlText(bytes.from_text("ok")))
+}
+
+proc build_notnull_fixture(path: Path) -> Result[Unit] {
+  let _ = path.remove()
+  let db = sqlite.open(path)?
+  let _ = db.execute("PRAGMA page_size=512")?
+  let _ = db.execute("CREATE TABLE t1(a TEXT NOT NULL)")?
+  let _ = db.execute("CREATE TABLE t2(b TEXT NOT NULL)")?
+  let _ = db.execute("INSERT INTO t1 VALUES('')")?
+  let _ = db.execute("INSERT INTO t2 VALUES('')")?
+  let answer = db.query("SELECT rootpage FROM sqlite_schema WHERE type = 'table' AND name IN ('t1', 't2') ORDER BY rootpage")?
+  let _ = db.close()?
+  var roots: List[Int] = []
+  for row in answer.rows {
+    let dynamic: Any = row[0]
+    if dynamic is Int { roots += [dynamic] }
+  }
+  assert roots.len() == 2, "notnull fixture has two tables"
+  var mutated = path.read_bytes()?
+  for root in roots {
+    let page_start = (root - 1) * 512
+    let cell = ((mutated.byte_at(page_start + 8) ?? 0) * 256) + (mutated.byte_at(page_start + 9) ?? 0)
+    mutated = patched_byte(mutated, page_start + cell + 3, 0)?
+  }
+  let _ = path.write(mutated)?
+  Ok(())
+}
+
+proc scenario_integrity_scope(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let clean = dir / "scope_clean.db"
+  let corrupt = dir / "scope_corrupt.db"
+  build_scope_corrupt(clean, corrupt)?
+  let state = state_from_corrupt(corrupt)?
+  let odb = sqlite.open(corrupt)?
+  let ok_sqls = [
+    "PRAGMA integrity_check(a)",
+    "PRAGMA quick_check(a)",
+    "PRAGMA integrity_check(A)",
+    "PRAGMA quick_check(A)",
+    "PRAGMA integrity_check(va)",
+    "PRAGMA quick_check(va)",
+    "PRAGMA integrity_check(vb)",
+    "PRAGMA quick_check(vb)",
+    "PRAGMA integrity_check(sqlite_schema)",
+    "PRAGMA quick_check(sqlite_schema)",
+  ]
+  for sql in ok_sqls {
+    let label = "scope.ok." + sql
+    let expected = oracle_run(odb, sql)?
+    let native = native_sql(state, sql)?
+    stats = note_bool(stats, label + " oracle ok", reports_ok(expected), "ok", "not ok")
+    stats = note_bool(stats, label + " native ok", reports_ok(native.outcome), "ok", "not ok")
+    stats = compare_outcomes(stats, label, expected, native.outcome)
+  }
+  for sql in ["PRAGMA integrity_check(nope)", "PRAGMA quick_check(nope)"] {
+    let label = "scope.unknown." + sql
+    let expected = oracle_run(odb, sql)?
+    let native = native_sql(state, sql)?
+    stats = compare_outcomes(stats, label, expected, native.outcome)
+  }
+  let corrupt_cases = [
+    ScopeCase(sql: "PRAGMA integrity_check", limit: 0),
+    ScopeCase(sql: "PRAGMA quick_check", limit: 0),
+    ScopeCase(sql: "PRAGMA integrity_check(b)", limit: 0),
+    ScopeCase(sql: "PRAGMA quick_check(b)", limit: 0),
+    ScopeCase(sql: "PRAGMA integrity_check(B)", limit: 0),
+    ScopeCase(sql: "PRAGMA integrity_check(1)", limit: 1),
+    ScopeCase(sql: "PRAGMA quick_check(1)", limit: 1),
+    ScopeCase(sql: "PRAGMA integrity_check(2)", limit: 2),
+    ScopeCase(sql: "PRAGMA integrity_check(0)", limit: 0),
+    ScopeCase(sql: "PRAGMA integrity_check(-2)", limit: 2),
+    ScopeCase(sql: "PRAGMA quick_check(0)", limit: 0),
+  ]
+  for item in corrupt_cases {
+    let label = "scope.corrupt." + item.sql
+    let expected = oracle_run(odb, item.sql)?
+    let native = native_sql(state, item.sql)?
+    stats = note_case(stats)
+    stats = note_bool(stats, label + " agrees not ok", reports_ok(expected) == reports_ok(native.outcome), f"ok={reports_ok(expected)}", f"ok={reports_ok(native.outcome)}")
+    stats = note_bool(stats, label + " oracle not ok", !reports_ok(expected), "not ok", "ok")
+    stats = note_bool(stats, label + " native not ok", !reports_ok(native.outcome), "not ok", "ok")
+    if item.limit > 0 {
+      if expected.ok {
+        stats = note_bool(stats, label + " oracle row cap", expected.rows.len() <= item.limit, f"<= {item.limit}", f"{expected.rows.len()}")
+      }
+      if native.outcome.ok {
+        stats = note_bool(stats, label + " native row cap", native.outcome.rows.len() <= item.limit, f"<= {item.limit}", f"{native.outcome.rows.len()}")
+      }
+    }
+  }
+  let _ = odb.close()?
+  let root_corrupt = dir / "scope_root_corrupt.db"
+  let root_state = state_with_corrupt_root(clean, root_corrupt)?
+  let odb_root = sqlite.open(root_corrupt)?
+  let root_ok_sqls = [
+    "PRAGMA integrity_check(a)",
+    "PRAGMA quick_check(a)",
+    "PRAGMA integrity_check(A)",
+    "PRAGMA integrity_check(va)",
+    "PRAGMA quick_check(vb)",
+    "PRAGMA integrity_check(sqlite_schema)",
+    "PRAGMA quick_check(sqlite_schema)",
+  ]
+  for sql in root_ok_sqls {
+    let label = "scope.root_ok." + sql
+    let expected = oracle_run(odb_root, sql)?
+    let native = native_sql(root_state, sql)?
+    stats = note_bool(stats, label + " oracle ok", reports_ok(expected), "ok", "not ok")
+    stats = note_bool(stats, label + " native ok", reports_ok(native.outcome), "ok", "not ok")
+    stats = compare_outcomes(stats, label, expected, native.outcome)
+  }
+  for sql in ["PRAGMA integrity_check(b)", "PRAGMA quick_check(b)"] {
+    let label = "scope.root_bad." + sql
+    let expected = oracle_run(odb_root, sql)?
+    let native = native_sql(root_state, sql)?
+    stats = note_case(stats)
+    stats = note_bool(stats, label + " agrees not ok", reports_ok(expected) == reports_ok(native.outcome), f"ok={reports_ok(expected)}", f"ok={reports_ok(native.outcome)}")
+    stats = note_bool(stats, label + " oracle not ok", !reports_ok(expected), "not ok", "ok")
+    stats = note_bool(stats, label + " native not ok", !reports_ok(native.outcome), "not ok", "ok")
+  }
+  for sql in ["PRAGMA integrity_check(nope)", "PRAGMA quick_check(nope)"] {
+    let label = "scope.root_unknown." + sql
+    let expected = oracle_run(odb_root, sql)?
+    let native = native_sql(root_state, sql)?
+    stats = compare_outcomes(stats, label, expected, native.outcome)
+  }
+  let _ = odb_root.close()?
+  let notnull_path = dir / "notnull.db"
+  build_notnull_fixture(notnull_path)?
+  let notnull_state = state_from_corrupt(notnull_path)?
+  let odb_notnull = sqlite.open(notnull_path)?
+  let cap_sqls = [
+    "PRAGMA integrity_check",
+    "PRAGMA integrity_check(1)",
+    "PRAGMA integrity_check(2)",
+    "PRAGMA integrity_check(5)",
+    "PRAGMA integrity_check(0)",
+    "PRAGMA integrity_check(-2)",
+    "PRAGMA quick_check",
+    "PRAGMA quick_check(1)",
+    "PRAGMA quick_check(2)",
+  ]
+  for sql in cap_sqls {
+    let label = "scope.cap." + sql
+    let expected = oracle_run(odb_notnull, sql)?
+    let native = native_sql(notnull_state, sql)?
+    stats = note_bool(stats, label + " success same", expected.ok == native.outcome.ok, f"ok={expected.ok}", f"ok={native.outcome.ok}")
+    if expected.ok and native.outcome.ok {
+      stats = check_int(stats, label + " row count", expected.rows.len(), native.outcome.rows.len())
+      stats = check_int(stats, label + " column count", expected.columns.len(), native.outcome.columns.len())
+      if sql == "PRAGMA integrity_check(1)" or sql == "PRAGMA quick_check(1)" {
+        let needle = bytes.from_text("NULL value in t").hex()
+        let single = native.outcome.rows.len() == 1 and native.outcome.rows[0].len() == 1 and native.outcome.rows[0][0].find(needle) != null
+        stats = note_bool(stats, label + " single row is a NULL violation", single, "one NULL row", "other")
+      } else {
+        stats = check_text(stats, label + " rows", row_signatures(expected.rows).join("\n"), row_signatures(native.outcome.rows).join("\n"))
+      }
+    }
+  }
+  for sql in ["PRAGMA integrity_check(t1)", "PRAGMA quick_check(t2)"] {
+    let expected = oracle_run(odb_notnull, sql)?
+    let native = native_sql(notnull_state, sql)?
+    stats = compare_outcomes(stats, "scope.cap." + sql, expected, native.outcome)
+  }
+  let _ = odb_notnull.close()?
+  Ok(stats)
+}
+
 proc check_negative_control(stats_in: Stats) -> Stats {
   let expected: List[List[Str]] = [["t61", "i1"], ["t62", "i2"]]
   let same: List[List[Str]] = [["t61", "i1"], ["t62", "i2"]]
@@ -1158,6 +1424,11 @@ proc check_negative_control(stats_in: Stats) -> Stats {
 }
 
 proc main() {
+  let base = p".work/tmp"
+  base.mkdir()?
+  let root = fs.tempdir_in(base)?
+  defer { root.close()? }
+  let dir = root.host_path()?
   var stats = zero_stats()
   stats = scenario_defaults(stats)?
   stats = scenario_roundtrips(stats)?
@@ -1166,6 +1437,7 @@ proc main() {
   stats = scenario_foreign_keys(stats)?
   stats = scenario_refusals(stats)?
   stats = scenario_random(stats)?
+  stats = scenario_integrity_scope(stats, dir)?
   stats = check_settings_codec(stats)?
   stats = check_negative_control(stats)
   assert stats.comparisons > 0, "reference made no comparisons"
