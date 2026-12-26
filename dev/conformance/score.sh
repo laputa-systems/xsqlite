@@ -40,7 +40,7 @@ while [ "$i" -lt "$SHARDS" ]; do
             grep '^#' "$part" > "$OUT/native.tsv" || true
             first=0
         fi
-        grep -v '^#' "$part" >> "$OUT/native.tsv" || true
+        awk -F '\t' '$1 !~ /^#/ && $6 != "not-run"' "$part" >> "$OUT/native.tsv" || true
     fi
     i=$((i + 1))
 done

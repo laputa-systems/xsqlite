@@ -7,7 +7,7 @@ FNR == NR {
     }
     next
 }
-$0 !~ /^#/ && NF >= 12 {
+$0 !~ /^#/ && NF >= 12 && $6 != "not-run" {
     id = $1
     outcome[id] = $6
     executed[id] = $7 + 0
