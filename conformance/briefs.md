@@ -287,9 +287,21 @@ Online backup while a writer is active, and VACUUM INTO. The copy opens in SQLit
 
 Run every public script in dev/inventory/replay and every traced workload through the engine and SQLite, and compare all results and final tables. Private workloads run from the private repository with the same script.
 
+## wal-engine
+
+Integrate WAL into the SQL engine's file layer: file databases opened through src/api/file.xsh use WAL when the database header says WAL or when PRAGMA journal_mode = WAL switches them (src/io/wal_write.xsh enter_wal/leave_wal), commits append frames and update the wal-index through the mapped -shm, reads take snapshots through src/io/wal_read.xsh (read marks, snapshot lifetime, recovery when no other process holds the locks), checkpoints run on demand and by autocheckpoint. SQLite readers, writers and checkpointers must interoperate with the engine on the same file in both directions, WAL-mode opens stop being refused, and engine WAL files pass SQLite's PRAGMA integrity_check. Unsupported WAL features fail closed by name. Check: xsh tests/api/wal_file_reference.xsh.
+
+## wal-crash
+
+End-to-end WAL crash recovery through the engine's file connections: seeded crash campaigns where an engine connection using WAL is interrupted at random steps of commit, checkpoint (all four modes) and WAL recovery, then reopened and compared with the last acknowledged commit and with SQLite's recovery of the same WAL; real SIGKILL of the driver during WAL writes, recovered by the engine and by SQLite with equal rows. Each campaign prints its seed and a minimized failing trace and carries a negative control; the output states process kills exercise kernel process death, not power-loss safety. Check: xsh tests/fault/wal_campaign.xsh.
+
+## replay-full
+
+Complete native consumer replays: all four public scripts in dev/inventory/replay run to completion through the native engine and compare equal with SQLite (columns, typed rows, changes, last_rowid, errors and final table dumps), closing every unsupported class they hit today: journal mode (through wal-engine), partial indexes, expression indexes, CHECK expressions in the DML paths, the JSON functions the scripts use, PRAGMA database_list, ATTACH, trigger-body SELECT with FROM and NEW/OLD, DML WITH, and remaining subquery forms. The check passes only when xsh dev/replay/run.xsh reports pass=4 with zero unsupported classes; private replay directories run with the same script.
+
 ## qualification
 
-Full corpus, packs, controls, crash campaign and replays on macOS arm64, Linux amd64 musl and Linux arm64 musl, with one receipt per host. Every required case passes, or the gate C6 stays closed. Implement `make qualify` here.
+Full corpus, packs, controls, crash campaigns (rollback and WAL) and complete native consumer replays on macOS arm64, Linux amd64 musl and Linux arm64 musl, one receipt per host, measured fresh on the exact integrated revision; historical ratchet scores are recorded separately and never stand in for the exact-head measurement. WAL integration (wal-engine), end-to-end WAL crash recovery (wal-crash) and complete native consumer replays (replay-full) are hard prerequisites of C6. Every required case passes, or the gate C6 stays closed. Implement `make qualify` here.
 
 ## perf-baseline
 
