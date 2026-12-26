@@ -1439,7 +1439,9 @@ proc check_writer_concurrency(exe: Path, script: Path, dir: Path) -> Result[Stat
   }
   wait_for_path(ready, 45000)?
   let ops = hostfile.host_operations()
-  var max_seen = 0
+  var previous_salt = ""
+  var previous_frame = 0
+  var saw_change = false
   var rounds = 0
   let start = time.monotonic()?
   while rounds < 8 {
@@ -1449,10 +1451,20 @@ proc check_writer_concurrency(exe: Path, script: Path, dir: Path) -> Result[Stat
     let state = lock.State(store: model.HostStore, handle: model.HostHandle(db_file), level: transaction.Unlocked)
     let begin = wal_read.begin_read(ops, state, wal_file, shm_file, lim(0), 5000)
     let snapshot = must_snapshot(begin, f"concurrent_round_{rounds}")?
-    stats = check_bool(stats, f"concurrent.round{rounds}.advances", true, snapshot.header.max_frame >= max_seen)
-    if snapshot.header.max_frame > max_seen {
-      max_seen = snapshot.header.max_frame
+    let salt_hex = snapshot.header.salt.hex()
+    if previous_salt != "" {
+      if salt_hex == previous_salt {
+        stats = check_bool(stats, f"concurrent.round{rounds}.advances", true, snapshot.header.max_frame >= previous_frame)
+        if snapshot.header.max_frame != previous_frame {
+          saw_change = true
+        }
+      } else {
+        stats = check_bool(stats, f"concurrent.round{rounds}.restart_forward", true, snapshot.header.max_frame >= 1)
+        saw_change = true
+      }
     }
+    previous_salt = salt_hex
+    previous_frame = snapshot.header.max_frame
     let page_one_before = wal_read.read_page(snapshot, 1)?
     let last_before = wal_read.read_page(snapshot, snapshot.page_count)?
     time.sleep(15ms)?
@@ -1476,8 +1488,10 @@ proc check_writer_concurrency(exe: Path, script: Path, dir: Path) -> Result[Stat
   reaped = true
   stats = check_bool(stats, "concurrent.writer_exited_ok", true, status.ok)
   let summary_text = summary_path.read_text()?.trim()
-  stats = check_bool(stats, "concurrent.writer_committed", true, summary_text.find("commits=") != null)
-  stats = check_bool(stats, "concurrent.saw_commits", true, max_seen > 1)
+  let commit_text = summary_text.replace("commits=", with: "")
+  let writer_commits = commit_text.parse_int_decimal() ?? 0
+  stats = check_bool(stats, "concurrent.writer_committed", true, writer_commits > 1)
+  stats = check_bool(stats, "concurrent.saw_change", true, saw_change)
   let _ = elapsed
   let _ = db.close()?
   clean_db(db_path)
