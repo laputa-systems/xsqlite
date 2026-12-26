@@ -3,7 +3,10 @@
 ##! A write transaction starts by taking SHARED then RESERVED authority on the database handle and creating the named journal file. The journal holds the old image of every page it overwrites, its original page count, the page size and a nonce checksum for each record. Pages reach the database only after the journal is durable: SyncNormal patches the record count and syncs the journal once, then makes the journal directory durable; SyncFull and SyncExtra first sync the journal with a zeroed header magic, patch the magic and record count, then sync it a second time, so a torn header never names missing records. Before writing database pages the transaction upgrades to EXCLUSIVE authority. Commit writes the remaining pages with page 1's change counter advanced past the base generation, resizes the file to the snapshot page count, syncs the database unless the level is SyncOff, closes and unlinks the journal, and syncs the journal directory again. SyncExtra also syncs the directory after the database sync while the journal is still present. SyncOff performs no syncs, writes the derived record count 0xffffffff into the journal header and does not promise durability. Recovery and rollback always sync the database before removing the journal so an interrupted recovery replays again and still yields the old state.
 ##!
 ##! Spilling happens when a dirty snapshot exceeds limits.dirty_pages: spill writes dirty pages other than page 1 to the database after journaling their old images, and returns a snapshot whose overlay holds only the pages still dirty. Rollback restores the original database from the journal; rollback_to restores the original database, journals and writes the savepoint's remaining pages, and leaves the journal hot for the transaction's eventual commit or rollback, so retained savepoint snapshots stay consistent with the file.
+##!
+##! commit_no_journal is the explicit UnsafeNonDurable commit path: it validates limits, format, snapshot and the live base generation, takes EXCLUSIVE authority, writes every overlay page directly with page 1's change counter advanced, resizes the file, and syncs the database unless the level is SyncOff (plus the database directory for SyncExtra), creating no journal file and therefore offering no rollback atomicity. Any other durability profile is refused before a page is written.
 
+use src.contracts.connection as conn
 use src.contracts.failure
 use src.contracts.page as page
 use src.contracts.transaction
@@ -1070,6 +1073,120 @@ export proc commit(ops: model.Ops, state: lock.State, journal_path: Path, snapsh
   }
   let txn = active
   finish(ops, txn, snapshot, limits)
+}
+
+## Commits snapshot's overlay directly to the database handle without a rollback journal. Requires the UnsafeNonDurable durability profile; refuses negative limits, invalid snapshots, WAL snapshots, WAL-mode databases and a stale base generation before writing any page. Writes every overlay page in page order with page 1's change counter advanced, resizes the file to the snapshot page count, syncs unless sync is SyncOff, syncs the database directory for SyncExtra, and creates no journal file so a failed or interrupted commit cannot be rolled back. The returned state carries EXCLUSIVE authority.
+export proc commit_no_journal(ops: model.Ops, state: lock.State, snapshot: page.Snapshot, limits: transaction.Limits, sync: transaction.SyncLevel, profile: conn.DurabilityProfile) -> CommitCall {
+  if profile != conn.UnsafeNonDurable {
+    return CommitCall(state: state, result: Err(failure.DbError.Unsupported(feature: "journal mode", message: "unsupported: journal mode OFF requires the unsafe non-durable connection profile (PRAGMA journal_mode = OFF)")))
+  }
+  if limits.dirty_pages < 0 or limits.value_bytes < 0 {
+    return CommitCall(state: state, result: Err(failure.DbError.Misuse(message: "transaction limits must not be negative")))
+  }
+  if snapshot.page_count < 1 or snapshot.page_count > 4294967295 {
+    return CommitCall(state: state, result: Err(failure.DbError.Corrupt(page: 1, message: "snapshot has no valid page 1")))
+  }
+  match validate_generation(snapshot.base) {
+    Ok(_) => {}
+    Err(error) => { return CommitCall(state: state, result: Err(error)) }
+  }
+  match validate_format(snapshot.format) {
+    Ok(_) => {}
+    Err(error) => { return CommitCall(state: state, result: Err(error)) }
+  }
+  var empty_spilled: Map[Bool] = {}
+  let require_page_one = snapshot.overlay.len() > 0 or snapshot.page_count != snapshot.base.page_count
+  match validate_snapshot(snapshot, empty_spilled, require_page_one) {
+    Ok(_) => {}
+    Err(error) => { return CommitCall(state: state, result: Err(error)) }
+  }
+  let exclusive = ensure_exclusive(ops, state)
+  var current = exclusive.state
+  match exclusive.result {
+    Ok(_) => {}
+    Err(error) => { return CommitCall(state: current, result: Err(error)) }
+  }
+  let generation = read_generation(ops, current, snapshot.base, snapshot.format)
+  current = generation.state
+  match generation.result {
+    Ok(_) => {}
+    Err(error) => { return CommitCall(state: current, result: Err(error)) }
+  }
+  if snapshot.overlay.len() == 0 {
+    return CommitCall(state: current, result: Ok(()))
+  }
+  let page_one = match commit_page_one(snapshot, snapshot.base) {
+    Ok(value) => value
+    Err(error) => { return CommitCall(state: current, result: Err(error)) }
+  }
+  let page_size = snapshot.format.page_size
+  var numbers: List[Int] = []
+  for {key: key, value: _} in snapshot.overlay {
+    let number = match key.parse_int_decimal() {
+      Ok(value) => value
+      Err(_) => 0
+    }
+    numbers += [number]
+  }
+  for number in sort_ints(numbers) {
+    let image = if number == 1 {
+      page_one
+    } else {
+      match snapshot.overlay.get(f"{number}") {
+        Ok(value) => value
+        Err(_) => { return CommitCall(state: current, result: Err(failure.DbError.Misuse(message: f"page {number} is missing from the overlay"))) }
+      }
+    }
+    let offset = match page_offset(number, page_size) {
+      Ok(value) => value
+      Err(error) => { return CommitCall(state: current, result: Err(error)) }
+    }
+    let written = write_all(ops, current, current.handle, offset, image)
+    current = written.state
+    match written.result {
+      Ok(_) => {}
+      Err(error) => { return CommitCall(state: current, result: Err(error)) }
+    }
+  }
+  let target_bytes = snapshot.page_count * page_size
+  let sized = file_size(ops, current, current.handle)
+  current = sized.state
+  let size = match sized.result {
+    Ok(value) => value
+    Err(error) => { return CommitCall(state: current, result: Err(error)) }
+  }
+  if size != target_bytes {
+    let resized = ops.truncate(current.store, current.handle, target_bytes)
+    current = with_store(current, resized.store)
+    match resized.result {
+      Ok(_) => {}
+      Err(error) => { return CommitCall(state: current, result: Err(map_io("resize database", error))) }
+    }
+  }
+  if sync != transaction.SyncOff {
+    let synced = ops.sync(current.store, current.handle)
+    current = with_store(current, synced.store)
+    match synced.result {
+      Ok(_) => {}
+      Err(error) => { return CommitCall(state: current, result: Err(map_io("sync database", error))) }
+    }
+    match sync {
+      transaction.SyncExtra => {
+        let db_path: Path? = snapshot.path
+        if db_path != null {
+          let parent = (db_path ?? p".").parent() ?? p"."
+          let directory = ops.sync_dir(current.store, parent)
+          current = with_store(current, directory.store)
+          match directory.result {
+            Ok(_) => {}
+            Err(error) => { return CommitCall(state: current, result: Err(map_io("sync database directory", error))) }
+          }
+        }
+      },
+      else => {}
+    }
+  }
+  CommitCall(state: current, result: Ok(()))
 }
 
 proc apply_plan(ops: model.Ops, state: lock.State, plan: jf.RecoveryPlan, page_size: Int) -> StateUnitCall {

@@ -621,7 +621,7 @@ proc refresh_snapshot(db: Database, timeout_ms: Int) -> Result[Database, failure
   if existing.overlay.len() == page_count and same_generation(existing.base, generation) and existing.format.page_size == page_size and existing.format.usable_size == usable and existing.page_count == page_count and db.connection.schema.cookie == decoded.schema_cookie {
     var same = with_state(db, state)
     var same_connection = db.connection
-    same_connection.journal = transaction.DeleteJournal
+    same_connection.journal = if db.connection.journal == transaction.NoJournal { transaction.NoJournal } else { transaction.DeleteJournal }
     same.connection = same_connection
     return Ok(same)
   }
@@ -642,7 +642,7 @@ proc refresh_snapshot(db: Database, timeout_ms: Int) -> Result[Database, failure
   )
   let loaded = catalog.load(snapshot, db.connection.limits)?
   var connection = db.connection
-  connection.journal = transaction.DeleteJournal
+  connection.journal = if db.connection.journal == transaction.NoJournal { transaction.NoJournal } else { transaction.DeleteJournal }
   connection.snapshot = snapshot
   connection.schema = loaded
   var next = db
@@ -719,8 +719,8 @@ pure open_options(mode: conn.OpenMode) -> model.OpenOptions {
   }
 }
 
-## Opens a database file in read-only, read-write or create mode. A missing file fails with CantOpen unless creating. The file is validated and its schema loaded under a SHARED lock after hot-journal recovery; unsupported files fail before any change.
-export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits) -> Result[Database, failure.DbError] {
+## Opens a database file in read-only, read-write or create mode under a durability profile. Durable is the default and keeps DELETE/WAL journaling with crash-consistent recovery; UnsafeNonDurable is an explicit opt-in required for PRAGMA journal_mode = OFF and PRAGMA synchronous = OFF. A missing file fails with CantOpen unless creating. The file is validated and its schema loaded under a SHARED lock after hot-journal recovery; unsupported files fail before any change.
+export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable) -> Result[Database, failure.DbError] {
   let target = resolve_target(path, mode)?
   let ops = hostfile.host_operations()
   let opened = ops.open(model.HostStore, target, open_options(mode))
@@ -738,7 +738,7 @@ export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits) ->
     frames: {},
     wal_path: null,
   )
-  let placeholder = conn.Connection(mode: mode, snapshot: empty_snapshot, schema: cschema.Schema(cookie: 0, tables: {}, views: {}, triggers: {}), state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
+  let placeholder = conn.Connection(mode: mode, snapshot: empty_snapshot, schema: cschema.Schema(cookie: 0, tables: {}, views: {}, triggers: {}), state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: pragma.encode(pragma.defaults(profile)), attached: [])
   let seed = Database(path: target, journal_path: journal_path_for(target), state: state, connection: placeholder)
   let prepared = prepare_lock(seed, 0, true)
   var prepared_db = prepared.database
@@ -793,10 +793,16 @@ proc materialize_execution(execution: conn.Execution) -> Result[StepResult, fail
 }
 
 proc check_journal_mode(after: conn.Connection) -> Result[Unit, failure.DbError] {
-  if after.journal != transaction.DeleteJournal and after.journal != transaction.WalJournal {
-    return Err(failure.DbError.Unsupported(feature: "journal mode", message: "file databases support only DELETE and WAL journal modes"))
+  if after.journal == transaction.DeleteJournal or after.journal == transaction.WalJournal {
+    return Ok(())
   }
-  Ok(())
+  if after.journal == transaction.NoJournal {
+    if pragma.durability_of(after) == conn.UnsafeNonDurable {
+      return Ok(())
+    }
+    return Err(failure.DbError.Unsupported(feature: "journal mode", message: "unsupported: journal mode OFF requires the unsafe non-durable connection profile (PRAGMA journal_mode = OFF)"))
+  }
+  Err(failure.DbError.Unsupported(feature: "journal mode", message: "file databases support only DELETE and WAL journal modes"))
 }
 
 proc fresh_generation(committed: cpage.Snapshot) -> cpage.Generation {
@@ -907,15 +913,25 @@ proc commit_snapshot(database: Database, connection: conn.Connection, base: cpag
     Ok(_) => {}
   }
   let snapshot = connection.snapshot
-  let call = journal.commit(ops, db.state, db.journal_path, snapshot, connection.limits, connection.sync)
-  var current = with_state(db, call.state)
-  match call.result {
-    Err(error) => {
-      let recovered = recover_journal(current, 0)
-      current = recovered.database
-      return CommitOutcome(database: current, result: Err(error))
-    },
-    Ok(_) => {}
+  var current = db
+  if connection.journal == transaction.NoJournal {
+    let call = journal.commit_no_journal(ops, db.state, snapshot, connection.limits, connection.sync, pragma.durability_of(connection))
+    current = with_state(db, call.state)
+    match call.result {
+      Err(error) => { return CommitOutcome(database: current, result: Err(error)) },
+      Ok(_) => {}
+    }
+  } else {
+    let call = journal.commit(ops, db.state, db.journal_path, snapshot, connection.limits, connection.sync)
+    current = with_state(db, call.state)
+    match call.result {
+      Err(error) => {
+        let recovered = recover_journal(current, 0)
+        current = recovered.database
+        return CommitOutcome(database: current, result: Err(error))
+      },
+      Ok(_) => {}
+    }
   }
   let generation = fresh_generation(snapshot)
   let page_one = match snapshot.overlay.get("1") {
@@ -1106,16 +1122,34 @@ proc journal_mode_statement(database: Database, parsed: ast.Parsed, parameters: 
       if target == before.journal {
         return ok_call(database, ready)
       }
+      let off_opted_in = pragma.durability_of(before) == conn.UnsafeNonDurable
       if target != transaction.DeleteJournal and target != transaction.WalJournal {
-        return fail_call(database, before, failure.DbError.Unsupported(feature: "journal mode", message: "file databases support only DELETE and WAL journal modes"))
+        if target != transaction.NoJournal or !off_opted_in {
+          let message = if target == transaction.NoJournal {
+            "unsupported: journal mode OFF requires the unsafe non-durable connection profile (PRAGMA journal_mode = OFF)"
+          } else {
+            "file databases support only DELETE and WAL journal modes"
+          }
+          return fail_call(database, before, failure.DbError.Unsupported(feature: "journal mode", message: message))
+        }
       }
       if before.state != transaction.AutoCommit {
         let message = if target == transaction.WalJournal {
           "cannot change into wal mode from within a transaction"
+        } else if target == transaction.NoJournal {
+          "cannot change into off mode from within a transaction"
         } else {
           "cannot change out of wal mode from within a transaction"
         }
         return fail_call(database, before, failure.DbError.Sql(message: message))
+      }
+      if target == transaction.NoJournal and before.journal == transaction.DeleteJournal {
+        let mode_check = check_journal_mode(ready.connection)
+        match mode_check {
+          Err(error) => { return fail_call(database, before, error) },
+          Ok(_) => {}
+        }
+        return ok_call(database, ready)
       }
       if before.mode == conn.OpenReadOnly {
         return fail_call(database, before, failure.DbError.ReadOnly(message: READONLY_MESSAGE))
@@ -1153,7 +1187,7 @@ proc journal_mode_statement(database: Database, parsed: ast.Parsed, parameters: 
             Ok(_) => {}
           }
         }
-      } else {
+      } else if before.journal == transaction.WalJournal {
         let left = wal_write.leave_wal(ops, db.state, wal_path_for(db.path), shm_path_for(db.path), db.journal_path, before.limits, before.sync, timeout_ms)
         db = with_state(db, left.state)
         match left.result {
@@ -1176,7 +1210,7 @@ proc journal_mode_statement(database: Database, parsed: ast.Parsed, parameters: 
       var merged = ready.connection
       merged.snapshot = db.connection.snapshot
       merged.schema = db.connection.schema
-      merged.journal = db.connection.journal
+      merged.journal = target
       db = with_connection(db, merged)
       ok_call(db, StepResult(connection: merged, columns: ready.columns, rows: ready.rows))
     }
@@ -1534,16 +1568,30 @@ proc transaction_statement(database: Database, parsed: ast.Parsed, parameters: L
             Err(error) => { return fail_call(db, active, error) },
             Ok(_) => {}
           }
-          if ready.connection.state == transaction.AutoCommit {
-            var ending = ready.connection
+          var settled_connection = ready.connection
+          if active.journal == transaction.NoJournal {
+            match parsed.statement {
+              ast.RollbackTo(_) => {
+                settled_connection.snapshot = active.snapshot
+                settled_connection.schema = active.schema
+                settled_connection.attached = active.attached
+              },
+              else => {}
+            }
+          }
+          if settled_connection.state == transaction.AutoCommit {
+            var ending = settled_connection
             ending.savepoints = []
-            if snapshot_changed(base_frame, ending.snapshot) {
-              let outcome = commit_snapshot(db, ending, base_frame, timeout_ms)
+            let anchor = if ending.journal == transaction.NoJournal { active.snapshot } else { base_frame }
+            let anchor_schema = if ending.journal == transaction.NoJournal { active.schema } else { base_schema }
+            if snapshot_changed(anchor, ending.snapshot) {
+              let outcome = commit_snapshot(db, ending, anchor, timeout_ms)
               match outcome.result {
                 Ok(_) => {
                   let released = release_all(outcome.database)
                   let settled = with_state(outcome.database, released.state)
-                  return ok_call(settled, committed_result(ready, settled))
+                  let ready_result = StepResult(connection: ending, columns: ready.columns, rows: ready.rows)
+                  return ok_call(settled, committed_result(ready_result, settled))
                 },
                 Err(error) => {
                   match error {
@@ -1557,8 +1605,8 @@ proc transaction_statement(database: Database, parsed: ast.Parsed, parameters: L
                       let released = release_all(outcome.database)
                       let settled = with_state(outcome.database, released.state)
                       var rolled = db.connection
-                      rolled.snapshot = base_frame
-                      rolled.schema = base_schema
+                      rolled.snapshot = anchor
+                      rolled.schema = anchor_schema
                       rolled.state = transaction.AutoCommit
                       rolled.savepoints = []
                       return fail_call(settled, rolled, error)
@@ -1572,8 +1620,22 @@ proc transaction_statement(database: Database, parsed: ast.Parsed, parameters: L
               return ok_call(with_connection(settled, ending), StepResult(connection: ending, columns: ready.columns, rows: ready.rows))
             }
           }
-          let updated = with_connection(db, ready.connection)
-          ok_call(updated, ready)
+          if active.journal == transaction.NoJournal and snapshot_changed(active.snapshot, settled_connection.snapshot) {
+            let outcome = commit_snapshot(db, settled_connection, active.snapshot, timeout_ms)
+            match outcome.result {
+              Ok(_) => {
+                let finished = outcome.database.connection
+                return ok_call(outcome.database, StepResult(connection: finished, columns: ready.columns, rows: ready.rows))
+              },
+              Err(error) => {
+                let released = release_all(outcome.database)
+                let settled = with_state(outcome.database, released.state)
+                return fail_call(settled, active, error)
+              }
+            }
+          }
+          let updated = with_connection(db, settled_connection)
+          ok_call(updated, StepResult(connection: settled_connection, columns: ready.columns, rows: ready.rows))
         }
       }
     }
@@ -1596,6 +1658,24 @@ proc commit_control(database: Database, parsed: ast.Parsed, parameters: List[val
       }
     }
   } else {
+    if before.journal == transaction.NoJournal {
+      let stepped = engine.step(before, parsed, parameters)
+      match stepped {
+        Err(failed) => match failed {
+          engine.StatementFailure.Failed {connection: next, cause} => fail_call(database, next, cause)
+        },
+        Ok(execution) => {
+          match materialize_execution(execution) {
+            Err(error) => fail_call(database, before, error),
+            Ok(ready) => {
+              let released = release_all(database)
+              let settled = with_state(database, released.state)
+              ok_call(settled, ready)
+            }
+          }
+        }
+      }
+    } else {
     let timeout_ms = busy_timeout(before)
     let base_frame = if before.savepoints.len() > 0 { before.savepoints[0].snapshot } else { before.snapshot }
     let base_schema = if before.savepoints.len() > 0 { before.savepoints[0].schema } else { before.schema }
@@ -1678,6 +1758,7 @@ proc commit_control(database: Database, parsed: ast.Parsed, parameters: List[val
         }
       }
     }
+    }
   }
 }
 
@@ -1693,9 +1774,15 @@ proc rollback_control(database: Database, parsed: ast.Parsed, parameters: List[v
       match materialized {
         Err(error) => fail_call(database, before, error),
         Ok(ready) => {
+          var kept = ready.connection
+          if before.journal == transaction.NoJournal {
+            kept.snapshot = before.snapshot
+            kept.schema = before.schema
+            kept.attached = before.attached
+          }
           let released = release_all(database)
           let settled = with_state(database, released.state)
-          ok_call(settled, ready)
+          ok_call(settled, StepResult(connection: kept, columns: ready.columns, rows: ready.rows))
         }
       }
     }

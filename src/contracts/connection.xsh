@@ -8,6 +8,17 @@ use src.contracts.value
 ## How a database is opened.
 export enum OpenMode { OpenReadOnly, OpenReadWrite, OpenCreate }
 
+## The durability profile a connection is opened with. Durable keeps atomic rollback-journal or WAL commits and crash-consistent recovery; UnsafeNonDurable is an explicit opt-in required before PRAGMA journal_mode = OFF or PRAGMA synchronous = OFF is accepted on a file connection.
+export enum DurabilityProfile { Durable, UnsafeNonDurable }
+
+## The text a durability profile is reported as in CLI receipts and qualification records.
+export pure durability_text(profile: DurabilityProfile) -> Str {
+  match profile {
+    Durable => "durable",
+    UnsafeNonDurable => "unsafe",
+  }
+}
+
 ## An attached database: its name as written, its attach sequence number and its own snapshot and schema.
 export type AttachedDatabase = {seq: Int, name: Str, snapshot: page.Snapshot, schema: schema.Schema}
 
