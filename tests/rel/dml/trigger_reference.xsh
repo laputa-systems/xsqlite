@@ -157,7 +157,7 @@ proc materialize(snapshot: cpage.Snapshot, path: Path) -> Result[Unit] {
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, conn_limits: transaction.Limits, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: conn_limits, foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: conn_limits, foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
 }
 
 proc prepare_images(dir: Path, label: Str, setup: List[Str], page_size: Int) -> Result[Unit] {

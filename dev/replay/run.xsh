@@ -1,4 +1,4 @@
-##! Replay runner for dev/inventory/replay and private replay directories: runs every SQL script through the pinned SQLite oracle adapter and the native engine driver over the typed adapter protocol, compares every statement result and the reopened final table contents, reports pass, divergent or unsupported per script by feature class, runs a negative control on the comparator, and exits nonzero on divergence or infrastructure failure. The optional positional argument is a replay script directory; the default is dev/inventory/replay.
+##! Replay runner for dev/inventory/replay and private replay directories: runs every SQL script through the pinned SQLite oracle adapter and the native engine driver over the typed adapter protocol, compares every statement result and the reopened final table contents, reports pass, divergent or unsupported per script by feature class, runs a negative control on the comparator, and exits nonzero on divergence or infrastructure failure. The optional positional argument is a replay script directory; the default is dev/inventory/replay. Text cells replace each side's own scratch database path with <db>, because the two drivers run on two distinct files by construction, so PRAGMA database_list reports one comparable file column.
 
 use applet
 use bytes
@@ -572,6 +572,50 @@ proc compare_responses(oracle: Response, engine: Response, allow_unordered: Bool
   CompareOutcome(equal: true, detail: "", rows: rows_total, unordered_used: unordered_used)
 }
 
+proc normalize_cell(cell: Str, path_hex: Str) -> Str {
+  if path_hex.byte_len() == 0 { return cell }
+  if cell.byte_len() == 0 or (cell.byte_at(0) ?? 0) != 116 { return cell }
+  let hex = cell.byte_slice(offset: 1, length: cell.byte_len() - 1)
+  if hex.find(path_hex) == null { return cell }
+  var out = "t"
+  var index = 0
+  while index < hex.byte_len() {
+    let found = hex.find(path_hex, index)
+    if found == null {
+      out = out + hex.byte_slice(offset: index, length: hex.byte_len() - index)
+      index = hex.byte_len()
+    } else {
+      let at = found ?? index
+      out = out + hex.byte_slice(offset: index, length: at - index) + "3c64623e"
+      index = at + path_hex.byte_len()
+    }
+  }
+  out
+}
+
+proc normalize_rows(rows: List[List[Str]], path_hex: Str) -> List[List[Str]] {
+  var out: List[List[Str]] = []
+  for row in rows {
+    var cells: List[Str] = []
+    for cell in row {
+      cells += [normalize_cell(cell, path_hex)]
+    }
+    out += [cells]
+  }
+  out
+}
+
+proc normalize_response(response: Response, db_path: Path) -> Response {
+  let path_hex = bytes.from_text(db_path.display()).hex()
+  var blocks: List[Block] = []
+  for block in response.blocks {
+    blocks += [Block(columns: block.columns, rows: normalize_rows(block.rows, path_hex), changes: block.changes, last_rowid: block.last_rowid)]
+  }
+  Response(blocks: blocks, errored: response.errored, primary: response.primary, extended: response.extended,
+    message_hex: response.message_hex, partial_columns: response.partial_columns,
+    partial_rows: normalize_rows(response.partial_rows, path_hex))
+}
+
 proc unsupported_feature(response: Response) -> Str? {
   if !response.errored { return null }
   let message = message_text(response.message_hex)
@@ -763,7 +807,7 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
   var stopped_early = false
   while index < statements.len() {
     let sql = statements[index]
-    let oracle_response = send_exec(oracle_handle, "main", sql)?
+    let oracle_response = normalize_response(send_exec(oracle_handle, "main", sql)?, oracle_db)
     let engine_result = send_exec(engine_handle, "main", sql)
     match engine_result {
       Err(error) => {
@@ -773,7 +817,8 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
         }
         return Err(error)
       },
-      Ok(engine_response) => {
+      Ok(raw_engine_response) => {
+        let engine_response = normalize_response(raw_engine_response, engine_db)
         let feature = unsupported_feature(engine_response)
         if feature != null {
           let feature_name = feature ?? ""

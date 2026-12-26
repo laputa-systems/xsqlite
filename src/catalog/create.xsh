@@ -7,7 +7,10 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.contracts.relation
 use src.fts.write as fts_write
+use src.rel.query.functions as function_dispatch
+use src.rel.row_expr as row_expr
 use src.rel.value.affinity
 use src.sql.token
 use src.storage.codec.header
@@ -703,6 +706,134 @@ pure validate_check_expr(expr: ast.Expr, columns: List[schema.Column]) -> Result
   }
 }
 
+const NON_DETERMINISTIC_FUNCTIONS: List[Str] = ["random", "randomblob"]
+const NON_DETERMINISTIC_DATE_FUNCTIONS: List[Str] = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
+
+pure in_list(names: List[Str], name: Str) -> Bool {
+  for item in names {
+    if item == name { return true }
+  }
+  false
+}
+
+pure index_function_error(name: Str, context: Str, is_where: Bool) -> Result[Unit, failure.DbError] {
+  let lower = ascii_lower(name)
+  if in_list(NON_DETERMINISTIC_FUNCTIONS, lower) {
+    if is_where {
+      return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
+    }
+    return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
+  }
+  if in_list(NON_DETERMINISTIC_DATE_FUNCTIONS, lower) {
+    if is_where {
+      return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
+    }
+    return Err(failure.DbError.Sql(message: f"non-deterministic use of {lower}() in an index"))
+  }
+  Ok(())
+}
+
+proc validate_index_expr(expr: ast.Expr, columns: List[schema.Column], context: Str, is_where: Bool) -> Result[Unit, failure.DbError] {
+  match expr {
+    ast.Literal(_) => Ok(()),
+    ast.Boolean(_) => Ok(()),
+    ast.Parameter(_) => Err(failure.DbError.Sql(message: f"parameters prohibited in {context}")),
+    ast.Column(reference) => {
+      if reference.schema != null or reference.table != null {
+        let qualifier = reference.schema ?? (reference.table ?? "")
+        return Err(failure.DbError.Sql(message: "no such column: " + qualifier + "." + reference.name))
+      }
+      let position = column_position(columns, reference.name)
+      if position == null {
+        return Err(failure.DbError.Sql(message: "no such column: " + reference.name))
+      }
+      Ok(())
+    },
+    ast.Unary(_, inner) => validate_index_expr(inner, columns, context, is_where),
+    ast.Binary(_, left, right) => {
+      validate_index_expr(left, columns, context, is_where)?
+      validate_index_expr(right, columns, context, is_where)
+    },
+    ast.Pattern(test) => {
+      validate_index_expr(test.subject, columns, context, is_where)?
+      validate_index_expr(test.pattern, columns, context, is_where)?
+      if test.escape != null {
+        let inner = test.escape ?? ast.Literal(value.SqlNull)
+        validate_index_expr(inner, columns, context, is_where)?
+      }
+      Ok(())
+    },
+    ast.Between(test) => {
+      validate_index_expr(test.subject, columns, context, is_where)?
+      validate_index_expr(test.low, columns, context, is_where)?
+      validate_index_expr(test.high, columns, context, is_where)
+    },
+    ast.In(test) => {
+      validate_index_expr(test.subject, columns, context, is_where)?
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            validate_index_expr(item, columns, context, is_where)?
+          }
+          Ok(())
+        },
+        ast.InSelect(_) => Err(failure.DbError.Sql(message: f"subqueries prohibited in {context}")),
+        ast.InTable(_) => Err(failure.DbError.Sql(message: f"subqueries prohibited in {context}")),
+      }
+    },
+    ast.Collate(inner, _) => validate_index_expr(inner, columns, context, is_where),
+    ast.Cast(inner, _) => validate_index_expr(inner, columns, context, is_where),
+    ast.Case(case_expr) => {
+      if case_expr.subject != null {
+        validate_index_expr(case_expr.subject ?? ast.Literal(value.SqlNull), columns, context, is_where)?
+      }
+      for arm in case_expr.arms {
+        validate_index_expr(arm.condition, columns, context, is_where)?
+        validate_index_expr(arm.result, columns, context, is_where)?
+      }
+      if case_expr.otherwise != null {
+        validate_index_expr(case_expr.otherwise ?? ast.Literal(value.SqlNull), columns, context, is_where)?
+      }
+      Ok(())
+    },
+    ast.Function(call) => {
+      index_function_error(call.name, context, is_where)?
+      for arg in call.args {
+        validate_index_expr(arg, columns, context, is_where)?
+      }
+      for term in call.order_by {
+        validate_index_expr(term.expr, columns, context, is_where)?
+      }
+      if call.filter != null {
+        validate_index_expr(call.filter ?? ast.Literal(value.SqlNull), columns, context, is_where)?
+      }
+      let kind = function_dispatch.classify_call(call.name, call.args.len())
+      match kind {
+        function_dispatch.CallAggregate => Err(failure.DbError.Sql(message: f"misuse of aggregate function {call.name}()")),
+        function_dispatch.CallWindow => Err(failure.DbError.Sql(message: f"misuse of window function {call.name}()")),
+        else => {
+          let _ = function_dispatch.check_call(call.name, call.args.len(), call.star, call.distinct, call.order_by.len() > 0, call.filter != null, call.over != null)?
+          Ok(())
+        },
+      }
+    },
+    ast.Exists(_) => Err(failure.DbError.Sql(message: f"subqueries prohibited in {context}")),
+    ast.Scalar(_) => Err(failure.DbError.Sql(message: f"subqueries prohibited in {context}")),
+    ast.RowValue(items) => {
+      for item in items {
+        validate_index_expr(item, columns, context, is_where)?
+      }
+      Ok(())
+    },
+    ast.Raise(_, message_expr) => {
+      if message_expr != null {
+        validate_index_expr(message_expr ?? ast.Literal(value.SqlNull), columns, context, is_where)?
+      }
+      Ok(())
+    },
+  }
+}
+
 pure validate_checks(body: ast.TableBody, columns: List[schema.Column]) -> Result[Unit, failure.DbError] {
   for col in body.columns {
     for rule in col.checks {
@@ -1000,17 +1131,22 @@ pure find_primary_synthetic(table: schema.Table) -> Result[schema.Index, failure
   Err(failure.DbError.Corrupt(page: table.root_page, message: f"WITHOUT ROWID table {table.name} has no primary key index"))
 }
 
-pure resolve_index_keys(table: schema.Table, stmt: ast.CreateIndex, limits: transaction.Limits) -> Result[List[schema.IndexKey], failure.DbError> {
+proc resolve_index_keys(table: schema.Table, stmt: ast.CreateIndex, limits: transaction.Limits) -> Result[List[schema.IndexKey], failure.DbError> {
   if stmt.columns.len() > limits.columns {
     return Err(failure.DbError.ResourceLimit(limit: "columns", message: "too many index columns"))
   }
   var keys: List[schema.IndexKey] = []
   for part in stmt.columns {
-    let column_index = match part.expr {
-      ast.Column(reference) => find_or_missing_column(table.columns, reference)?,
-      else => { return Err(failure.DbError.Unsupported(feature: "expression index", message: "expression indexes are not supported")) },
+    var column_index: Int? = null
+    var collation = value.Binary
+    match part.expr {
+      ast.Column(reference) => {
+        let position = find_or_missing_column(table.columns, reference)?
+        column_index = position
+        collation = table.columns[position].collation
+      },
+      else => { validate_index_expr(part.expr, table.columns, "index expressions", false)? },
     }
-    var collation = table.columns[column_index].collation
     if part.collation != null {
       let name = part.collation ?? ""
       collation = collation_from_name(name)?
@@ -1134,54 +1270,37 @@ proc create_index(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Create
   }
   let keys = resolve_index_keys(table, stmt, limits)?
   if stmt.filter != null {
-    return Err(failure.DbError.Unsupported(feature: "partial index", message: "partial indexes are not supported"))
+    validate_index_expr(stmt.filter ?? ast.Literal(value.SqlNull), table.columns, "partial index WHERE clauses", true)?
   }
   let stored_sql = stored_statement_sql(parsed.text, if stmt.unique { "CREATE UNIQUE INDEX " } else { "CREATE INDEX " }, "index")?
-  let provisional = schema.Index(name: stmt.name.name, table: table.name, root_page: 0, unique: stmt.unique, automatic: false, keys: keys, filter: null, sql: stored_sql)
+  let provisional = schema.Index(name: stmt.name.name, table: table.name, root_page: 0, unique: stmt.unique, automatic: false, keys: keys, filter: stmt.filter, sql: stored_sql)
   let full_parts = catalog.index_key_parts(table, provisional)?
-  var value_positions: List[Int] = []
-  for key in keys {
-    value_positions += [key.column ?? 0]
-  }
-  var append_rowid = false
-  if table.body.without_rowid {
-    let primary = find_primary_synthetic(table)?
-    for pk_key in primary.keys {
-      let pk_col = pk_key.column ?? -1
-      var covered = false
-      for key in keys {
-        if (key.column ?? -2) == pk_col and key.collation == pk_key.collation {
-          covered = true
-        }
-      }
-      if !covered {
-        value_positions += [pk_col]
-      }
-    }
-  } else {
-    append_rowid = true
-  }
-  let expected_parts = if append_rowid { value_positions.len() + 1 } else { value_positions.len() }
-  if full_parts.len() != expected_parts {
-    return Err(failure.DbError.Misuse(message: "index key parts do not match its columns"))
-  }
   let cap = max_payload(limits)
   let rows = match collect_table_rows(before, writable, table.name, cap) {
     Ok(collected) => collected,
     Err(error) => { return Err(to_db_error(error)) },
   }
+  let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
   var entries_values: List[List[value.Value]] = []
   let prefix_parts: List[ordering.KeyPart] = full_parts[..keys.len()]
   var unique_sorted: List[List[value.Value]] = []
+  var has_expression_key = false
+  for key in keys {
+    if key.column == null { has_expression_key = true }
+  }
   for row in rows {
-    let values_row = row.values
-    var record_values: List[value.Value] = []
-    for pos in value_positions {
-      record_values += [values_row[pos]]
+    var applies = true
+    match row_expr.index_applies(table, provisional, row.values, row.rowid, [], facts, limits) {
+      Ok(flag) => { applies = flag },
+      Err(error) => { return Err(error) },
     }
-    if append_rowid {
-      let rid = row.rowid ?? 0
-      record_values += [value.SqlInt(rid)]
+    if !applies { continue }
+    let record_values = match row_expr.index_entry(table, provisional, row.values, row.rowid, [], facts, limits) {
+      Ok(found) => found,
+      Err(error) => { return Err(error) },
+    }
+    if record_values.len() != full_parts.len() {
+      return Err(failure.DbError.Misuse(message: "index key parts do not match its columns"))
     }
     if stmt.unique {
       var key_values: List[value.Value] = []
@@ -1191,7 +1310,8 @@ proc create_index(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Create
       if !contains_null(key_values, keys.len()) {
         let fresh = compare_for_unique(unique_sorted, key_values, prefix_parts)?
         if !fresh {
-          return Err(failure.DbError.Constraint(kind: failure.UniqueConstraint, message: "UNIQUE constraint failed: " + index_column_names(table, keys)))
+          let label = if has_expression_key { "index '" + stmt.name.name + "'" } else { index_column_names(table, keys) }
+          return Err(failure.DbError.Constraint(kind: failure.UniqueConstraint, message: "UNIQUE constraint failed: " + label))
         }
         unique_sorted = insert_unique_key(unique_sorted, key_values, prefix_parts)?
       }

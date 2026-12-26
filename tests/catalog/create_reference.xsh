@@ -412,6 +412,11 @@ proc run_index_fill(dir: Path, page_size: Int, stats: Stats) -> Result[Stats] {
     "CREATE UNIQUE INDEX ix_w_u ON w(u)",
     "CREATE INDEX ix_real_t_r ON real_t(r)",
     "CREATE INDEX IF NOT EXISTS ix_t_a ON t(c)",
+    "CREATE INDEX ix_t_part ON t(b) WHERE a > 0",
+    "CREATE INDEX ix_t_expr ON t(lower(b))",
+    "CREATE INDEX ix_t_expr_part ON t(a + 1) WHERE b IS NOT NULL",
+    "CREATE UNIQUE INDEX ix_u_part ON u(b) WHERE a IS NOT NULL",
+    "CREATE UNIQUE INDEX ix_w_expr ON w(v * 2) WHERE v IS NOT NULL",
   ]
   for sql_text in index_statements {
     let _ = oracle_db.execute(sql_text)?
@@ -449,6 +454,40 @@ proc run_index_fill(dir: Path, page_size: Int, stats: Stats) -> Result[Stats] {
         Err(oracle_error) => {
           let oracle_msg = sqlite_message(oracle_error.message)
           s = check_text(s, "duplicate without rowid unique index message", oracle_msg, native_msg)
+        },
+      }
+    },
+  }
+  let dup_expr_parsed = parse_statement("CREATE UNIQUE INDEX ux_dup_expr ON dup(a + 1)")?
+  match create.create(base_snap, dup_expr_parsed, lim()) {
+    Ok(_) => { s = note_bool(s, "duplicate expression unique index should fail", false, "error", "ok") },
+    Err(error) => {
+      let native_msg = match error {
+        failure.DbError.Constraint {kind, message} => message,
+        else => "not a constraint error",
+      }
+      match oracle_db.execute("CREATE UNIQUE INDEX ux_dup_expr ON dup(a + 1)") {
+        Ok(_) => { s = note_bool(s, "oracle duplicate expression unique index should fail", false, "error", "ok") },
+        Err(oracle_error) => {
+          let oracle_msg = sqlite_message(oracle_error.message)
+          s = check_text(s, "duplicate expression unique index message", oracle_msg, native_msg)
+        },
+      }
+    },
+  }
+  let dup_part_parsed = parse_statement("CREATE UNIQUE INDEX ux_dup_part ON dup(a) WHERE a > 0")?
+  match create.create(base_snap, dup_part_parsed, lim()) {
+    Ok(_) => { s = note_bool(s, "duplicate partial unique index should fail", false, "error", "ok") },
+    Err(error) => {
+      let native_msg = match error {
+        failure.DbError.Constraint {kind, message} => message,
+        else => "not a constraint error",
+      }
+      match oracle_db.execute("CREATE UNIQUE INDEX ux_dup_part ON dup(a) WHERE a > 0") {
+        Ok(_) => { s = note_bool(s, "oracle duplicate partial unique index should fail", false, "error", "ok") },
+        Err(oracle_error) => {
+          let oracle_msg = sqlite_message(oracle_error.message)
+          s = check_text(s, "duplicate partial unique index message", oracle_msg, native_msg)
         },
       }
     },
@@ -530,8 +569,6 @@ proc run_negative(dir: Path, stats: Stats) -> Result[Stats] {
     FeatureCase(sql: "CREATE VIRTUAL TABLE vt USING rtree(id, minx, maxx, miny, maxy)", feature: "virtual table"),
     FeatureCase(sql: "CREATE TABLE gen(a INT, b INT GENERATED ALWAYS AS (a + 1) VIRTUAL)", feature: "generated column"),
     FeatureCase(sql: "CREATE TABLE ccol(a TEXT COLLATE CUSTOM)", feature: "custom collation"),
-    FeatureCase(sql: "CREATE INDEX expr_idx ON t(lower(b))", feature: "expression index"),
-    FeatureCase(sql: "CREATE INDEX part_idx ON t(a) WHERE a > 0", feature: "partial index"),
   ]
   for item in unsupported {
     let parsed = parse_statement(item.sql)?
@@ -576,6 +613,15 @@ proc run_negative(dir: Path, stats: Stats) -> Result[Stats] {
     "CREATE TRIGGER tr_view BEFORE INSERT ON v BEGIN SELECT 1; END",
     "CREATE TRIGGER tr_table INSTEAD OF INSERT ON t BEGIN SELECT 1; END",
     "CREATE VIEW vp AS SELECT ?",
+    "CREATE INDEX idx_part_sub ON t(a) WHERE a IN (SELECT a FROM t)",
+    "CREATE INDEX idx_expr_sub ON t((SELECT 1))",
+    "CREATE INDEX idx_part_param ON t(a) WHERE a = ?",
+    "CREATE INDEX idx_expr_param ON t(a + ?)",
+    "CREATE INDEX idx_part_nd ON t(a) WHERE random() > 0",
+    "CREATE INDEX idx_expr_nd ON t(date('now'))",
+    "CREATE INDEX idx_part_agg ON t(a) WHERE count(*) > 0",
+    "CREATE INDEX idx_expr_agg ON t(count(*))",
+    "CREATE INDEX idx_expr_fn ON t(nosuchfn(a))",
   ]
   for sql_text in invalid {
     let parsed = parse_statement(sql_text)?

@@ -182,7 +182,7 @@ proc apply_insert_command(connection: conn.Connection, insert: ast.Insert, param
     }
     snapshot = fts_write.command(snapshot, table.name, command_text, connection.limits)?
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: 0, total_changes: connection.total_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: 0, total_changes: connection.total_changes, pragmas: connection.pragmas, attached: connection.attached)
   Ok(empty_execution(updated))
 }
 
@@ -242,7 +242,7 @@ export proc insert_rows(connection: conn.Connection, insert: ast.Insert, paramet
     null => connection.last_rowid,
     else => written.last_rowid ?? connection.last_rowid,
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: written.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: written.changes, total_changes: connection.total_changes + written.changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: written.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: written.changes, total_changes: connection.total_changes + written.changes, pragmas: connection.pragmas, attached: connection.attached)
   Ok(empty_execution(updated))
 }
 
@@ -358,7 +358,7 @@ export proc update_rows(connection: conn.Connection, update: ast.Update, paramet
   if matched > 0 {
     snapshot = fts_write.write_rows(connection.snapshot, table.name, working, connection.limits)?
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: matched, total_changes: connection.total_changes + matched, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: matched, total_changes: connection.total_changes + matched, pragmas: connection.pragmas, attached: connection.attached)
   Ok(empty_execution(updated))
 }
 
@@ -408,6 +408,6 @@ export proc delete_rows(connection: conn.Connection, deletion: ast.Delete, param
   if removed > 0 {
     snapshot = fts_write.write_rows(connection.snapshot, table.name, working, connection.limits)?
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: removed, total_changes: connection.total_changes + removed, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: removed, total_changes: connection.total_changes + removed, pragmas: connection.pragmas, attached: connection.attached)
   Ok(empty_execution(updated))
 }

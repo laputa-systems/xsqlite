@@ -656,7 +656,7 @@ proc refresh_transaction_frames(connection: conn.Connection, old_snapshot: cpage
   var frames: List[conn.SavepointFrame] = []
   for frame in connection.savepoints {
     if same_generation(frame.snapshot.base, old_snapshot.base) and same_overlay(frame.snapshot.overlay, old_snapshot.overlay) {
-      frames += [conn.SavepointFrame(name: frame.name, base: frame.base, snapshot: connection.snapshot, schema: connection.schema)]
+      frames += [conn.SavepointFrame(name: frame.name, base: frame.base, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)]
     } else {
       frames += [frame]
     }
@@ -738,7 +738,7 @@ export proc open(path: Path, mode: conn.OpenMode, limits: transaction.Limits) ->
     frames: {},
     wal_path: null,
   )
-  let placeholder = conn.Connection(mode: mode, snapshot: empty_snapshot, schema: cschema.Schema(cookie: 0, tables: {}, views: {}, triggers: {}), state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  let placeholder = conn.Connection(mode: mode, snapshot: empty_snapshot, schema: cschema.Schema(cookie: 0, tables: {}, views: {}, triggers: {}), state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
   let seed = Database(path: target, journal_path: journal_path_for(target), state: state, connection: placeholder)
   let prepared = prepare_lock(seed, 0, true)
   var prepared_db = prepared.database

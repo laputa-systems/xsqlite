@@ -246,7 +246,7 @@ pure oracle_row_sql(nrows: Int) -> Str {
 proc native_value(c: Case) -> Result[value.Value?, failure.DbError] {
   var args: List[relation.Operand] = []
   for item in c.args {
-    args += [relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false)]
+    args += [relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
   }
   let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: c.now_ms)
   date.call(c.name, args, facts)
@@ -1162,7 +1162,7 @@ proc main() {
   print f"unknown_function: ok={unknown_ok}"
 
   let negative_facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: BASE_NOW)
-  let neg_args: List[relation.Operand] = [relation.Operand(value: text("2020-01-01"), affinity: value.NoAffinity, collation: null, explicit: false)]
+  let neg_args: List[relation.Operand] = [relation.Operand(value: text("2020-01-01"), affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
   var negative_mismatches = 0
   match date.call("date", neg_args, negative_facts) {
     Ok(optional) => match optional {

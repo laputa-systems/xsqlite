@@ -216,11 +216,15 @@ export type Pragma = {schema: Str?, name: Str, argument: Expr?}
 ## VACUUM. schema is the optional database name and into the output file of VACUUM INTO.
 export type Vacuum = {schema: Str?, into: Expr?}
 
+## ATTACH DATABASE file AS name. file is the path expression and name the schema name.
+export type AttachDatabase = {file: Expr, name: Str}
+
 ## One SQL statement.
 export enum Statement {
   Query(Select), InsertRows(Insert), UpdateRows(Update), DeleteRows(Delete), MakeTable(CreateTable), MakeIndex(CreateIndex),
   MakeView(CreateView), MakeTrigger(CreateTrigger), MakeVirtual(CreateVirtual), Drop(DropObject), Alter(AlterTable),
-  Begin(BeginMode), Commit, RollbackAll, RollbackTo(Str), Savepoint(Str), Release(Str), RunPragma(Pragma), RunVacuum(Vacuum)
+  Begin(BeginMode), Commit, RollbackAll, RollbackTo(Str), Savepoint(Str), Release(Str), RunPragma(Pragma), RunVacuum(Vacuum),
+  Attach(AttachDatabase), Detach(Str)
 }
 
 ## A parsed statement with its source text and parameters. parameter_names is indexed by binding index minus one; null marks an anonymous parameter.

@@ -9,7 +9,7 @@ use src.rel.value.arithmetic
 use src.rel.value.compare as value_compare
 use src.rel.value.number
 
-type Ev = {value: value.Value, affinity: value.Affinity, collation: Str?, explicit: Bool}
+type Ev = {value: value.Value, affinity: value.Affinity, collation: Str?, explicit: Bool, json: Bool}
 
 type Eval = {single: Bool, fields: List[Ev]}
 
@@ -58,7 +58,17 @@ pure parse_collation(name: Str) -> Result[value.Collation, failure.DbError] {
 }
 
 pure plain(value_in: value.Value, affinity_in: value.Affinity) -> Ev {
-  Ev(value: value_in, affinity: affinity_in, collation: null, explicit: false)
+  Ev(value: value_in, affinity: affinity_in, collation: null, explicit: false, json: false)
+}
+
+pure same_raw(left: value.Value, right: value.Value) -> Bool {
+  match left {
+    value.SqlNull => match right { value.SqlNull => true, else => false },
+    value.SqlInt(a) => match right { value.SqlInt(b) => a == b, else => false },
+    value.SqlReal(a) => match right { value.SqlReal(b) => a == b, else => false },
+    value.SqlText(a) => match right { value.SqlText(b) => a == b, else => false },
+    value.SqlBlob(a) => match right { value.SqlBlob(b) => a == b, else => false },
+  }
 }
 
 pure value_is_null(item: value.Value) -> Bool {
@@ -269,7 +279,8 @@ pure simplify_and_or(expr: ast.Expr) -> ast.Expr {
   }
 }
 
-pure contains_subquery(expr: ast.Expr) -> Bool {
+## Whether an expression contains an EXISTS, scalar, IN (SELECT) or IN table subquery.
+export pure contains_subquery(expr: ast.Expr) -> Bool {
   match expr {
     ast.Exists(_) => true,
     ast.Scalar(_) => true,
@@ -464,7 +475,7 @@ pure to_public_operand(item: Ev) -> Result[relation.Operand, failure.DbError] {
   } else {
     null
   }
-  Ok(relation.Operand(value: item.value, affinity: item.affinity, collation: public_collation, explicit: item.explicit))
+  Ok(relation.Operand(value: item.value, affinity: item.affinity, collation: public_collation, explicit: item.explicit, json: item.json))
 }
 
 pure table_select(table: ast.TableName) -> ast.Select {
@@ -498,11 +509,19 @@ pure column_operand(column: relation.ScopeColumn, position: Int, depth: Int, env
   let row = environment.rows[depth]
   let item = row[position]
   let raw_collation: Str? = if column.rowid { null } else { collation_name(column.collation) }
-  Ev(value: item, affinity: column.affinity, collation: raw_collation, explicit: false)
+  Ev(value: item, affinity: column.affinity, collation: raw_collation, explicit: false, json: false)
 }
 
-pure function_result(value_in: value.Value, explicit_name: Str?) -> Ev {
-  Ev(value: value_in, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null)
+pure cast_keeps_json(item: Ev, casted: value.Value) -> Bool {
+  if !item.json { return false }
+  match casted {
+    value.SqlText(_) => true,
+    else => false,
+  }
+}
+
+pure function_result(value_in: value.Value, explicit_name: Str?, json_in: Bool) -> Ev {
+  Ev(value: value_in, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: json_in)
 }
 
 pure eval_parameter(index: Int, environment: relation.Env) -> Ev {
@@ -579,30 +598,30 @@ proc eval_unary(op: ast.UnaryOp, inner: ast.Expr, environment: relation.Env, fun
   match op {
     ast.Negate => {
       let result = arithmetic.negate(item.value)
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: false))
     },
     ast.Identity => {
       let result = arithmetic.plus(item.value)
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: item.collation, explicit: item.explicit))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: item.collation, explicit: item.explicit, json: false))
     },
     ast.BitNot => {
       let result = arithmetic.bit_not(item.value)
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: false))
     },
     ast.LogicalNot => {
       let truth = arithmetic.truth_of(item.value)
       let result = truth_value(arithmetic.not_truth(truth))
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: false))
     },
     ast.IsNullTest => {
       let flag = value_is_null(item.value)
       let result = if flag { value.SqlInt(1) } else { value.SqlInt(0) }
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: false))
     },
     ast.NotNullTest => {
       let flag = !value_is_null(item.value)
       let result = if flag { value.SqlInt(1) } else { value.SqlInt(0) }
-      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null))
+      Ok(Ev(value: result, affinity: value.NoAffinity, collation: explicit_name, explicit: explicit_name != null, json: false))
     }
   }
 }
@@ -616,10 +635,10 @@ proc eval_logical_pair(is_and: Bool, left: ast.Expr, right: ast.Expr, meta: Str?
     let right_item = eval_single(right, environment, functions, run_query)?
     right_truth = arithmetic.truth_of(right_item.value)
     if is_and and right_truth == value.IsFalse {
-      return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+      return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
     }
     if !is_and and right_truth == value.IsTrue {
-      return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+      return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
     }
     let left_item = eval_single(left, environment, functions, run_query)?
     left_truth = arithmetic.truth_of(left_item.value)
@@ -628,23 +647,23 @@ proc eval_logical_pair(is_and: Bool, left: ast.Expr, right: ast.Expr, meta: Str?
     left_truth = arithmetic.truth_of(left_item.value)
     if right_has_sub {
       if is_and and left_truth == value.IsFalse {
-        return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+        return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(0), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
       }
       if !is_and and left_truth == value.IsTrue {
-        return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+        return Ok(Eval(single: true, fields: [Ev(value: value.SqlInt(1), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
       }
     }
     let right_item = eval_single(right, environment, functions, run_query)?
     right_truth = arithmetic.truth_of(right_item.value)
   }
   let combined = if is_and { arithmetic.and_truth(left_truth, right_truth) } else { arithmetic.or_truth(left_truth, right_truth) }
-  Ok(Eval(single: true, fields: [Ev(value: truth_value(combined), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+  Ok(Eval(single: true, fields: [Ev(value: truth_value(combined), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
 }
 
 proc eval_bool_of(expr: ast.Expr, meta: Str?, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
   let item = eval_single(expr, environment, functions, run_query)?
   let truth = arithmetic.truth_of(item.value)
-  Ok(Eval(single: true, fields: [Ev(value: truth_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+  Ok(Eval(single: true, fields: [Ev(value: truth_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
 }
 
 proc eval_logical(is_and: Bool, left: ast.Expr, right: ast.Expr, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -666,7 +685,7 @@ proc eval_comparison(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environm
   let right_eval = eval_expr(right, environment, functions, run_query)?
   let truth = compare_evals(left_eval, right_eval, op)?
   let meta = explicit_of_eval_pair(left_eval, right_eval)
-  Ok(Eval(single: true, fields: [Ev(value: truth_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+  Ok(Eval(single: true, fields: [Ev(value: truth_value(truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
 }
 
 proc eval_is(negated: Bool, left: ast.Expr, right: ast.Expr, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -679,7 +698,7 @@ proc eval_is(negated: Bool, left: ast.Expr, right: ast.Expr, environment: relati
     let answer = if negated { !matched } else { matched }
     let meta: Str? = if left_item.explicit { left_item.collation } else { null }
     let result = if answer { value.SqlInt(1) } else { value.SqlInt(0) }
-    return Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+    return Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
   }
   let left_eval = eval_expr(left, environment, functions, run_query)?
   let right_eval = eval_expr(right, environment, functions, run_query)?
@@ -712,7 +731,7 @@ proc eval_is(negated: Bool, left: ast.Expr, right: ast.Expr, environment: relati
   let answer = if negated { !equal } else { equal }
   let result = if answer { value.SqlInt(1) } else { value.SqlInt(0) }
   let meta = explicit_of_eval_pair(left_eval, right_eval)
-  Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+  Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
 }
 
 proc eval_arithmetic(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -732,7 +751,7 @@ proc eval_arithmetic(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, environm
     else => value.SqlNull
   }
   let meta = explicit_of_pair(left_item, right_item)
-  Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+  Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false)]))
 }
 
 proc eval_json_arrow(extract_text: Bool, left: ast.Expr, right: ast.Expr, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -745,9 +764,9 @@ proc eval_json_arrow(extract_text: Bool, left: ast.Expr, right: ast.Expr, enviro
       if result_opt == null {
         return Err(failure.DbError.Sql(message: "no such function: " + name))
       }
-      let result = result_opt ?? value.SqlNull
+      let result = result_opt ?? relation.Operand(value: value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
       let meta = explicit_of_pair(left_item, right_item)
-      Ok(Eval(single: true, fields: [Ev(value: result, affinity: value.NoAffinity, collation: meta, explicit: meta != null)]))
+      Ok(Eval(single: true, fields: [Ev(value: result.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: result.json)]))
     },
     Err(error_value) => Err(error_value)
   }
@@ -803,7 +822,7 @@ proc eval_pattern(test: ast.PatternTest, environment: relation.Env, functions: r
       if result_opt == null {
         return Err(failure.DbError.Sql(message: "no such function: " + name))
       }
-      let raw_result = result_opt ?? value.SqlNull
+      let raw_result = (result_opt ?? relation.Operand(value: value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)).value
       let final_result = if test.negated {
         if value_is_null(raw_result) {
           value.SqlNull
@@ -813,7 +832,7 @@ proc eval_pattern(test: ast.PatternTest, environment: relation.Env, functions: r
       } else {
         raw_result
       }
-      Ok(function_result(final_result, meta))
+      Ok(function_result(final_result, meta, false))
     },
     Err(error_value) => Err(error_value)
   }
@@ -828,7 +847,7 @@ proc eval_between(range: ast.RangeTest, environment: relation.Env, functions: re
   let combined = arithmetic.and_truth(left_truth, right_truth)
   let final_truth = if range.negated { arithmetic.not_truth(combined) } else { combined }
   let meta = syntactic_collation(ast.Between(range))
-  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false))
 }
 
 proc eval_in_rows(subject: Eval, rows: List[List[value.Value]], negated: Bool, meta: Str?) -> Result[Ev, failure.DbError] {
@@ -885,7 +904,7 @@ proc eval_in_rows(subject: Eval, rows: List[List[value.Value]], negated: Bool, m
     base_truth = value.IsUnknown
   }
   let final_truth = if negated { arithmetic.not_truth(base_truth) } else { base_truth }
-  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false))
 }
 
 proc eval_in_list(test: ast.InTest, items: List[ast.Expr], subject: Eval, meta: Str?, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Ev, failure.DbError] {
@@ -938,7 +957,7 @@ proc eval_in_list(test: ast.InTest, items: List[ast.Expr], subject: Eval, meta: 
     base_truth = value.IsUnknown
   }
   let final_truth = if test.negated { arithmetic.not_truth(base_truth) } else { base_truth }
-  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+  Ok(Ev(value: truth_value(final_truth), affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false))
 }
 
 proc eval_in(test: ast.InTest, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -981,7 +1000,7 @@ proc eval_case(node: ast.CaseExpr, environment: relation.Env, functions: relatio
       let truth = compare_scalar_fields(subject_item, condition_item, ast.Equal)?
       if truth == value.IsTrue {
         let chosen = eval_single(arm.result, environment, functions, run_query)?
-        return Ok(Ev(value: chosen.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+        return Ok(Ev(value: chosen.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: chosen.json))
       }
       index += 1
     }
@@ -992,16 +1011,16 @@ proc eval_case(node: ast.CaseExpr, environment: relation.Env, functions: relatio
       let condition_item = eval_single(arm.condition, environment, functions, run_query)?
       if arithmetic.truth_of(condition_item.value) == value.IsTrue {
         let chosen = eval_single(arm.result, environment, functions, run_query)?
-        return Ok(Ev(value: chosen.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+        return Ok(Ev(value: chosen.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: chosen.json))
       }
       index += 1
     }
   }
   if node.otherwise != null {
     let fallback = eval_single(node.otherwise ?? ast.Literal(value.SqlNull), environment, functions, run_query)?
-    return Ok(Ev(value: fallback.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+    return Ok(Ev(value: fallback.value, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: fallback.json))
   }
-  Ok(Ev(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null))
+  Ok(Ev(value: value.SqlNull, affinity: value.NoAffinity, collation: meta, explicit: meta != null, json: false))
 }
 
 proc eval_function(call: ast.FunctionCall, environment: relation.Env, functions: relation.FunctionCaller, run_query: relation.QueryRunner) -> Result[Ev, failure.DbError] {
@@ -1018,11 +1037,11 @@ proc eval_function(call: ast.FunctionCall, environment: relation.Env, functions:
     while index < call.args.len() {
       let item = eval_single(call.args[index], environment, functions, run_query)?
       if !value_is_null(item.value) {
-        return Ok(function_result(item.value, meta))
+        return Ok(function_result(item.value, meta, item.json))
       }
       index += 1
     }
-    return Ok(function_result(value.SqlNull, meta))
+    return Ok(function_result(value.SqlNull, meta, false))
   }
   if lowered == "ifnull" {
     if call.args.len() != 2 {
@@ -1030,10 +1049,10 @@ proc eval_function(call: ast.FunctionCall, environment: relation.Env, functions:
     }
     let first = eval_single(call.args[0], environment, functions, run_query)?
     if !value_is_null(first.value) {
-      return Ok(function_result(first.value, meta))
+      return Ok(function_result(first.value, meta, first.json))
     }
     let second = eval_single(call.args[1], environment, functions, run_query)?
-    return Ok(function_result(second.value, meta))
+    return Ok(function_result(second.value, meta, second.json))
   }
   if lowered == "iif" or lowered == "if" {
     if call.args.len() < 2 {
@@ -1044,15 +1063,15 @@ proc eval_function(call: ast.FunctionCall, environment: relation.Env, functions:
       let condition = eval_single(call.args[index], environment, functions, run_query)?
       if arithmetic.truth_of(condition.value) == value.IsTrue {
         let chosen = eval_single(call.args[index + 1], environment, functions, run_query)?
-        return Ok(function_result(chosen.value, meta))
+        return Ok(function_result(chosen.value, meta, chosen.json))
       }
       index += 2
     }
     if index < call.args.len() {
       let fallback = eval_single(call.args[index], environment, functions, run_query)?
-      return Ok(function_result(fallback.value, meta))
+      return Ok(function_result(fallback.value, meta, fallback.json))
     }
-    return Ok(function_result(value.SqlNull, meta))
+    return Ok(function_result(value.SqlNull, meta, false))
   }
   let args = eval_args(call.args, environment, functions, run_query)?
   var public_args: List[relation.Operand] = []
@@ -1066,10 +1085,27 @@ proc eval_function(call: ast.FunctionCall, environment: relation.Env, functions:
       if result_opt == null {
         return Err(failure.DbError.Sql(message: "no such function: " + call.name))
       }
-      Ok(function_result(result_opt ?? value.SqlNull, meta))
+      let result = result_opt ?? relation.Operand(value: value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+      var result_json = result.json
+      if lowered == "nullif" or lowered == "min" or lowered == "max" {
+        result_json = matching_argument_json(args, result.value)
+        if lowered == "nullif" {
+          result_json = result_json and !value_is_null(args[0].value)
+        }
+      }
+      Ok(function_result(result.value, meta, result_json))
     },
     Err(error_value) => Err(error_value)
   }
+}
+
+pure matching_argument_json(args: List[Ev], result: value.Value) -> Bool {
+  for item in args {
+    if item.json and same_raw(item.value, result) {
+      return true
+    }
+  }
+  false
 }
 
 proc eval_scalar(select: ast.Select, environment: relation.Env, run_query: relation.QueryRunner) -> Result[Eval, failure.DbError] {
@@ -1100,14 +1136,15 @@ proc eval_expr(expr: ast.Expr, environment: relation.Env, functions: relation.Fu
     ast.In(test) => eval_in(test, environment, functions, run_query),
     ast.Collate(inner, name) => {
       let item = eval_single(inner, environment, functions, run_query)?
-      Ok(Eval(single: true, fields: [Ev(value: item.value, affinity: item.affinity, collation: name, explicit: true)]))
+      Ok(Eval(single: true, fields: [Ev(value: item.value, affinity: item.affinity, collation: name, explicit: true, json: item.json)]))
     },
     ast.Cast(inner, declared) => {
       let item = eval_single(inner, environment, functions, run_query)?
       let declared_bytes = bytes.from_text(declared)
       let casted = affinity.cast_value(item.value, declared_bytes)?
       let target_affinity = affinity.affinity_from_declared_type(declared_bytes)
-      Ok(Eval(single: true, fields: [Ev(value: casted, affinity: target_affinity, collation: item.collation, explicit: item.explicit)]))
+      let cast_json = cast_keeps_json(item, casted)
+      Ok(Eval(single: true, fields: [Ev(value: casted, affinity: target_affinity, collation: item.collation, explicit: item.explicit, json: cast_json)]))
     },
     ast.Case(node) => Ok(Eval(single: true, fields: [eval_case(node, environment, functions, run_query)?])),
     ast.Function(call) => Ok(Eval(single: true, fields: [eval_function(call, environment, functions, run_query)?])),

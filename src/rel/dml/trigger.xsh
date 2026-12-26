@@ -148,7 +148,7 @@ pure to_db_error(error: Error) -> failure.DbError {
   }
 }
 
-proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   function_dispatch.call(name, args, facts)
 }
 
@@ -341,14 +341,9 @@ export proc validate_expr_frame(expr: ast.Expr, scopes: List[relation.Scope], fr
     },
     ast.Unary(_, inner) => validate_expr_frame(inner, scopes, frame),
     ast.Binary(op, left, right) => {
-      match op {
-        ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        else => {
-          validate_expr_frame(left, scopes, frame)?
-          validate_expr_frame(right, scopes, frame)
-        },
-      }
+      let _ = op
+      validate_expr_frame(left, scopes, frame)?
+      validate_expr_frame(right, scopes, frame)
     },
     ast.Pattern(test) => {
       validate_expr_frame(test.subject, scopes, frame)?
@@ -373,8 +368,8 @@ export proc validate_expr_frame(expr: ast.Expr, scopes: List[relation.Scope], fr
           }
           Ok(())
         },
-        ast.InSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-        ast.InTable(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+        ast.InSelect(_) => Ok(()),
+        ast.InTable(_) => Ok(()),
       }
     },
     ast.Collate(inner, name) => {
@@ -411,8 +406,8 @@ export proc validate_expr_frame(expr: ast.Expr, scopes: List[relation.Scope], fr
       let _ = function_dispatch.check_call(call.name, call.args.len(), call.star, call.distinct, call.order_by.len() > 0, call.filter != null, call.over != null)?
       Ok(())
     },
-    ast.Exists(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-    ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+    ast.Exists(_) => Ok(()),
+    ast.Scalar(_) => Ok(()),
     ast.RowValue(items) => {
       for item in items {
         validate_expr_frame(item, scopes, frame)?
@@ -454,18 +449,61 @@ proc eval_raise(action: ast.RaiseAction, message: ast.Expr?, env: relation.Env) 
   }
 }
 
-proc eval_controlled(expr: ast.Expr, env: relation.Env) -> Result[EvalOutcome, failure.DbError] {
+pure plain_operand(item: value.Value) -> relation.Operand {
+  relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+}
+
+proc eval_controlled_case(connection: conn.Connection, node: ast.CaseExpr, environment: relation.Env) -> Result[EvalOutcome, failure.DbError] {
+  if node.subject != null {
+    let subject = node.subject ?? ast.Literal(value.SqlNull)
+    let subject_flags = expr_flags(subject)
+    if subject_flags.has_raise {
+      return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside an expression is not supported"))
+    }
+    for arm in node.arms {
+      let arm_flags = expr_flags(arm.condition)
+      if arm_flags.has_raise {
+        return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside a simple CASE is not supported"))
+      }
+    }
+    let operand = rel_expr.evaluate(ast.Case(node), environment, dispatch_scalar, no_subquery)?
+    return Ok(EvalOperand(operand))
+  }
+  for arm in node.arms {
+    let condition_flags = expr_flags(arm.condition)
+    if condition_flags.has_raise {
+      return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside an expression is not supported"))
+    }
+    let condition = rel_expr.evaluate(arm.condition, environment, dispatch_scalar, no_subquery)?
+    if arithmetic.truth_of(condition.value) == value.IsTrue {
+      return eval_controlled(connection, arm.result, environment)
+    }
+  }
+  let fallback = node.otherwise
+  if fallback == null {
+    return Ok(EvalOperand(plain_operand(value.SqlNull)))
+  }
+  eval_controlled(connection, fallback ?? ast.Literal(value.SqlNull), environment)
+}
+
+proc eval_controlled(connection: conn.Connection, expr: ast.Expr, environment: relation.Env) -> Result[EvalOutcome, failure.DbError] {
   match expr {
     ast.Raise(action, message) => {
-      let signal = eval_raise(action, message, env)?
+      let signal = eval_raise(action, message, environment)?
       Ok(EvalSignal(signal))
     },
+    ast.Case(node) => eval_controlled_case(connection, node, environment),
     else => {
       let flags = expr_flags(expr)
       if flags.has_raise {
         return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE nested inside an expression is not supported"))
       }
-      let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
+      if rel_expr.contains_subquery(expr) {
+        let computed = query.evaluate_over_rows(connection, expr, environment.scopes, [environment.rows], environment.parameters)?
+        let item = if computed.len() > 0 { computed[0] } else { value.SqlNull }
+        return Ok(EvalOperand(plain_operand(item)))
+      }
+      let operand = rel_expr.evaluate(expr, environment, dispatch_scalar, no_subquery)?
       Ok(EvalOperand(operand))
     },
   }
@@ -878,7 +916,7 @@ proc simple_select_row(connection: conn.Connection, core: ast.SelectCore, frame:
   let env = frame_env(connection, frame, limits)
   if core.filter != null {
     let filter = core.filter ?? ast.Literal(value.SqlNull)
-    match eval_controlled(filter, env)? {
+    match eval_controlled(connection, filter, env)? {
       EvalSignal(signal) => { return Ok(SimpleSignal(signal)) },
       EvalOperand(operand) => {
         if arithmetic.truth_of(operand.value) != value.IsTrue {
@@ -891,7 +929,7 @@ proc simple_select_row(connection: conn.Connection, core: ast.SelectCore, frame:
   for column in core.columns {
     match column {
       ast.Output(out) => {
-        match eval_controlled(out.expr, env)? {
+        match eval_controlled(connection, out.expr, env)? {
           EvalSignal(signal) => { return Ok(SimpleSignal(signal)) },
           EvalOperand(operand) => { row += [operand.value] },
         }
@@ -943,7 +981,7 @@ export proc eval_insert_source_rows(connection: conn.Connection, select: ast.Sel
         var row: List[value.Value] = []
         for item in row_exprs {
           validate_expr_frame(item, [], frame)?
-          match eval_controlled(item, env)? {
+          match eval_controlled(connection, item, env)? {
             EvalSignal(_) => { return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE in an INSERT source is not supported")) },
             EvalOperand(operand) => { row += [operand.value] },
           }
@@ -968,19 +1006,27 @@ export proc eval_insert_source_rows(connection: conn.Connection, select: ast.Sel
         }
       } else {
         let flags = select_flags(select)
-        if flags.has_frame or flags.has_raise {
-          return Err(failure.DbError.Unsupported(feature: "trigger", message: "NEW, OLD or RAISE inside a SELECT with FROM is not supported"))
+        if flags.has_raise {
+          return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE inside a SELECT with FROM is not supported"))
         }
-        let cursor = query.run_select(connection, select, [])?
+        let cursor = if flags.has_frame {
+          query.run_select_scoped(connection, select, [], frame_scopes(frame), frame_rows(frame))?
+        } else {
+          query.run_select(connection, select, [])?
+        }
         collect_cursor_rows(cursor)
       }
     },
     ast.Compound(_, _, _) => {
       let flags = select_flags(select)
-      if flags.has_frame or flags.has_raise {
-        return Err(failure.DbError.Unsupported(feature: "trigger", message: "NEW, OLD or RAISE inside a SELECT with FROM is not supported"))
+      if flags.has_raise {
+        return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE inside a SELECT with FROM is not supported"))
       }
-      let cursor = query.run_select(connection, select, [])?
+      let cursor = if flags.has_frame {
+        query.run_select_scoped(connection, select, [], frame_scopes(frame), frame_rows(frame))?
+      } else {
+        query.run_select(connection, select, [])?
+      }
       collect_cursor_rows(cursor)
     },
   }
@@ -1011,10 +1057,14 @@ proc run_body_select(connection: conn.Connection, select: ast.Select, frame: Tri
         }
       } else {
         let flags = select_flags(select)
-        if flags.has_frame or flags.has_raise {
-          return Err(failure.DbError.Unsupported(feature: "trigger", message: "NEW, OLD or RAISE inside a SELECT with FROM is not supported"))
+        if flags.has_raise {
+          return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE inside a SELECT with FROM is not supported"))
         }
-        let cursor = query.run_select(connection, select, [])?
+        let cursor = if flags.has_frame {
+          query.run_select_scoped(connection, select, [], frame_scopes(frame), frame_rows(frame))?
+        } else {
+          query.run_select(connection, select, [])?
+        }
         drain_cursor(cursor)?
         Ok(SelectDone)
       }
@@ -1024,7 +1074,7 @@ proc run_body_select(connection: conn.Connection, select: ast.Select, frame: Tri
       for row_exprs in rows {
         for item in row_exprs {
           validate_expr_frame(item, [], frame)?
-          match eval_controlled(item, env)? {
+          match eval_controlled(connection, item, env)? {
             EvalSignal(signal) => { return Ok(signal_select_outcome(signal)) },
             EvalOperand(_) => {},
           }
@@ -1034,10 +1084,14 @@ proc run_body_select(connection: conn.Connection, select: ast.Select, frame: Tri
     },
     ast.Compound(_, _, _) => {
       let flags = select_flags(select)
-      if flags.has_frame or flags.has_raise {
-        return Err(failure.DbError.Unsupported(feature: "trigger", message: "NEW, OLD or RAISE inside a SELECT with FROM is not supported"))
+      if flags.has_raise {
+        return Err(failure.DbError.Unsupported(feature: "trigger", message: "RAISE inside a SELECT with FROM is not supported"))
       }
-      let cursor = query.run_select(connection, select, [])?
+      let cursor = if flags.has_frame {
+        query.run_select_scoped(connection, select, [], frame_scopes(frame), frame_rows(frame))?
+      } else {
+        query.run_select(connection, select, [])?
+      }
       drain_cursor(cursor)?
       Ok(SelectDone)
     },
@@ -1098,7 +1152,7 @@ proc run_one(host: TriggerHost, connection: conn.Connection, trigger: schema.Tri
       Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
     }
     let env = frame_env(connection, frame, limits)
-    let evaluated = match eval_controlled(condition, env) {
+    let evaluated = match eval_controlled(connection, condition, env) {
       Ok(found) => found,
       Err(error) => { return Err(DmlStop(action: StopAbort, connection: connection, cause: error)) },
     }

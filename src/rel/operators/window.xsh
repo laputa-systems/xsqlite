@@ -717,7 +717,7 @@ pure evaluate_aggregate(call: WindowCall, name: Str, frame: List[Int], rows: Lis
     if include {
       var operands: List[relation.Operand] = []
       for column in call.args {
-        operands += [relation.Operand(value: row[column], affinity: value.NoAffinity, collation: call.collation, explicit: false)]
+        operands += [relation.Operand(value: row[column], affinity: value.NoAffinity, collation: call.collation, explicit: false, json: false)]
       }
       state = aggregate.step(state, operands)?
     }

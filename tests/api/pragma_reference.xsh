@@ -1210,7 +1210,7 @@ proc build_scope_corrupt(clean: Path, corrupt: Path) -> Result[Unit] {
 proc state_from_corrupt(path: Path) -> Result[pragma.State] {
   let snapshot = integrity.open_database(path)?
   let loaded = catalog.load(snapshot, limits())?
-  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
   Ok(pragma.State(connection: connection, settings: pragma.defaults()))
 }
 
@@ -1233,7 +1233,7 @@ proc state_with_corrupt_root(clean: Path, out: Path) -> Result[pragma.State] {
   let clean_snapshot = integrity.open_database(clean)?
   let loaded = catalog.load(clean_snapshot, limits())?
   let corrupt_snapshot = integrity.open_database(out)?
-  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: corrupt_snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  let connection = conn.Connection(mode: conn.OpenReadOnly, snapshot: corrupt_snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
   Ok(pragma.State(connection: connection, settings: pragma.defaults()))
 }
 

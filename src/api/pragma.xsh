@@ -524,7 +524,9 @@ proc table_columns_data(snapshot: cpage.Snapshot, limits: transaction.Limits, na
       if xinfo or hidden == 0 {
         var declared = ""
         if definition.declared_type != null { declared = definition.declared_type ?? "" }
-        let not_null = if definition.not_null or (table.body.without_rowid and pk_order[index] > 0) { 1 } else { 0 }
+        let is_rowid_alias = table.rowid_alias != null and (table.rowid_alias ?? -1) == index
+        let implicit_not_null = pk_order[index] > 0 and (table.body.without_rowid or table.body.strict) and !is_rowid_alias
+        let not_null = if definition.not_null or implicit_not_null { 1 } else { 0 }
         var default_value = value.SqlNull
         if definition.default_text != null {
           default_value = value.SqlText(bytes.from_text(definition.default_text ?? ""))
@@ -1679,6 +1681,22 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
       }
       let rows = foreign_key_rows(connection, table_arg)?
       return Ok(done(connection, settings, ["table", "rowid", "parent", "fkid"], rows))
+    },
+    "database_list" => {
+      var rows: List[List[value.Value]] = []
+      var main_file = ""
+      let path_opt = connection.snapshot.path
+      if path_opt != null {
+        let actual = path_opt ?? p"."
+        main_file = actual.display()
+      }
+      rows += [[value.SqlInt(0), value.SqlText(bytes.from_text("main")), value.SqlText(bytes.from_text(main_file))]]
+      var position = 2
+      for item in connection.attached {
+        rows += [[value.SqlInt(position), value.SqlText(bytes.from_text(item.name)), value.SqlText(b"")]]
+        position += 1
+      }
+      return Ok(done(connection, settings, ["seq", "name", "file"], rows))
     },
     "encoding" => {
       if pragma.argument == null {

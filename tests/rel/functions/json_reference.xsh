@@ -205,7 +205,7 @@ pure native_error_message(error_value: failure.DbError) -> Str {
 proc native_call(name: Str, args: List[value.Value]) -> Result[value.Value?, failure.DbError] {
   var operands: List[relation.Operand] = []
   for item in args {
-    operands += [relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false)]
+    operands += [relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
   }
   let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
   fn_json.call(name, operands, facts)

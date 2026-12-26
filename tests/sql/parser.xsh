@@ -77,17 +77,42 @@ test parser_parameter_names {
   }
 }
 
+test parser_attach_detach {
+  let attach = one("ATTACH DATABASE ':memory:' AS aux")
+  match attach.statement {
+    ast.Attach(item) => {
+      assert item.name == "aux", "attach schema name"
+      match item.file {
+        ast.Literal(value.SqlText(data)) => assert (data.utf8() ?? "") == ":memory:", "attach file text",
+        else => assert false, "attach file literal"
+      }
+    },
+    else => assert false, "attach statement",
+  }
+  let attach_null = one("ATTACH 'x' AS NULL")
+  match attach_null.statement {
+    ast.Attach(item) => assert item.name == "", "attach schema named null is empty",
+    else => assert false, "attach null statement",
+  }
+  let detach = one("DETACH DATABASE aux")
+  match detach.statement {
+    ast.Detach(name) => assert name == "aux", "detach schema name",
+    else => assert false, "detach statement",
+  }
+  let detach_null = one("DETACH DATABASE NULL")
+  match detach_null.statement {
+    ast.Detach(name) => assert name == "", "detach schema named null is empty",
+    else => assert false, "detach null statement",
+  }
+  assert sql_error("ATTACH 'x'") == "incomplete input", "attach needs AS"
+}
+
 test parser_unsupported_statements {
   assert unsupported_feature("EXPLAIN SELECT 1") == "EXPLAIN", "explain unsupported"
   assert unsupported_feature("EXPLAIN QUERY PLAN SELECT 1") == "EXPLAIN", "explain query plan"
-  assert unsupported_feature("ATTACH 'x.db' AS aux") == "ATTACH", "attach unsupported"
-  assert unsupported_feature("ATTACH 'x' AS NULL") == "ATTACH", "attach schema named null"
-  assert unsupported_feature("DETACH DATABASE aux") == "DETACH", "detach unsupported"
-  assert unsupported_feature("DETACH DATABASE NULL") == "DETACH", "detach schema named null"
   assert unsupported_feature("ANALYZE main") == "ANALYZE", "analyze unsupported"
   assert unsupported_feature("REINDEX main.t") == "REINDEX", "reindex unsupported"
   assert sql_error("EXPLAIN") == "incomplete input", "explain needs a statement"
-  assert sql_error("ATTACH 'x'") == "incomplete input", "attach needs AS"
 }
 
 test parser_syntax_errors {

@@ -15,6 +15,7 @@ use src.rel.dml.foreign_key as foreign_key
 use src.rel.dml.trigger as trig
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
+use src.rel.row_expr as row_expr
 use src.rel.query.functions as function_dispatch
 use src.rel.value.affinity
 use src.rel.value.arithmetic
@@ -110,7 +111,7 @@ pure to_db_error(error: Error) -> failure.DbError {
   }
 }
 
-proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+proc dispatch_scalar(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   function_dispatch.call(name, args, facts)
 }
 
@@ -145,16 +146,12 @@ pure find_synthetic_primary(table: schema.Table) -> Result[schema.Index, failure
 proc validate_table_indexes(table: schema.Table, cat: catalog.Catalog) -> Result[Unit, failure.DbError] {
   check_unsupported_objects(cat, table)?
   for index in table.indexes {
-    if index.filter != null {
-      return Err(failure.DbError.Unsupported(feature: "partial index", message: "partial indexes are not supported"))
-    }
     let synthetic_pk = index.automatic and index.root_page == table.root_page
-    for key in index.keys {
-      if key.column == null {
-        if synthetic_pk {
+    if synthetic_pk {
+      for key in index.keys {
+        if key.column == null {
           return Err(failure.DbError.Unsupported(feature: "expression primary key", message: "expression primary key is not supported"))
         }
-        return Err(failure.DbError.Unsupported(feature: "expression index", message: "expression indexes are not supported"))
       }
     }
   }
@@ -206,28 +203,11 @@ proc build_column_mapping(table: schema.Table, columns: List[Str]) -> Result[Col
 }
 
 pure column_affinity(table: schema.Table, column: schema.Column) -> value.Affinity {
-  if table.body.strict {
-    let declared = column.definition.declared_type ?? ""
-    if ascii_fold(declared) == "any" {
-      return value.BlobAffinity
-    }
-  }
-  column.affinity
+  row_expr.column_affinity(table, column)
 }
 
 pure table_scope(table: schema.Table, source_name: Str) -> relation.Scope {
-  var columns: List[relation.ScopeColumn] = []
-  for column in table.columns {
-    columns += [relation.ScopeColumn(source: source_name, name: column.definition.name, affinity: column_affinity(table, column), collation: column.collation, hidden: column.hidden, rowid: false)]
-  }
-  if !table.body.without_rowid {
-    var rowid_name = "rowid"
-    if table.rowid_alias != null {
-      rowid_name = table.columns[table.rowid_alias ?? 0].definition.name
-    }
-    columns += [relation.ScopeColumn(source: source_name, name: rowid_name, affinity: value.IntegerAffinity, collation: value.Binary, hidden: false, rowid: true)]
-  }
-  relation.Scope(columns: columns)
+  row_expr.table_scope(table, source_name)
 }
 
 pure column_qualifies(column: relation.ScopeColumn, reference: ast.ColumnRef) -> Bool {
@@ -328,14 +308,9 @@ proc validate_expr_ctx(expr: ast.Expr, scopes: List[relation.Scope], context: tr
     },
     ast.Unary(_, inner) => validate_expr_ctx(inner, scopes, context),
     ast.Binary(op, left, right) => {
-      match op {
-        ast.JsonExtract => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        ast.JsonExtractText => Err(failure.DbError.Unsupported(feature: "json function", message: "JSON operator is not supported")),
-        else => {
-          validate_expr_ctx(left, scopes, context)?
-          validate_expr_ctx(right, scopes, context)
-        },
-      }
+      let _ = op
+      validate_expr_ctx(left, scopes, context)?
+      validate_expr_ctx(right, scopes, context)
     },
     ast.Pattern(test) => {
       validate_expr_ctx(test.subject, scopes, context)?
@@ -360,8 +335,8 @@ proc validate_expr_ctx(expr: ast.Expr, scopes: List[relation.Scope], context: tr
           }
           Ok(())
         },
-        ast.InSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-        ast.InTable(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+        ast.InSelect(_) => Ok(()),
+        ast.InTable(_) => Ok(())
       }
     },
     ast.Collate(inner, name) => {
@@ -398,8 +373,8 @@ proc validate_expr_ctx(expr: ast.Expr, scopes: List[relation.Scope], context: tr
       let _ = function_dispatch.check_call(call.name, call.args.len(), call.star, call.distinct, call.order_by.len() > 0, call.filter != null, call.over != null)?
       Ok(())
     },
-    ast.Exists(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
-    ast.Scalar(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported")),
+    ast.Exists(_) => Ok(()),
+    ast.Scalar(_) => Ok(())
     ast.RowValue(items) => {
       for item in items {
         validate_expr_ctx(item, scopes, context)?
@@ -458,19 +433,29 @@ proc compile_returning(table: schema.Table, scope: relation.Scope, columns: List
   Ok(ReturnPlan(names: names, items: items))
 }
 
-proc eval_returning(plan: ReturnPlan, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[List[value.Value], failure.DbError] {
+proc eval_returning(connection: conn.Connection, plan: ReturnPlan, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[List[value.Value], failure.DbError> {
   var out: List[value.Value] = []
+  let env = relation.Env(scopes: [scope], rows: [row], parameters: parameters, facts: facts, limits: limits)
   for item in plan.items {
     match item.source {
-      ReturnColumn(index) => out += [row[index]],
+      ReturnColumn(position) => { out += [row[position]] },
       ReturnExpr(expr) => {
-        let env = relation.Env(scopes: [scope], rows: [row], parameters: parameters, facts: facts, limits: limits)
-        let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
-        out += [operand.value]
+        if rel_expr.contains_subquery(expr) {
+          let values = query.evaluate_over_rows(connection, expr, [scope], [rows_of(row)], parameters)?
+          out += [if values.len() > 0 { values[0] } else { value.SqlNull }]
+        } else {
+          let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
+          out += [operand.value]
+        }
       },
     }
   }
   Ok(out)
+}
+
+pure rows_of(row: List[value.Value]) -> List[List[value.Value]] {
+  let single: List[List[value.Value]] = [row]
+  single
 }
 
 proc evaluate_default(column: schema.Column, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits) -> Result[value.Value, failure.DbError] {
@@ -581,6 +566,9 @@ pure table_has_checks(table: schema.Table) -> Bool {
 pure index_column_names(table: schema.Table, index: schema.Index) -> Str {
   var parts: List[Str] = []
   for key in index.keys {
+    if key.column == null {
+      return "index '" + index.name + "'"
+    }
     let position = key.column ?? 0
     parts += [table.name + "." + table.columns[position].definition.name]
   }
@@ -609,15 +597,12 @@ proc insert_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, rowid: Int,
   table_write.insert(snapshot, table.root_page, rowid, encoded, limits)
 }
 
-proc insert_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc insert_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
-    var values: List[value.Value] = []
-    for key in index.keys {
-      let position = key.column ?? 0
-      values += [row_values[position]]
-    }
-    values += [value.SqlInt(rowid)]
+    let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, rowid, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.insert(current, index.root_page, parts, values, limits)?
   }
@@ -658,36 +643,15 @@ proc insert_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, row
   index_write.insert(snapshot, table.root_page, parts, storage_values, limits)
 }
 
-proc without_rowid_index_values(table: schema.Table, index: schema.Index, row_values: List[value.Value]) -> Result[List[value.Value], failure.DbError] {
-  let primary = find_synthetic_primary(table)?
-  var values: List[value.Value] = []
-  for key in index.keys {
-    let position = key.column ?? 0
-    values += [row_values[position]]
-  }
-  for pk_key in primary.keys {
-    let pk_column = pk_key.column ?? -1
-    var covered = false
-    for existing in index.keys {
-      let current_column = existing.column ?? -2
-      if current_column == pk_column and existing.collation == pk_key.collation {
-        covered = true
-      }
-    }
-    if !covered {
-      values += [row_values[pk_column]]
-    }
-  }
-  Ok(values)
-}
-
-proc insert_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc insert_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
     if index.automatic and index.root_page == table.root_page {
       continue
     }
-    let values = without_rowid_index_values(table, index, row_values)?
+    let applies = row_expr.index_applies(table, index, row_values, null, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, null, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.insert(current, index.root_page, parts, values, limits)?
   }
@@ -972,15 +936,12 @@ proc delete_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, rowid: Int,
   table_write.delete(snapshot, table.root_page, rowid, limits)
 }
 
-proc delete_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc delete_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
-    var values: List[value.Value] = []
-    for key in index.keys {
-      let position = key.column ?? 0
-      values += [row_values[position]]
-    }
-    values += [value.SqlInt(rowid)]
+    let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, rowid, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.delete(current, index.root_page, parts, values, limits)?
   }
@@ -1011,13 +972,15 @@ proc delete_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, row
   index_write.delete(snapshot, table.root_page, parts, storage_values, limits)
 }
 
-proc delete_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc delete_without_rowid_indexes(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   var current = snapshot
   for index in table.indexes {
     if index.automatic and index.root_page == table.root_page {
       continue
     }
-    let values = without_rowid_index_values(table, index, row_values)?
+    let applies = row_expr.index_applies(table, index, row_values, null, parameters, facts, limits)?
+    if !applies { continue }
+    let values = row_expr.index_entry(table, index, row_values, null, parameters, facts, limits)?
     let parts = catalog.index_key_parts(table, index)?
     current = index_write.delete(current, index.root_page, parts, values, limits)?
   }
@@ -1039,10 +1002,7 @@ proc collect_scan_rows(snapshot: cpage.Snapshot, table: schema.Table, max_payloa
 }
 
 pure extended_row(values: List[value.Value], rowid: Int?, without_rowid: Bool) -> List[value.Value] {
-  if without_rowid { return values }
-  var out = values
-  out += [value.SqlInt(rowid ?? 0)]
-  out
+  row_expr.extended_row(values, rowid, without_rowid)
 }
 
 proc resolve_update_source(snapshot: cpage.Snapshot, cat: catalog.Catalog, source: ast.Source?, max_payload: Int) -> Result[SourcePlan, failure.DbError] {
@@ -1122,7 +1082,7 @@ pure clone_values(items: List[value.Value]) -> List[value.Value] {
   out
 }
 
-proc apply_assignments(table: schema.Table, compiled: List[CompiledAssignment], old_values: List[value.Value], old_rowid: Int?, env: relation.Env) -> Result[NewRow, failure.DbError] {
+proc apply_assignments(connection: conn.Connection, table: schema.Table, compiled: List[CompiledAssignment], old_values: List[value.Value], old_rowid: Int?, environment: relation.Env) -> Result[NewRow, failure.DbError] {
   var values = clone_values(old_values)
   var rowid_value = old_rowid ?? 0
   var rowid_assigned = false
@@ -1134,13 +1094,23 @@ proc apply_assignments(table: schema.Table, compiled: List[CompiledAssignment], 
     match assignment.expr {
       ast.RowValue(items) => {
         for item in items {
-          let operand = rel_expr.evaluate(item, env, dispatch_scalar, no_subquery)?
-          incoming += [operand.value]
+          if rel_expr.contains_subquery(item) {
+            let computed = query.evaluate_over_rows(connection, item, environment.scopes, [environment.rows], environment.parameters)?
+            incoming += [if computed.len() > 0 { computed[0] } else { value.SqlNull }]
+          } else {
+            let operand = rel_expr.evaluate(item, environment, dispatch_scalar, no_subquery)?
+            incoming += [operand.value]
+          }
         }
       },
       else => {
-        let operand = rel_expr.evaluate(assignment.expr, env, dispatch_scalar, no_subquery)?
-        incoming += [operand.value]
+        if rel_expr.contains_subquery(assignment.expr) {
+          let computed = query.evaluate_over_rows(connection, assignment.expr, environment.scopes, [environment.rows], environment.parameters)?
+          incoming += [if computed.len() > 0 { computed[0] } else { value.SqlNull }]
+        } else {
+          let operand = rel_expr.evaluate(assignment.expr, environment, dispatch_scalar, no_subquery)?
+          incoming += [operand.value]
+        }
       },
     }
     var k = 0
@@ -1495,18 +1465,17 @@ proc row_from_index_entry(snapshot: cpage.Snapshot, table: schema.Table, index: 
   Ok(schema.Row(rowid: null, values: mapped))
 }
 
-proc find_index_conflict(snapshot: cpage.Snapshot, table: schema.Table, index: schema.Index, row_values: List[value.Value], facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[schema.Row?, failure.DbError] {
+proc find_index_conflict(snapshot: cpage.Snapshot, table: schema.Table, index: schema.Index, row_values: List[value.Value], rowid: Int?, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int) -> Result[schema.Row?, failure.DbError] {
   if !index.unique { return Ok(null) }
-  var target: List[value.Value] = []
+  let applies = row_expr.index_applies(table, index, row_values, rowid, parameters, facts, limits)?
+  if !applies { return Ok(null) }
+  var target = row_expr.index_key_values(table, index, row_values, rowid, parameters, facts, limits)?
   var has_null = false
-  for key in index.keys {
-    let position = key.column ?? 0
-    let item = row_values[position]
+  for item in target {
     match item {
       value.SqlNull => { has_null = true },
       else => {},
     }
-    target += [item]
   }
   if has_null { return Ok(null) }
   let parts = catalog.index_key_parts(table, index)?
@@ -1526,24 +1495,24 @@ proc find_rowid_conflict(snapshot: cpage.Snapshot, table: schema.Table, rowid: I
   decode_table_row(snapshot, table, rowid, facts, parameters, limits, max_payload)
 }
 
-proc delete_existing_row(snapshot: cpage.Snapshot, table: schema.Table, row: schema.Row, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc delete_existing_row(snapshot: cpage.Snapshot, table: schema.Table, row: schema.Row, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   if table.body.without_rowid {
     let removed = delete_without_rowid_row(snapshot, table, row.values, limits)?
-    return delete_without_rowid_indexes(removed, table, row.values, limits)
+    return delete_without_rowid_indexes(removed, table, row.values, parameters, facts, limits)
   }
   let rowid = row.rowid ?? 0
   let removed = delete_rowid_row(snapshot, table, rowid, limits)?
-  delete_rowid_indexes(removed, table, row.values, rowid, limits)
+  delete_rowid_indexes(removed, table, row.values, rowid, parameters, facts, limits)
 }
 
-proc insert_row_values(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int?, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+proc insert_row_values(snapshot: cpage.Snapshot, table: schema.Table, row_values: List[value.Value], rowid: Int?, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   if table.body.without_rowid {
     let written = insert_without_rowid_row(snapshot, table, row_values, limits)?
-    return insert_without_rowid_indexes(written, table, row_values, limits)
+    return insert_without_rowid_indexes(written, table, row_values, parameters, facts, limits)
   }
   let actual_rowid = rowid ?? 0
   let written = insert_rowid_row(snapshot, table, actual_rowid, row_values, limits)?
-  insert_rowid_indexes(written, table, row_values, actual_rowid, limits)
+  insert_rowid_indexes(written, table, row_values, actual_rowid, parameters, facts, limits)
 }
 
 type ErrorStop = {error: failure.DbError}
@@ -1826,7 +1795,9 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
     ActionAbort(stop) => { return Ok(RowAborted(stop)) },
     ActionRollback(stop) => { return Ok(RowRolledBack(stop)) },
   }
-  var current = delete_existing_row(snapshot_in, table, old_row, limits)?
+  var new_rowid_arg: Int? = null
+  if uses_rowid { new_rowid_arg = new_rowid }
+  var current = delete_existing_row(snapshot_in, table, old_row, parameters, facts, limits)?
   var pending: List[schema.Row] = []
   if uses_rowid {
     let conflict = find_rowid_conflict(current, table, new_rowid, facts, parameters, limits, max_payload)?
@@ -1853,7 +1824,7 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
     i -= 1
     let index = table.indexes[i]
     if index.unique {
-      let conflict = find_index_conflict(current, table, index, values, facts, parameters, limits, max_payload)?
+      let conflict = find_index_conflict(current, table, index, values, new_rowid_arg, facts, parameters, limits, max_payload)?
       if conflict != null {
         let action = effective_conflict(statement_conflict, index_conflict_clause(table, i, origins))
         let error = unique_conflict_error(table, index, origins)
@@ -1868,11 +1839,11 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
     }
   }
   for row in pending {
-    current = delete_existing_row(current, table, row, limits)?
+    current = delete_existing_row(current, table, row, parameters, facts, limits)?
   }
   var rowid_arg: Int? = null
   if uses_rowid { rowid_arg = new_rowid }
-  current = insert_row_values(current, table, values, rowid_arg, limits)?
+  current = insert_row_values(current, table, values, rowid_arg, parameters, facts, limits)?
   let final_extended = if uses_rowid {
     var built = clone_values(values)
     built += [value.SqlInt(new_rowid)]
@@ -1886,7 +1857,7 @@ proc resolve_update_row(snapshot_in: cpage.Snapshot, table: schema.Table, origin
   Ok(RowUpdated(UpdatedRow(snapshot: current, extended: final_extended, old_row: old_row, new_row: final_row, modified_columns: new_row.modified_columns, rowid_modified: new_row.rowid_modified, replaced: pending)))
 }
 
-proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
+proc apply_upsert_clause(connection: conn.Connection, snapshot: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], upsert: CompiledUpsert, existing: schema.Row, ref_is_rowid: Bool, raw_values: List[value.Value], row_values: List[value.Value], rowid_value: Int, uses_rowid: Bool, target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
   var excluded_base = clone_values(row_values)
   if ref_is_rowid {
     excluded_base = clone_values(raw_values)
@@ -1917,13 +1888,21 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
   if upsert.filter != null {
     let filter = upsert.filter ?? ast.Literal(value.SqlNull)
     let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
-    let operand = rel_expr.evaluate(filter, env, dispatch_scalar, no_subquery)?
-    if arithmetic.truth_of(operand.value) != value.IsTrue {
-      return Ok(RowSkipped)
+    if rel_expr.contains_subquery(filter) {
+      let computed = query.evaluate_over_rows(connection, filter, scopes, [rows], parameters)?
+      let item = if computed.len() > 0 { computed[0] } else { value.SqlNull }
+      if arithmetic.truth_of(item) != value.IsTrue {
+        return Ok(RowSkipped)
+      }
+    } else {
+      let operand = rel_expr.evaluate(filter, env, dispatch_scalar, no_subquery)?
+      if arithmetic.truth_of(operand.value) != value.IsTrue {
+        return Ok(RowSkipped)
+      }
     }
   }
   let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
-  let computed = match apply_assignments(table, assignments ?? [], existing.values, existing.rowid, env) {
+  let computed = match apply_assignments(connection, table, assignments ?? [], existing.values, existing.rowid, env) {
     Ok(computed) => computed,
     Err(error) => { return Ok(RowAborted(ErrorStop(error: error))) },
   }
@@ -1938,7 +1917,7 @@ proc apply_upsert_clause(snapshot: cpage.Snapshot, table: schema.Table, origins:
   }
 }
 
-proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
+proc resolve_insert_candidate(connection: conn.Connection, snapshot_in: cpage.Snapshot, table: schema.Table, origins: Map[Str], pk_columns: List[Int], rowid_value: Int, uses_rowid: Bool, raw_values_in: List[value.Value], row_values_in: List[value.Value], statement_conflict: ast.Conflict, upserts: List[CompiledUpsert], target_scope: relation.Scope, excluded_scope: relation.Scope, check_scope: relation.Scope, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits, max_payload: Int, ignore_checks: Bool, context: trig.TriggerContext) -> Result[RowResolution, failure.DbError] {
   var values = clone_values(row_values_in)
   var raw = clone_values(raw_values_in)
   match resolve_not_null(table, pk_columns, values, raw, statement_conflict, facts, parameters, limits)? {
@@ -1972,6 +1951,8 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
     ActionAbort(stop) => { return Ok(RowAborted(stop)) },
     ActionRollback(stop) => { return Ok(RowRolledBack(stop)) },
   }
+  var candidate_rowid: Int? = null
+  if uses_rowid { candidate_rowid = rowid_value }
   for upsert in upserts {
     if upsert.wildcard { continue }
     for target_ref in upsert.targets {
@@ -1980,15 +1961,15 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
           if uses_rowid {
             let conflict = find_rowid_conflict(snapshot_in, table, rowid_value, facts, parameters, limits, max_payload)?
             if conflict != null {
-              return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
+              return apply_upsert_clause(connection, snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
             }
           }
         },
         IndexRef(position) => {
           let index = table.indexes[position]
-          let conflict = find_index_conflict(snapshot_in, table, index, values, facts, parameters, limits, max_payload)?
+          let conflict = find_index_conflict(snapshot_in, table, index, values, candidate_rowid, facts, parameters, limits, max_payload)?
           if conflict != null {
-            return apply_upsert_clause(snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
+            return apply_upsert_clause(connection, snapshot_in, table, origins, pk_columns, upsert, conflict ?? schema.Row(rowid: 0, values: []), false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
           }
         },
       }
@@ -2006,7 +1987,7 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
     if conflict != null {
       let hit = conflict ?? schema.Row(rowid: 0, values: [])
       if wildcard_upsert != null {
-        return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
+        return apply_upsert_clause(connection, snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, true, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
       }
       let action = effective_conflict(statement_conflict, rowid_conflict_clause(table))
       let error = rowid_conflict_error(table)
@@ -2030,11 +2011,11 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
     i -= 1
     let index = table.indexes[i]
     if index.unique {
-      let conflict = find_index_conflict(snapshot_in, table, index, values, facts, parameters, limits, max_payload)?
+      let conflict = find_index_conflict(snapshot_in, table, index, values, candidate_rowid, facts, parameters, limits, max_payload)?
       if conflict != null {
         let hit = conflict ?? schema.Row(rowid: 0, values: [])
         if wildcard_upsert != null {
-          return apply_upsert_clause(snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
+          return apply_upsert_clause(connection, snapshot_in, table, origins, pk_columns, wildcard_upsert ?? CompiledUpsert(targets: [], wildcard: true, assignments: null, filter: null), hit, false, raw, values, rowid_value, uses_rowid, target_scope, excluded_scope, check_scope, facts, parameters, limits, max_payload, ignore_checks, context)
         }
         let action = effective_conflict(statement_conflict, index_conflict_clause(table, i, origins))
         let error = unique_conflict_error(table, index, origins)
@@ -2050,11 +2031,11 @@ proc resolve_insert_candidate(snapshot_in: cpage.Snapshot, table: schema.Table, 
   }
   var current = snapshot_in
   for row in pending {
-    current = delete_existing_row(current, table, row, limits)?
+    current = delete_existing_row(current, table, row, parameters, facts, limits)?
   }
   var rowid_arg: Int? = null
   if uses_rowid { rowid_arg = rowid_value }
-  current = insert_row_values(current, table, values, rowid_arg, limits)?
+  current = insert_row_values(current, table, values, rowid_arg, parameters, facts, limits)?
   let final_extended = if uses_rowid {
     var built = clone_values(values)
     built += [value.SqlInt(rowid_value)]
@@ -2112,7 +2093,7 @@ proc find_without_rowid_row(snapshot: cpage.Snapshot, table: schema.Table, pk_va
 
 
 proc fail_snapshot_connection(base: conn.Connection, snapshot: cpage.Snapshot, changed: Int, live_last_rowid: Int) -> conn.Connection {
-  conn.Connection(mode: base.mode, snapshot: snapshot, schema: base.schema, state: base.state, journal: base.journal, sync: base.sync, limits: base.limits, foreign_keys: base.foreign_keys, savepoints: base.savepoints, last_rowid: live_last_rowid, changes: changed, total_changes: base.total_changes + changed, pragmas: base.pragmas)
+  conn.Connection(mode: base.mode, snapshot: snapshot, schema: base.schema, state: base.state, journal: base.journal, sync: base.sync, limits: base.limits, foreign_keys: base.foreign_keys, savepoints: base.savepoints, last_rowid: live_last_rowid, changes: changed, total_changes: base.total_changes + changed, pragmas: base.pragmas, attached: base.attached)
 }
 
 proc sequence_pending(seq_present: Bool, seq_value: Int, seq_old: Int) -> Bool {
@@ -2120,7 +2101,7 @@ proc sequence_pending(seq_present: Bool, seq_value: Int, seq_old: Int) -> Bool {
 }
 
 proc trigger_connection(connection: conn.Connection, snapshot: cpage.Snapshot, last_rowid: Int, total_changes: Int) -> conn.Connection {
-  conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: connection.changes, total_changes: total_changes, pragmas: connection.pragmas)
+  conn.Connection(mode: connection.mode, snapshot: snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: connection.changes, total_changes: total_changes, pragmas: connection.pragmas, attached: connection.attached)
 }
 
 proc outer_stop(base: conn.Connection, stop: trig.DmlStop, modified: Int, live_last_rowid: Int) -> trig.DmlStop {
@@ -2174,7 +2155,10 @@ pure column_names_for_positions(table: schema.Table, positions: List[Int]) -> Li
 proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
   let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if insert.with_clause != null {
-    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+    match insert.source {
+      ast.InsertSelect(_) => {},
+      else => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported on this insert"))) },
+    }
   }
   match insert.source {
     ast.InsertDefaults => {
@@ -2238,7 +2222,8 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
       defaults_row = true
       source_rows += [[]]
     },
-    ast.InsertSelect(select) => {
+    ast.InsertSelect(source_select) => {
+      let select = ast.Select(with_clause: insert.with_clause, body: source_select.body, order_by: source_select.order_by, limit: source_select.limit, offset: source_select.offset)
       if context.frame != null {
         let frame = context.frame ?? trig.make_frame(table, false, [], false, [])
         source_rows = match trig.eval_insert_source_rows(connection, select, frame, limits) {
@@ -2255,7 +2240,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
           }
         }
       } else {
-        let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
+        let source_connection = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas, attached: connection.attached)
         let cursor = match query.run_select(source_connection, select, parameters) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
@@ -2429,7 +2414,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         Err(stop) => { return Err(outer_stop(connection, stop, modified, last_rowid)) },
       }
     }
-    let resolution = match resolve_insert_candidate(current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap, ignore_checks, context) {
+    let resolution = match resolve_insert_candidate(connection, current, table, origins, pk_columns, rowid_value, uses_rowid, raw_values, row_values, insert.conflict, compiled_upserts, upsert_scope, excluded_scope, check_scope, facts_pre, parameters, limits, cap, ignore_checks, context) {
       Ok(found) => found,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
     }
@@ -2459,7 +2444,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: if uses_rowid { written.rowid ?? connection.last_rowid } else { connection.last_rowid }, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(plan, check_scope, written.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(connection, plan, check_scope, written.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2492,7 +2477,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(plan, check_scope, updated.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(connection, plan, check_scope, updated.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2586,7 +2571,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
     current = enforced.snapshot
     action_changes = enforced.action_changes
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: body_total + modified + action_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: body_total + modified + action_changes, pragmas: connection.pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -2599,10 +2584,17 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   }
 }
 
-proc filter_accepts(filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext) -> Result[Bool, failure.DbError] {
+proc filter_accepts(connection: conn.Connection, filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext) -> Result[Bool, failure.DbError] {
   if filter == null { return Ok(true) }
   let expr = filter ?? ast.Literal(value.SqlNull)
-  let env = relation.Env(scopes: with_frame_scopes([scope], context), rows: with_frame_rows([row], context), parameters: parameters, facts: facts, limits: limits)
+  let scopes = with_frame_scopes([scope], context)
+  let rows = with_frame_rows([row], context)
+  if rel_expr.contains_subquery(expr) {
+    let values = query.evaluate_over_rows(connection, expr, scopes, [rows], parameters)?
+    let item = if values.len() > 0 { values[0] } else { value.SqlNull }
+    return Ok(arithmetic.truth_of(item) == value.IsTrue)
+  }
+  let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
   let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
   Ok(arithmetic.truth_of(operand.value) == value.IsTrue)
 }
@@ -2742,7 +2734,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     var matched_source: List[value.Value] = []
     match source_plan {
       NoSourcePlan => {
-        let accepted = match filter_accepts(update.filter, combined_scope, old_extended, parameters, facts_pre, limits, context) {
+        let accepted = match filter_accepts(connection, update.filter, combined_scope, old_extended, parameters, facts_pre, limits, context) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
         }
@@ -2751,7 +2743,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
       HasSourcePlan(plan) => {
         for source_row in plan.rows {
           let combined_row = old_extended + source_row
-          let accepted = match filter_accepts(update.filter, combined_scope, combined_row, parameters, facts_pre, limits, context) {
+          let accepted = match filter_accepts(connection, update.filter, combined_scope, combined_row, parameters, facts_pre, limits, context) {
             Ok(found) => found,
             Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
           }
@@ -2797,7 +2789,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     let old_extended = extended_row(old_row.values, old_row.rowid, table.body.without_rowid)
     let combined_row = old_extended + ref.source_values
     let env = relation.Env(scopes: with_frame_scopes([combined_scope], context), rows: with_frame_rows([combined_row], context), parameters: parameters, facts: facts_pre, limits: limits)
-    let new_row = match apply_assignments(table, compiled, old_row.values, old_row.rowid, env) {
+    let new_row = match apply_assignments(connection, table, compiled, old_row.values, old_row.rowid, env) {
       Ok(computed) => computed,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
     }
@@ -2829,7 +2821,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
         changes += [foreign_key.updated_change(table.name, updated.old_row, updated.new_row, updated.modified_columns, updated.rowid_modified)]
         match return_plan {
           HasReturnPlan(plan) => {
-            let out_row = match eval_returning(plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
+            let out_row = match eval_returning(connection, plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
             }
@@ -2896,7 +2888,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     final_snapshot = enforced.snapshot
     action_changes = enforced.action_changes
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -2988,7 +2980,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   var matches: List[schema.Row] = []
   for row in target_rows {
     let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
-    let matched = match filter_accepts(deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context) {
+    let matched = match filter_accepts(connection, deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context) {
       Ok(found) => found,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
@@ -3024,7 +3016,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
         Ok(found) => found,
         Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
-      current = match delete_without_rowid_indexes(removed, table, row.values, limits) {
+      current = match delete_without_rowid_indexes(removed, table, row.values, parameters, facts_pre, limits) {
         Ok(found) => found,
         Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
@@ -3033,7 +3025,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
         Ok(found) => found,
         Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
-      current = match delete_rowid_indexes(removed, table, row.values, old_rowid, limits) {
+      current = match delete_rowid_indexes(removed, table, row.values, old_rowid, parameters, facts_pre, limits) {
         Ok(found) => found,
         Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
       }
@@ -3041,7 +3033,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     changed += 1
     match return_plan {
       HasReturnPlan(plan) => {
-        let out_row = match eval_returning(plan, returning_scope, old_extended, parameters, facts_pre, limits) {
+        let out_row = match eval_returning(connection, plan, returning_scope, old_extended, parameters, facts_pre, limits) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
         }
@@ -3080,7 +3072,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     final_snapshot = enforced.snapshot
     action_changes = enforced.action_changes
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas)
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }

@@ -343,7 +343,7 @@ proc overlay_image(snapshot: cpage.Snapshot) -> Result[Bytes] {
 proc engine_connection(template: Template, sync: transaction.SyncLevel) -> Result[conn.Connection] {
   let snapshot = snapshot_from_image(template.data, template.page_size)?
   let schema = catalog.load(snapshot, lim())?
-  Ok(conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: schema, state: transaction.AutoCommit, journal: transaction.WalJournal, sync: sync, limits: lim(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: ""))
+  Ok(conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: schema, state: transaction.AutoCommit, journal: transaction.WalJournal, sync: sync, limits: lim(), foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: []))
 }
 
 proc delta_snapshot(snapshot: cpage.Snapshot, base: cpage.Snapshot) -> Result[cpage.Snapshot] {

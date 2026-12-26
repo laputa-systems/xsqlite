@@ -653,7 +653,7 @@ proc check_virtual_tables(stats_in: Stats) -> Result[Stats] {
 
 proc check_readonly(stats_in: Stats, connection_in: conn.Connection) -> Result[PairOutcome] {
   var stats = note_case(stats_in)
-  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes, pragmas: connection_in.pragmas)
+  let read_only = conn.Connection(mode: conn.OpenReadOnly, snapshot: connection_in.snapshot, schema: connection_in.schema, state: connection_in.state, journal: connection_in.journal, sync: connection_in.sync, limits: connection_in.limits, foreign_keys: connection_in.foreign_keys, savepoints: connection_in.savepoints, last_rowid: connection_in.last_rowid, changes: connection_in.changes, total_changes: connection_in.total_changes, pragmas: connection_in.pragmas, attached: connection_in.attached)
   let maybe = parser.parse_next("INSERT INTO t VALUES(20, 'ro', 0)", limits())?
   if maybe == null {
     return Err(failure.DbError.Sql(message: "read-only statement did not parse"))

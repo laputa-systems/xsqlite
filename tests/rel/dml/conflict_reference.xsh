@@ -166,7 +166,7 @@ proc table_queries(specs: List[TableSpec]) -> List[Str] {
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
 }
 
 proc prepare_images(dir: Path, label: Str, setup: List[Str], page_size: Int) -> Result[Unit] {
@@ -914,7 +914,7 @@ type TxPair = {connection: conn.Connection}
 
 proc begin_tx(odb, connection: conn.Connection) -> Result[TxPair] {
   let _ = odb.execute("BEGIN")?
-  let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema)
+  let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
   var next = connection
   next.state = transaction.ReadTransaction
   next.savepoints = [frame]
@@ -1167,23 +1167,12 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   var connection = new_connection(start_snapshot, loaded, false)
   var saved = snapshot_pages(connection.snapshot)?
   let refusals = [
-    RefusalCase(sql: "INSERT INTO partial VALUES(1,2)", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "INSERT INTO partial VALUES(1,2) ON CONFLICT(a) DO NOTHING", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "UPDATE partial SET a = 1", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "UPDATE OR REPLACE partial SET a = 1", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "INSERT INTO expr_idx VALUES(1,2)", feature: "expression index", part: "expression"),
-    RefusalCase(sql: "INSERT INTO expr_idx VALUES(1,2) ON CONFLICT DO NOTHING", feature: "expression index", part: "expression"),
-    RefusalCase(sql: "UPDATE expr_idx SET a = 1", feature: "expression index", part: "expression"),
     RefusalCase(sql: "INSERT INTO gen VALUES(1,2)", feature: "generated column", part: "generated"),
     RefusalCase(sql: "UPDATE gen SET a = 1", feature: "generated column", part: "generated"),
     RefusalCase(sql: "INSERT INTO rt VALUES(1, 0.0, 1.0, 0.0, 1.0)", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "UPDATE rt SET minx = 2.0 WHERE id = 1", feature: "virtual table", part: "virtual table"),
-    RefusalCase(sql: "WITH c AS (SELECT 1 AS a) INSERT INTO base(a) SELECT a FROM c", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "INSERT INTO base(a) VALUES(1) ON CONFLICT(id) DO UPDATE SET a = (SELECT 1)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "INSERT INTO base(a) VALUES(1) ON CONFLICT(id) DO UPDATE SET a = 1 WHERE id IN (SELECT id FROM base)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subqueries"),
+    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subquery"),
     RefusalCase(sql: "UPDATE base INDEXED BY base_a SET a = 1 WHERE id = 1", feature: "index hint", part: "index hint"),
   ]
   for item in refusals {
@@ -1191,6 +1180,30 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     stats = refused.stats
     connection = refused.connection
     saved = snapshot_pages(connection.snapshot)?
+  }
+  let partial_statements = [
+    "INSERT INTO partial VALUES(1,2)",
+    "INSERT INTO partial VALUES(2,3)",
+    "UPDATE partial SET a = NULL WHERE id = 1",
+    "UPDATE partial SET a = 5 WHERE id = 2",
+    "INSERT INTO partial VALUES(3,4) ON CONFLICT(a) DO NOTHING",
+    "UPDATE OR REPLACE partial SET a = 5",
+    "INSERT INTO expr_idx VALUES(1,2)",
+    "INSERT INTO expr_idx VALUES(2,3)",
+    "INSERT INTO expr_idx VALUES(3,4) ON CONFLICT DO NOTHING",
+    "UPDATE expr_idx SET a = 10 WHERE id = 1",
+    "DELETE FROM expr_idx WHERE id = 2",
+    "WITH c AS (SELECT 1 AS a) INSERT INTO base(a) SELECT a FROM c",
+    "INSERT INTO base(id, a) VALUES(5, 50) ON CONFLICT(id) DO UPDATE SET a = (SELECT 77)",
+    "INSERT INTO base(id, a) VALUES(6, 60) ON CONFLICT(id) DO UPDATE SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 6)",
+    "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 5)",
+    "DELETE FROM base WHERE id = (SELECT 99)",
+    "UPDATE base SET a = 2 WHERE id = 6 RETURNING (SELECT a FROM base WHERE id = 6)",
+  ]
+  for sql_text in partial_statements {
+    let step = compare_statement(stats, "ref partial", odb, connection, sql_text, [])?
+    stats = step.stats
+    connection = step.connection
   }
   let trigger_statements = [
     "INSERT INTO trig_ins VALUES(2,20)",
@@ -1204,7 +1217,7 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     stats = step.stats
     connection = step.connection
   }
-  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
+  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas, attached: [])
   let _ = odb.execute("PRAGMA foreign_keys=ON")?
   var fk_c = fk_conn
   var fk_saved = snapshot_pages(fk_c.snapshot)?
@@ -1223,6 +1236,8 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   }
   let queries = [
     "SELECT rowid, id, a, b, u FROM base ORDER BY rowid",
+    "SELECT rowid, id, a, b FROM partial ORDER BY rowid",
+    "SELECT rowid, id, a, b FROM expr_idx ORDER BY rowid",
     "SELECT rowid, id, x FROM trig_ins ORDER BY rowid",
     "SELECT rowid, id, x FROM trig_upd ORDER BY rowid",
   ]

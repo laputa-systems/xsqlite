@@ -1,16 +1,17 @@
-##! Function classification and scalar dispatch for the query executor over the scalar and date modules. classify_call tells a call's SQLite kind and arity from its name and argument count; call evaluates scalar and date functions and refuses JSON and window functions by name.
+##! Function classification and scalar dispatch for the query executor over the scalar, date and JSON modules. classify_call tells a call's SQLite kind and arity from its name and argument count; call evaluates scalar, date and JSON functions and refuses unimplemented JSON functions and window functions by name.
 
 use src.contracts.failure
 use src.contracts.relation
 use src.contracts.value
 use src.rel.functions.date
+use src.rel.functions.json as fn_json
 use src.rel.functions.scalar
 use src.rel.operators.window as window_ops
 
 const JSON_NAMES = [
   "json", "json_array", "json_array_length", "json_error_position", "json_extract",
   "json_group_array", "json_group_object", "json_insert", "json_object", "json_patch",
-  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_tree",
+  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set",
   "json_type", "json_valid", "jsonb", "jsonb_array", "jsonb_extract", "jsonb_group_array",
   "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove",
   "jsonb_replace", "jsonb_set", "->", "->>",
@@ -23,7 +24,7 @@ const AGGREGATE_NAMES = [
 const JSON_SCALAR_NAMES = [
   "json", "json_array", "json_array_length", "json_error_position", "json_extract",
   "json_insert", "json_object", "json_patch",
-  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set", "json_tree",
+  "json_pretty", "json_quote", "json_remove", "json_replace", "json_set",
   "json_type", "json_valid", "jsonb", "jsonb_array", "jsonb_extract",
   "jsonb_group_array", "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove",
   "jsonb_replace", "jsonb_set", "->", "->>",
@@ -156,6 +157,8 @@ pure check_scalar_arity(name: Str, lower: Str, argc: Int) -> Result[Unit, failur
     ok = argc == 2 or argc == 3
   } else if lower == "glob" {
     ok = argc == 2
+  } else if lower == "printf" or lower == "format" {
+    ok = argc >= 1
   }
   if ok { Ok(()) } else { Err(wrong_arguments(name)) }
 }
@@ -166,6 +169,7 @@ pure is_scalar_name(name: Str) -> Bool {
     "ltrim", "rtrim", "trim", "max", "min", "nullif", "octet_length", "quote",
     "randomblob", "replace", "round", "substr", "substring", "typeof", "zeroblob", "iif", "if",
     "sqlite_version", "changes", "total_changes", "last_insert_rowid", "like", "glob",
+    "printf", "format",
   ]
   name_in(names, name)
 }
@@ -175,10 +179,24 @@ pure is_date_name(name: Str) -> Bool {
   name_in(names, name)
 }
 
-## Checks a function call before evaluation: unknown names and wrong arities fail with Sqlite's errors; aggregate, window and JSON calls fail Unsupported naming the feature.
+## Checks a JSON call's name and argument count, mapping unimplemented JSON functions to the JSON function feature.
+export pure check_json_call(name: Str, argc: Int) -> Result[Unit, failure.DbError] {
+  match fn_json.check_arguments(ascii_fold(name), argc) {
+    Ok(_) => Ok(()),
+    Err(failure.DbError.Unsupported {..}) => Err(unsupported_json(name)),
+    Err(error) => Err(error),
+  }
+}
+
+## Checks a function call before evaluation: unknown names and wrong arities fail with Sqlite's errors; aggregate and window calls fail Unsupported naming the feature, and JSON calls check their arity.
 export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool, has_order: Bool, has_filter: Bool, has_over: Bool) -> Result[Unit, failure.DbError] {
   let lower = ascii_fold(name)
-  if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
+  if name_in(JSON_NAMES, lower) {
+    check_json_call(name, argc)?
+    if has_over { return Err(failure.DbError.Sql(message: f"{name}() may not be used as a window function")) }
+    if has_filter { return Err(failure.DbError.Sql(message: f"FILTER may not be used with non-aggregate {name}()")) }
+    return Ok(())
+  }
   if has_over { return Err(unsupported_window(name)) }
   if window_kind(lower) != null { return Err(unsupported_window(name)) }
   if has_star or has_distinct or has_order or has_filter { return Err(unsupported_aggregate(name)) }
@@ -196,15 +214,42 @@ export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool,
   Err(failure.DbError.Sql(message: "no such function: " + name))
 }
 
-## Calls a scalar or date function by lowercase name; later units' JSON, aggregate and window functions fail Unsupported and unknown names return null.
-export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+pure plain_operand(item: value.Value) -> relation.Operand {
+  relation.Operand(value: item, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+}
+
+proc call_json(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
+  match fn_json.operand_call(name, args, facts) {
+    Ok(null) => Ok(null),
+    Ok(found) => {
+      let result = found ?? fn_json.JsonCallResult(value: value.SqlNull, json: false)
+      let operand: relation.Operand? = relation.Operand(value: result.value, affinity: value.NoAffinity, collation: null, explicit: false, json: result.json)
+      Ok(operand)
+    },
+    Err(failure.DbError.Unsupported {..}) => Err(unsupported_json(name)),
+    Err(error) => Err(error),
+  }
+}
+
+## Calls a scalar, date or JSON function by lowercase name; aggregate and window functions fail Unsupported and unknown names return null.
+export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   let lower = ascii_fold(name)
-  if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
+  if name_in(JSON_NAMES, lower) { return call_json(lower, args, facts) }
   if window_kind(lower) != null { return Err(unsupported_window(name)) }
-  let scalar_result = scalar.call(lower, args, facts)?
-  if scalar_result != null { return Ok(scalar_result) }
-  let date_result = date.call(lower, args, facts)?
-  if date_result != null { return Ok(date_result) }
-  let absent: value.Value? = null
+  match scalar.call(lower, args, facts)? {
+    null => {},
+    found => {
+      let operand: relation.Operand? = plain_operand(found ?? value.SqlNull)
+      return Ok(operand)
+    },
+  }
+  match date.call(lower, args, facts)? {
+    null => {},
+    found => {
+      let operand: relation.Operand? = plain_operand(found ?? value.SqlNull)
+      return Ok(operand)
+    },
+  }
+  let absent: relation.Operand? = null
   Ok(absent)
 }

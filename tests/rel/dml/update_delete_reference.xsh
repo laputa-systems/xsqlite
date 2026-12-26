@@ -452,7 +452,7 @@ proc table_queries(specs: List[TableSpec]) -> List[Str] {
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
 }
 
 proc prepare_images(dir: Path, label: Str, setup: List[Str], page_size: Int) -> Result[Unit] {
@@ -943,6 +943,23 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   let loaded = catalog.load(start_snapshot, limits())?
   let connection = new_connection(start_snapshot, loaded, false)
   let compare_statements = [
+    "INSERT INTO partial VALUES(1, 4)",
+    "INSERT INTO partial VALUES(2, NULL)",
+    "UPDATE partial SET a = 7 WHERE id = 1",
+    "UPDATE partial SET a = NULL WHERE id = 2",
+    "DELETE FROM partial WHERE id = 2",
+    "INSERT INTO expr_idx VALUES(1, 2)",
+    "INSERT INTO expr_idx VALUES(2, 3)",
+    "UPDATE expr_idx SET a = 9 WHERE id = 1",
+    "DELETE FROM expr_idx WHERE id = 2",
+    "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 1)",
+    "UPDATE base SET a = 2 WHERE id = 1",
+    "UPDATE base SET a = (SELECT 3) WHERE id = 1",
+    "UPDATE base SET a = 1 WHERE id = (SELECT 1)",
+    "UPDATE base SET a = 4 WHERE id = 1 RETURNING (SELECT 5)",
+    "DELETE FROM base WHERE id IN (SELECT id FROM base WHERE id = 99)",
+    "DELETE FROM base WHERE EXISTS (SELECT 1 WHERE 0)",
+    "DELETE FROM base WHERE id = (SELECT 99)",
     "UPDATE trig_ins SET x = x + 1 WHERE id = 1",
     "DELETE FROM trig_ins WHERE id = 1",
     "UPDATE trig_upd_only SET x = 1",
@@ -976,29 +993,18 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   let refusals = [
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "WITH q AS (SELECT 1 AS x) DELETE FROM base", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "UPDATE partial SET a = 1", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "DELETE FROM partial", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "UPDATE expr_idx SET a = 1", feature: "expression index", part: "expression"),
-    RefusalCase(sql: "DELETE FROM expr_idx", feature: "expression index", part: "expression"),
     RefusalCase(sql: "UPDATE gen SET a = 1", feature: "generated column", part: "generated"),
     RefusalCase(sql: "DELETE FROM gen", feature: "generated column", part: "generated"),
     RefusalCase(sql: "UPDATE ft SET minx = 1.0", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "DELETE FROM ft", feature: "virtual table", part: "virtual table"),
-    RefusalCase(sql: "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "UPDATE base SET a = (SELECT 1)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "UPDATE base SET a = 1 WHERE id = (SELECT 1)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "UPDATE base SET a = 1 RETURNING (SELECT 1)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "DELETE FROM base WHERE id IN (SELECT id FROM base)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "DELETE FROM base WHERE EXISTS (SELECT 1)", feature: "subquery", part: "subqueries"),
-    RefusalCase(sql: "DELETE FROM base WHERE id = (SELECT 1)", feature: "subquery", part: "subqueries"),
     RefusalCase(sql: "UPDATE base SET a = count(*)", feature: "aggregate function", part: "count"),
     RefusalCase(sql: "UPDATE base SET a = 1 WHERE count(*) > 0", feature: "aggregate function", part: "count"),
     RefusalCase(sql: "DELETE FROM base WHERE sum(a) > 0", feature: "aggregate function", part: "sum"),
     RefusalCase(sql: "UPDATE base SET a = row_number() OVER ()", feature: "window function", part: "row_number"),
     RefusalCase(sql: "UPDATE base SET a = 1 RETURNING row_number() OVER ()", feature: "window function", part: "row_number"),
-    RefusalCase(sql: "UPDATE base SET a = json(1)", feature: "json function", part: "json"),
-    RefusalCase(sql: "UPDATE base SET a = 1 WHERE b -> 'x' = 'y'", feature: "json function", part: "JSON operator"),
-    RefusalCase(sql: "DELETE FROM base RETURNING json('x')", feature: "json function", part: "json"),
+    RefusalCase(sql: "UPDATE base SET a = json_insert('{}','$.a',1)", feature: "json function", part: "json"),
+    RefusalCase(sql: "UPDATE base SET a = 1 WHERE json_quote(b) = 'y'", feature: "json function", part: "JSON function"),
+    RefusalCase(sql: "DELETE FROM base RETURNING json_pretty('x')", feature: "json function", part: "json"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subqueries"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM base AS b JOIN base AS c ON b.id = c.id", feature: "join", part: "join"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM json_each('[]') AS j", feature: "table-valued function", part: "table-valued"),
@@ -1014,13 +1020,13 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     c = refused.connection
     saved = snapshot_pages(c.snapshot)?
   }
-  let fk_conn = conn.Connection(mode: c.mode, snapshot: c.snapshot, schema: c.schema, state: c.state, journal: c.journal, sync: c.sync, limits: c.limits, foreign_keys: true, savepoints: c.savepoints, last_rowid: c.last_rowid, changes: c.changes, total_changes: c.total_changes, pragmas: "")
+  let fk_conn = conn.Connection(mode: c.mode, snapshot: c.snapshot, schema: c.schema, state: c.state, journal: c.journal, sync: c.sync, limits: c.limits, foreign_keys: true, savepoints: c.savepoints, last_rowid: c.last_rowid, changes: c.changes, total_changes: c.total_changes, pragmas: "", attached: c.attached)
   let _ = odb.execute("PRAGMA foreign_keys = ON")?
   let fk_allowed = compare_statement(stats, "ref fk", odb, fk_conn, saved, "UPDATE base SET a = a + 1 WHERE id = 1", [])?
   stats = fk_allowed.stats
   let fk_base = fk_allowed.connection
   let fk_saved = snapshot_pages(fk_base.snapshot)?
-  var fk_c = conn.Connection(mode: fk_base.mode, snapshot: fk_base.snapshot, schema: fk_base.schema, state: fk_base.state, journal: fk_base.journal, sync: fk_base.sync, limits: fk_base.limits, foreign_keys: true, savepoints: fk_base.savepoints, last_rowid: fk_base.last_rowid, changes: fk_base.changes, total_changes: fk_base.total_changes, pragmas: fk_base.pragmas)
+  var fk_c = conn.Connection(mode: fk_base.mode, snapshot: fk_base.snapshot, schema: fk_base.schema, state: fk_base.state, journal: fk_base.journal, sync: fk_base.sync, limits: fk_base.limits, foreign_keys: true, savepoints: fk_base.savepoints, last_rowid: fk_base.last_rowid, changes: fk_base.changes, total_changes: fk_base.total_changes, pragmas: fk_base.pragmas, attached: fk_base.attached)
   var fk_pages = fk_saved
   let fk_statements = [
     "UPDATE parent SET name = 'q' WHERE id = 1",

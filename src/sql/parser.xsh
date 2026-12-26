@@ -99,7 +99,7 @@ pure parse_explain(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressi
 pure parse_schema_ident(ctx: expression.Ctx, pos: Int) -> Result[expression.Step[Str], failure.DbError] {
   let tok = expression.peek(ctx, pos)
   if expression.is_word(tok, "null") {
-    Ok(expression.Step(pos: pos + 1, value: tok.text))
+    Ok(expression.Step(pos: pos + 1, value: ""))
   } else {
     expression.parse_ident(ctx, pos)
   }
@@ -114,7 +114,7 @@ pure parse_attach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
   let after_as = expression.expect_word(ctx, target.pos, "as")?
   let schema = parse_schema_ident(ctx, after_as)?
   if expression.peek(ctx, schema.pos).kind == token.Eof or expression.is_op(expression.peek(ctx, schema.pos), ";") {
-    Err(unsupported_statement("ATTACH"))
+    Ok(expression.Step(pos: schema.pos, value: ast.Attach(ast.AttachDatabase(file: target.value, name: schema.value))))
   } else {
     Err(expression.fail_at(expression.peek(ctx, schema.pos)))
   }
@@ -127,7 +127,7 @@ pure parse_detach(ctx: expression.Ctx, pos: Int, depth: Int) -> Result[expressio
   }
   let schema = parse_schema_ident(ctx, p)?
   if expression.peek(ctx, schema.pos).kind == token.Eof or expression.is_op(expression.peek(ctx, schema.pos), ";") {
-    Err(unsupported_statement("DETACH"))
+    Ok(expression.Step(pos: schema.pos, value: ast.Detach(schema.value)))
   } else {
     Err(expression.fail_at(expression.peek(ctx, schema.pos)))
   }

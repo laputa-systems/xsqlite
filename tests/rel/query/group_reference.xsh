@@ -383,7 +383,7 @@ proc check_sqlite_version(db) -> Result[Unit] {
 }
 
 proc make_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, bounds: transaction.Limits, last_rowid: Int, changes: Int, total_changes: Int) -> connection.Connection {
-  connection.Connection(mode: connection.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: bounds, foreign_keys: false, savepoints: [], last_rowid: last_rowid, changes: changes, total_changes: total_changes, pragmas: "")
+  connection.Connection(mode: connection.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: bounds, foreign_keys: false, savepoints: [], last_rowid: last_rowid, changes: changes, total_changes: total_changes, pragmas: "", attached: [])
 }
 
 proc build_schema(path: Path) -> Result[Unit] {
@@ -1334,12 +1334,12 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
-    RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
-    RefusalCase(sql: "SELECT json_object('a',1)", feature: "json function"),
-    RefusalCase(sql: "SELECT json_valid('{}')", feature: "json function"),
-    RefusalCase(sql: "SELECT '{\"a\":1}' -> '$.a'", feature: "json function"),
-    RefusalCase(sql: "SELECT '{\"a\":1}' ->> '$.a'", feature: "json function"),
+    RefusalCase(sql: "SELECT json_insert('{}','$.a',1)", feature: "json function"),
+    RefusalCase(sql: "SELECT json_replace('{}','$.a',1)", feature: "json function"),
+    RefusalCase(sql: "SELECT jsonb_object('a',1)", feature: "json function"),
+    RefusalCase(sql: "SELECT json_pretty('{}')", feature: "json function"),
+    RefusalCase(sql: "SELECT jsonb('{}')", feature: "json function"),
+    RefusalCase(sql: "SELECT jsonb_extract('{}','$')", feature: "json function"),
     RefusalCase(sql: "SELECT jsonb_group_array(qty) FROM sales", feature: "json function"),
     RefusalCase(sql: "SELECT jsonb_group_object(product, qty) FROM sales", feature: "json function"),
     RefusalCase(sql: "SELECT * FROM json_tree('{}')", feature: "table-valued function"),

@@ -406,7 +406,7 @@ proc table_queries(specs: List[TableSpec], include_sequence: Bool) -> List[Str] 
 }
 
 proc new_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, foreign_keys: Bool) -> conn.Connection {
-  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "")
+  conn.Connection(mode: conn.OpenReadWrite, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits(), foreign_keys: foreign_keys, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: "", attached: [])
 }
 
 
@@ -990,6 +990,8 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     "INSERT INTO rk(a,b) VALUES(1,2)",
     "INSERT INTO rpk(a,b) VALUES(1,'x')",
     "INSERT INTO rnn(a) VALUES(1)",
+    "WITH c AS (SELECT 10 AS a) INSERT INTO r(a) SELECT a FROM c",
+    "INSERT INTO r(a) VALUES(11) RETURNING (SELECT 1)",
   ]
   let ran_supported = run_statements(stats, "supported", odb_supported, connection, supported)?
   stats = ran_supported.stats
@@ -997,11 +999,9 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   var c = ran_supported.connection
   var s = snapshot_pages(c.snapshot)?
   let refusals = [
-    RefusalCase(sql: "WITH c AS (SELECT 1 AS a) INSERT INTO r(a) SELECT a FROM c", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING count(*)", feature: "aggregate function", part: "count"),
     RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING row_number() OVER ()", feature: "window function", part: "row_number"),
-    RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING json(1)", feature: "json function", part: "json"),
-    RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING (SELECT 1)", feature: "subquery", part: "subqueries"),
+    RefusalCase(sql: "INSERT INTO r(b) VALUES('x') RETURNING json_insert('{}','$.a',1)", feature: "json function", part: "json"),
   ]
   for item in refusals {
     let refused = check_refusal(stats, "refuse", c, s, item.sql, item.feature, item.part)?
@@ -1109,14 +1109,17 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     "INSERT INTO ck_rowid VALUES(-1, 0)",
     "INSERT INTO trig VALUES(1,1)",
     "INSERT INTO v2 VALUES(6,60)",
+    "INSERT INTO pidx VALUES(1, 2)",
+    "INSERT INTO pidx VALUES(NULL, 3)",
+    "INSERT INTO pidx VALUES(1, 4)",
+    "INSERT INTO eidx VALUES(1, 2)",
+    "INSERT INTO eidx VALUES(2, 3)",
   ]
   let ran = run_statements(stats, "built", odb, connection, statements)?
   stats = ran.stats
   connection = ran.connection
   var saved = snapshot_pages(connection.snapshot)?
   let refusals = [
-    RefusalCase(sql: "INSERT INTO pidx VALUES(1,2)", feature: "partial index", part: "partial"),
-    RefusalCase(sql: "INSERT INTO eidx VALUES(1,2)", feature: "expression index", part: "expression"),
     RefusalCase(sql: "INSERT INTO gen VALUES(1,2)", feature: "generated column", part: "generated"),
     RefusalCase(sql: "INSERT INTO ft VALUES(1, 0.0, 1.0, 0.0, 1.0)", feature: "virtual table", part: "virtual table"),
   ]
@@ -1126,7 +1129,7 @@ proc scenario_built_base(stats_in: Stats, dir: Path) -> Result[Stats] {
     connection = refused.connection
     saved = snapshot_pages(connection.snapshot)?
   }
-  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas)
+  let fk_conn = conn.Connection(mode: connection.mode, snapshot: connection.snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: true, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, pragmas: connection.pragmas, attached: [])
   let _ = odb.execute("PRAGMA foreign_keys=ON")?
   let fk_pair = compare_statement(stats, "built fk on", odb, fk_conn, saved, "INSERT INTO plain(id,a) VALUES(6,60)", [])?
   stats = fk_pair.stats

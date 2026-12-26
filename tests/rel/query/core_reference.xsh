@@ -424,7 +424,7 @@ proc check_sqlite_version(db) -> Result[Unit] {
 }
 
 proc make_connection(snapshot: cpage.Snapshot, loaded: schema.Schema, bounds: transaction.Limits, last_rowid: Int, changes: Int, total_changes: Int) -> connection.Connection {
-  connection.Connection(mode: connection.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: bounds, foreign_keys: false, savepoints: [], last_rowid: last_rowid, changes: changes, total_changes: total_changes, pragmas: "")
+  connection.Connection(mode: connection.OpenReadOnly, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: bounds, foreign_keys: false, savepoints: [], last_rowid: last_rowid, changes: changes, total_changes: total_changes, pragmas: "", attached: [])
 }
 
 proc build_schema(path: Path) -> Result[Unit] {
@@ -1342,12 +1342,12 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
-    RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
-    RefusalCase(sql: "SELECT json_valid('{}')", feature: "json function"),
-    RefusalCase(sql: "SELECT '{\"a\":1}' -> '$.a'", feature: "json function"),
-    RefusalCase(sql: "SELECT '{\"a\":1}' ->> '$.a'", feature: "json function"),
-    RefusalCase(sql: "SELECT json_object('a', 1)", feature: "json function"),
+    RefusalCase(sql: "SELECT json_insert('{}','$.a',1)", feature: "json function"),
+    RefusalCase(sql: "SELECT json_replace('{}','$.a',1)", feature: "json function"),
+    RefusalCase(sql: "SELECT json_pretty('{}')", feature: "json function"),
+    RefusalCase(sql: "SELECT jsonb('{}')", feature: "json function"),
+    RefusalCase(sql: "SELECT jsonb_extract('{}','$')", feature: "json function"),
+    RefusalCase(sql: "SELECT json_quote(1)", feature: "json function"),
   ]
   for item in refusals {
     tally.fixed_queries += 1
@@ -1355,17 +1355,19 @@ proc main() {
   }
 
   let direct_facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 1700000000000)
-  let abs_operand: List[relation.Operand] = [relation.Operand(value: value.SqlInt(-4), affinity: value.NoAffinity, collation: null, explicit: false)]
+  let abs_operand: List[relation.Operand] = [relation.Operand(value: value.SqlInt(-4), affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
   let direct_abs = query_functions.call("abs", abs_operand, direct_facts)?
   assert direct_abs != null, "dispatcher returns abs result"
   let unknown_direct = query_functions.call("not_a_function", [], direct_facts)?
   assert unknown_direct == null, "dispatcher returns null for unknown names"
-  let json_operand: List[relation.Operand] = [relation.Operand(value: value.SqlText(bytes.from_text("{}")), affinity: value.NoAffinity, collation: null, explicit: false), relation.Operand(value: value.SqlText(bytes.from_text("$")), affinity: value.NoAffinity, collation: null, explicit: false)]
-  match query_functions.call("json_extract", json_operand, direct_facts) {
+  let json_operand: List[relation.Operand] = [relation.Operand(value: value.SqlText(bytes.from_text("{}")), affinity: value.NoAffinity, collation: null, explicit: false, json: false), relation.Operand(value: value.SqlText(bytes.from_text("$")), affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
+  let direct_json = query_functions.call("json_extract", json_operand, direct_facts)?
+  assert direct_json != null, "dispatcher routes JSON functions"
+  match query_functions.call("jsonb", json_operand, direct_facts) {
     Err(failure.DbError.Unsupported {feature, ..}) => if feature == "json function" { tally.refusals += 1 } else { tally = report_mismatch(tally, "direct dispatcher json", "wrong feature") },
     else => { tally = report_mismatch(tally, "direct dispatcher json", "expected Unsupported") },
   }
-  let date_operand: List[relation.Operand] = [relation.Operand(value: value.SqlText(bytes.from_text("2024-02-29")), affinity: value.NoAffinity, collation: null, explicit: false)]
+  let date_operand: List[relation.Operand] = [relation.Operand(value: value.SqlText(bytes.from_text("2024-02-29")), affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
   let direct_date = query_functions.call("date", date_operand, direct_facts)?
   assert direct_date != null, "dispatcher routes date functions"
   tally.comparisons += 4

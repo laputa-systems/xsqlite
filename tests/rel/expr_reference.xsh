@@ -643,25 +643,31 @@ pure json_mapping(extract_text: Bool, document: Str, path: Str) -> Result[value.
   Err(failure.DbError.Sql(message: "malformed JSON"))
 }
 
-proc fixed_functions(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+pure wrapped_operand(item: value.Value?) -> relation.Operand? {
+  if item == null { return null }
+  let operand: relation.Operand? = relation.Operand(value: item ?? value.SqlNull, affinity: value.NoAffinity, collation: null, explicit: false, json: false)
+  operand
+}
+
+proc fixed_functions(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
   if name == "->" or name == "->>" {
     if args.len() != 2 {
       let label = if name == "->>" { "->>" } else { "->" }
       return Err(failure.DbError.Sql(message: "wrong number of arguments to function " + label + "()"))
     }
     if value_is_null_operand(args[0].value) or value_is_null_operand(args[1].value) {
-      return Ok(value.SqlNull)
+      return Ok(wrapped_operand(value.SqlNull))
     }
     let left_opt = text_bytes_of(args[0].value)
     let right_opt = text_bytes_of(args[1].value)
     if left_opt == null or right_opt == null {
-      return Ok(value.SqlNull)
+      return Ok(wrapped_operand(value.SqlNull))
     }
     let left_text = (left_opt ?? b"").utf8() ?? ""
     let path_text = (right_opt ?? b"").utf8() ?? ""
     let mapped = json_mapping(name == "->>", left_text, path_text)?
     let optional: value.Value? = mapped
-    return Ok(optional)
+    return Ok(wrapped_operand(optional))
   }
   if name == "match" {
     return Err(failure.DbError.Sql(message: "unable to use function MATCH in the requested context"))
@@ -669,7 +675,13 @@ proc fixed_functions(name: Str, args: List[relation.Operand], facts: relation.Fa
   if name == "regexp" {
     return Ok(null)
   }
-  return random_functions(name, args, facts)
+  let computed = random_functions(name, args, facts)?
+  return Ok(wrapped_operand(computed))
+}
+
+proc random_caller(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[relation.Operand?, failure.DbError] {
+  let computed = random_functions(name, args, facts)?
+  Ok(wrapped_operand(computed))
 }
 
 proc runner_empty(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
@@ -1188,7 +1200,7 @@ proc run_random_case(db, label_id: Int, sql_text: Str, row_index: Int, envs: Lis
   var tally = tally_in
   tally.random_cases += 1
   let native: Result[relation.Operand, failure.DbError] = match expression.parse_expression(sql_text, limits()) {
-    Ok(parsed) => rel_expr.evaluate(parsed, envs[row_index], random_functions, runner_empty)
+    Ok(parsed) => rel_expr.evaluate(parsed, envs[row_index], random_caller, runner_empty)
     Err(error_value) => Err(error_value)
   }
   let rowid = row_index + 1
@@ -1555,7 +1567,7 @@ proc run_fixed_cases(db, env1: relation.Env, env2: relation.Env, tally_in: Tally
 }
 
 proc negative_control() -> Tally {
-  let fake: Result[relation.Operand, failure.DbError] = Ok(relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false))
+  let fake: Result[relation.Operand, failure.DbError] = Ok(relation.Operand(value: value.SqlInt(1), affinity: value.NoAffinity, collation: null, explicit: false, json: false))
   compare_outcome("negative_control", "SELECT 2", fake, true, value.SqlInt(2), "", make_tally())
 }
 
