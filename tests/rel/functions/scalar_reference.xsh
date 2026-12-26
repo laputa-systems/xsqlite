@@ -1619,6 +1619,13 @@ proc main() {
     cases += [make_case(f"version_{version_index}", "sqlite_version", [])]
     version_index += 1
   }
+  var char_thousand: List[value.Value] = []
+  var char_index = 0
+  while char_index < 1000 {
+    char_thousand += [value.SqlInt(65)]
+    char_index += 1
+  }
+  cases += [make_case("char_1000_args", "char", char_thousand)]
 
   var totals = Counts(name: "total", comparisons: 0, mismatches: 0)
   let counts = run_oracle_cases(db, "values", cases, 12)?
@@ -1627,7 +1634,29 @@ proc main() {
   totals.mismatches += counts.mismatches
 
   let long_pattern = "a".repeat(50001) ?? ""
-  let errs = run_error_cases(db, "errors", error_cases(long_pattern), 12)?
+  var err_cases = error_cases(long_pattern)
+  var char_over: List[value.Value] = []
+  var co_index = 0
+  while co_index < 1001 {
+    char_over += [value.SqlInt(65)]
+    co_index += 1
+  }
+  err_cases += [make_case("err_char_1001", "char", char_over)]
+  var printf_over: List[value.Value] = [text("%d ")]
+  var po_index = 0
+  while po_index < 1000 {
+    printf_over += [value.SqlInt(65)]
+    po_index += 1
+  }
+  err_cases += [make_case("err_printf_1001", "printf", printf_over)]
+  var format_over: List[value.Value] = [text("%d ")]
+  var fo_index = 0
+  while fo_index < 1000 {
+    format_over += [value.SqlInt(65)]
+    fo_index += 1
+  }
+  err_cases += [make_case("err_format_1001", "format", format_over)]
+  let errs = run_error_cases(db, "errors", err_cases, 12)?
   print f"{errs.name}: comparisons={errs.comparisons} mismatches={errs.mismatches}"
   totals.comparisons += errs.comparisons
   totals.mismatches += errs.mismatches
