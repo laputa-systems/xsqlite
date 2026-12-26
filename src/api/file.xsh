@@ -1131,11 +1131,27 @@ proc journal_mode_statement(database: Database, parsed: ast.Parsed, parameters: 
       }
       var transition_error: failure.DbError? = null
       if target == transaction.WalJournal {
-        let entered = wal_write.enter_wal(ops, db.state, db.journal_path, before.limits, before.sync)
-        db = with_state(db, entered.state)
-        match entered.result {
-          Err(error) => { transition_error = error },
-          Ok(_) => {}
+        let sized = ops.size(db.state.store, db.state.handle)
+        db = with_state(db, with_store(db.state, sized.store))
+        let file_size = match sized.result {
+          Ok(value) => value,
+          Err(error) => { return fail_call(db, before, map_io("size database", error)) }
+        }
+        if file_size == 0 {
+          let committed = commit_snapshot(db, db.connection, db.connection.snapshot, timeout_ms)
+          db = committed.database
+          match committed.result {
+            Err(error) => { transition_error = error },
+            Ok(_) => {}
+          }
+        }
+        if transition_error == null {
+          let entered = wal_write.enter_wal(ops, db.state, db.journal_path, before.limits, before.sync)
+          db = with_state(db, entered.state)
+          match entered.result {
+            Err(error) => { transition_error = error },
+            Ok(_) => {}
+          }
         }
       } else {
         let left = wal_write.leave_wal(ops, db.state, wal_path_for(db.path), shm_path_for(db.path), db.journal_path, before.limits, before.sync, timeout_ms)

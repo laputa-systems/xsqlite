@@ -50,7 +50,7 @@ type SqlCell = Union[Int, Float, Str, Bytes]?
 type RowInfo = {count: Int, sum: Int, integrity: Str, rows: List[Str]}
 type FileStep = {db: file.Database, columns: List[Str], rows: List[List[value.Value]]}
 type KilledFiles = {label: Str, page_size: Int, before: Bytes, after: Bytes, journal: Bytes, wal: Bytes?}
-type KillStats = {comparisons: Int, engine_killed: Int, sqlite_killed: Int, wal_refused: Int, processes_killed: Int}
+type KillStats = {comparisons: Int, engine_killed: Int, sqlite_killed: Int, wal_recovered: Int, processes_killed: Int}
 type EngineCheck = {integrity: Str, rows: List[Str]}
 type JournalCase = {label: Str, page_size: Int, cache_size: Int, inserts: Int, blob_len: Int}
 
@@ -1506,31 +1506,28 @@ proc check_wal_kill(exe: Path, script: Path, dir: Path) -> Result[Int] {
   clean_database_files(eng_db)
   eng_db.write(after)?
   eng_wal.write(wal_bytes)?
-  let attempted = try { file.open(eng_db, conn.OpenReadWrite, lim())? }
-  match attempted {
-    Ok(db) => {
-      let _ = file.close(db)
-      fail "engine file API accepted a WAL-mode database"
-    },
-    Err(error) => match error {
-      failure.DbError.Unsupported {feature, ..} => {
-        if feature != "WAL mode" {
-          fail f"engine WAL refusal names feature {feature}"
-        }
-      },
-      else => { fail "engine WAL refusal is not Unsupported: " + db_error_text(error) }
-    }
+  let eng_attempt = try { file_validation(eng_db)? }
+  let eng_check = match eng_attempt {
+    Ok(value) => value,
+    Err(error) => { fail f"engine WAL recovery failed: {error.message}" }
+  }
+  if eng_check.integrity != value_key(value.SqlText(bytes.from_text("ok"))) {
+    fail f"engine WAL recovery integrity_check is {eng_check.integrity}"
+  }
+  let eng_diff = row_mismatch_text(expected_rows, eng_check.rows)
+  if eng_diff != "" {
+    fail f"engine WAL recovery rows differ: {eng_diff}"
   }
   if eng_db.read_bytes()? != after {
-    fail "engine WAL refusal changed the database bytes"
+    fail "engine WAL recovery changed the database bytes"
   }
   if eng_wal.read_bytes()? != wal_bytes {
-    fail "engine WAL refusal changed the WAL bytes"
+    fail "engine WAL recovery changed the WAL bytes"
   }
   if eng_journal.exists() ?? false {
-    fail "engine WAL refusal created a rollback journal"
+    fail "engine WAL recovery created a rollback journal"
   }
-  Ok(7 + expected_rows.len())
+  Ok(10 + expected_rows.len())
 }
 
 proc run_sigkill_checks(exe: Path, script: Path, dir: Path) -> Result[KillStats] {
@@ -1541,7 +1538,7 @@ proc run_sigkill_checks(exe: Path, script: Path, dir: Path) -> Result[KillStats]
   if !(driver.exists() ?? false) {
     fail f"driver entry is missing at {driver.display()}"
   }
-  var stats = KillStats(comparisons: 0, engine_killed: 0, sqlite_killed: 0, wal_refused: 0, processes_killed: 0)
+  var stats = KillStats(comparisons: 0, engine_killed: 0, sqlite_killed: 0, wal_recovered: 0, processes_killed: 0)
   var captured: KilledFiles? = null
   var attempt = 0
   while attempt < 4 and captured == null {
@@ -1574,7 +1571,7 @@ proc run_sigkill_checks(exe: Path, script: Path, dir: Path) -> Result[KillStats]
   let wal_comparisons = check_wal_kill(exe, script, dir)?
   stats.processes_killed += 1
   stats.comparisons += wal_comparisons
-  stats.wal_refused += 1
+  stats.wal_recovered += 1
   Ok(stats)
 }
 
@@ -1634,8 +1631,8 @@ proc main() {
   let script = path.absolute(process.script_path()?)? 
   let sigkill = run_sigkill_checks(exe, script, dir)?
   stats.comparisons += sigkill.comparisons
-  print f"sigkill engine_journal_killed={sigkill.engine_killed} sqlite_journal_recovered_cases={sigkill.sqlite_killed} wal_mode_refused={sigkill.wal_refused} processes_killed={sigkill.processes_killed} comparisons={sigkill.comparisons}"
-  print f"limitation: SIGKILL exercises kernel process death and rollback-journal recovery, not storage-device persistence"
+  print f"sigkill engine_journal_killed={sigkill.engine_killed} sqlite_journal_recovered_cases={sigkill.sqlite_killed} wal_kill_recovered={sigkill.wal_recovered} processes_killed={sigkill.processes_killed} comparisons={sigkill.comparisons}"
+  print f"limitation: SIGKILL exercises kernel process death, rollback-journal and WAL recovery, not storage-device persistence"
   print f"model_campaign seeds={stats.seeds} trials={stats.trials} comparisons={stats.comparisons} mismatches=0 negative_controls={stats.negative_controls}"
   print f"crash campaign ok seeds={stats.seeds} comparisons={stats.comparisons} negative_controls={stats.negative_controls}"
 }
