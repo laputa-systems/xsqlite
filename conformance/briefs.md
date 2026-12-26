@@ -227,6 +227,10 @@ Read FTS5 shadow tables SQLite wrote: structure record, segment leaves, doclists
 
 Insert, update, delete, 'rebuild', 'optimize' and 'integrity-check' for FTS5 tables. SQLite must accept the result: its own FTS5 integrity-check passes and MATCH gives equal rows.
 
+## fts-engine
+
+Run FTS5 tables through the SQL engine over src/fts/: CREATE VIRTUAL TABLE ... USING fts5 (column lists with UNINDEXED, tokenize options and the unicode61 variants the packs use), INSERT, INSERT OR REPLACE / IGNORE, UPDATE, DELETE, SELECT from the virtual table with rowid, WHERE col MATCH '...' (terms, phrases, prefixes, AND/OR/NOT/NEAR, column filters, unicode61 case and diacritics), bm25() ordering, and the rowid joins the packs use. Values follow SQLite's FTS5 storage classes. Unsupported modules, options and commands fail closed by name. Both packs must pass against the native engine (sh dev/conformance/pack.sh both fts_match fts_write), and databases written by the engine must pass SQLite's FTS5 integrity-check with equal MATCH rows.
+
 ## journal-format
 
 Pure encoding and decoding of the rollback journal: header, sector padding, page records, the checksum with its nonce, the super-journal name, and the rules that decide whether a journal is hot, finished or torn. No file access beyond the test. Compare with journals SQLite leaves when a process is killed inside a transaction, and with every truncation length of one such journal.
