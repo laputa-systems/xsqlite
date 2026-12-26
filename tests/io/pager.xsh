@@ -528,14 +528,6 @@ test commit_validates_snapshot_before_any_file_operation { |_|
   let mismatch_snap = page.Snapshot(path: null, base: fresh.base, format: fresh.format, page_count: 1, overlay: mismatch_overlay, frames: {}, wal_path: null)
   expect_unit(pager.commit(io, state, mismatch_snap, lim(10), transaction.SyncFull).result, KindMisuse, "overlay header page count mismatch")
 
-  let auto_page1 = patched_u32(page1, 52, 1)?
-  var auto_overlay: Map[Bytes] = {}
-  auto_overlay["1"] = auto_page1
-  let auto_snap = page.Snapshot(path: null, base: fresh.base, format: fresh.format, page_count: 1, overlay: auto_overlay, frames: {}, wal_path: null)
-  let auto_call = pager.commit(io, state, auto_snap, lim(10), transaction.SyncFull)
-  expect_unit(auto_call.result, KindUnsupported, "auto-vacuum database")
-  assert model.trace(auto_call.state.store).len() == before, "auto-vacuum fails before file operations"
-
   let wal_page1 = patched_byte(patched_byte(page1, 18, 2)?, 19, 2)?
   var wal_mode_overlay: Map[Bytes] = {}
   wal_mode_overlay["1"] = wal_page1
@@ -554,6 +546,42 @@ test commit_validates_snapshot_before_any_file_operation { |_|
     else => assert false, "an overlay above dirty_pages is ResourceLimit"
   }
   assert model.trace(limited.state.store).len() == before, "the overlay limit fails before file operations"
+
+  let base = p".work/tmp"
+  base.mkdir()?
+  let root = fs.tempdir_in(base)?
+  defer { root.close()? }
+  let dir = root.host_path()?
+  let auto_page1 = patched_u32(page1, 52, 1)?
+  var auto_overlay: Map[Bytes] = {}
+  auto_overlay["1"] = auto_page1
+  let auto_snap = page.Snapshot(path: null, base: fresh.base, format: fresh.format, page_count: 1, overlay: auto_overlay, frames: {}, wal_path: null)
+  let auto_store = durable_store(p"auto.db", page1)?
+  let auto_opened = sim_open(io, auto_store, p"auto.db", model.OpenOptions())?
+  let auto_call = pager.commit(io, lock.State(store: auto_opened.store, handle: auto_opened.handle, level: transaction.Unlocked), auto_snap, lim(10), transaction.SyncFull)
+  match auto_call.result {
+    Ok(_) => {}
+    Err(error) => assert false, f"auto-vacuum commit failed: {error.message}"
+  }
+  let auto_bytes = sim_file_bytes(io, auto_call.state.store, p"auto.db")?
+  assert auto_bytes.len() == 512, "the committed auto-vacuum database is one page"
+  let auto_header = header.decode(auto_bytes[..100])?
+  assert auto_header.largest_root_page == 1 and auto_header.incremental_vacuum == 0, "the committed header keeps SQLite's auto-vacuum marker"
+  assert auto_header.change_counter == 2 and auto_header.version_valid_for == 2 and auto_header.page_count == 1, "the auto-vacuum commit records the next generation"
+  let auto_host = dir / "auto.db"
+  host_write(auto_host, auto_bytes)?
+  {
+    let db = sqlite.open(auto_host)?
+    let mode = db.query("PRAGMA auto_vacuum")?
+    let integrity = db.query("PRAGMA integrity_check")?
+    assert int_cell(mode.rows[0][0]) == 1, "SQLite reads the committed database as full auto-vacuum"
+    assert integrity.rows.len() == 1 and text_cell(integrity.rows[0][0]) == "ok", "SQLite accepts the committed auto-vacuum database"
+    let _ = db.execute("CREATE TABLE t(x INTEGER PRIMARY KEY, v TEXT)")?
+    let _ = db.execute("INSERT INTO t VALUES (1, 'a'), (2, 'b')")?
+    let total = db.query("SELECT sum(x) FROM t")?
+    assert int_cell(total.rows[0][0]) == 3, "SQLite writes and reads rows in the committed auto-vacuum database"
+    db.close()
+  }
 }
 
 test commit_grows_truncates_and_rejects_missing_new_pages { |_|
