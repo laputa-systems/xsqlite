@@ -3,6 +3,8 @@
 ##! Usage: xsh dev/replay/run.xsh [--permissive|--strict] [REPLAY_DIR]
 ##! The positional argument is a replay script directory; the default is dev/inventory/replay. Text cells replace each side's own scratch database path with <db>, because the two drivers run on two distinct files by construction, so PRAGMA database_list reports one comparable file column.
 ##!
+##! Scripts that read the wall clock ('now', current_timestamp, current_time or current_date) have every oracle/native statement pair aligned to a fresh wall-clock second so both drivers observe the same time. An attempt that straddles a second boundary and diverges is rerun from fresh databases, up to three attempts. The SQL and the comparison are unchanged.
+##!
 ##! Modes:
 ##! - permissive (the default, also selected with --permissive): reports diagnostics for every script and exits nonzero only on a divergent or crashed script, a failed comparator negative control, or infrastructure failure. Unsupported, missing and partially executed scripts are reported without gating.
 ##! - strict (--strict, the qualification gate): every script must run every statement and compare equal, so any unsupported feature class, missing expected script, empty script, partially executed script (compared fewer statements than it has), divergent script, crashed script, or failed negative control fails with nonzero. The default replay directory's expected public scripts are boxes.sql, laputa.sql, stats.sql and tinysentry.sql; a private directory expects at least one script and every script it holds must pass.
@@ -12,9 +14,12 @@ use bytes
 use fs
 use path
 use process
+use time
 
 const MAX_LINE = 1048576
 const DRIVER_LIFETIME = 900s
+const CLOCK_ATTEMPTS = 3
+const CLOCK_ALIGN_MS = 120
 const ORACLE_EXE = ".work/oracle/adapter"
 const NATIVE_ENTRY = "src/cli/main.xsh"
 const SCRATCH_DIR = ".work/tmp/replay"
@@ -59,6 +64,7 @@ type ScriptResult = {
   details: List[Str]
 }
 type NegativeOutcome = {ok: Bool, detail: Str}
+type ScriptAttempt = {result: ScriptResult, retry: Bool}
 
 proc one_line(text: Str) -> Str {
   text.replace("\n", with: " ").replace("\t", with: " ")
@@ -783,7 +789,39 @@ proc finalize_tables(oracle_handle: ProcessHandle, engine_handle: ProcessHandle,
   Ok(FinalizeResult(divergences: divergences, tables: tables, rows: rows_total))
 }
 
+proc clock_sensitive_text(text: Str) -> Bool {
+  let lowered = ascii_lower(text)
+  lowered.find("'now'") != null or lowered.find("current_timestamp") != null or lowered.find("current_time") != null or lowered.find("current_date") != null
+}
+
+proc align_to_second() -> Result[Unit] {
+  var tries = 0
+  while tries < 4 {
+    let offset = time.now() % 1000
+    if offset <= CLOCK_ALIGN_MS {
+      return Ok(())
+    }
+    time.sleep(time.millis(1000 - offset + 2))?
+    tries += 1
+  }
+  Ok(())
+}
+
 proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Path, xsh_exe: Path, native_entry: Path) -> Result[ScriptResult] {
+  let sensitive = clock_sensitive_text(text)
+  let attempts = if sensitive { CLOCK_ATTEMPTS } else { 1 }
+  var last = ScriptResult(name: name, outcome: OutcomeCrashed, statements: 0, compared: 0,
+    unsupported_statements: 0, rows_compared: 0, tables_compared: 0, table_rows_compared: 0,
+    unsupported: [], details: [])
+  for attempt in range(attempts) {
+    let outcome = run_script_attempt(name, text, workdir, root, oracle_exe, xsh_exe, native_entry, sensitive)?
+    last = outcome.result
+    if !outcome.retry { break }
+  }
+  Ok(last)
+}
+
+proc run_script_attempt(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Path, xsh_exe: Path, native_entry: Path, sensitive: Bool) -> Result[ScriptAttempt] {
   let statements = split_statements(text)
   if statements.len() == 0 { fail f"{name}: script contains no statements" }
   let safe = sanitize_name(name)
@@ -816,10 +854,19 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
   var table_rows_compared = 0
   var index = 0
   var stopped_early = false
+  var crossed = false
   while index < statements.len() {
     let sql = statements[index]
+    if sensitive {
+      align_to_second()?
+    }
+    let before_second = if sensitive { time.now() / 1000 } else { 0 }
     let oracle_response = normalize_response(send_exec(oracle_handle, "main", sql)?, oracle_db)
     let engine_result = send_exec(engine_handle, "main", sql)
+    let after_second = if sensitive { time.now() / 1000 } else { 0 }
+    if sensitive and before_second != after_second {
+      crossed = true
+    }
     match engine_result {
       Err(error) => {
         if unsupported_features.len() > 0 or divergences.len() > 0 {
@@ -875,10 +922,11 @@ proc run_script(name: Str, text: Str, workdir: Path, root: Path, oracle_exe: Pat
     OutcomePass
   }
   let details = if divergences.len() > 10 { divergences[..10] } else { divergences }
-  Ok(ScriptResult(name: name, outcome: outcome, statements: statements.len(), compared: compared,
-    unsupported_statements: unsupported_statements, rows_compared: rows_compared,
-    tables_compared: tables_compared, table_rows_compared: table_rows_compared,
-    unsupported: unsupported_features, details: details))
+  Ok(ScriptAttempt(retry: sensitive and crossed and divergences.len() > 0,
+    result: ScriptResult(name: name, outcome: outcome, statements: statements.len(), compared: compared,
+      unsupported_statements: unsupported_statements, rows_compared: rows_compared,
+      tables_compared: tables_compared, table_rows_compared: table_rows_compared,
+      unsupported: unsupported_features, details: details)))
 }
 
 proc list_scripts(dir: Path) -> Result[List[Str]] {
