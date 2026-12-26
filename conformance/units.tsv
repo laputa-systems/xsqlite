@@ -66,7 +66,7 @@ pager	D	locks,space	landed	src/io/pager.xsh,tests/io/pager.xsh	xsht test tests/i
 rollback	D	pager,journal-format	landed	src/io/journal.xsh,tests/io/journal_reference.xsh	xsh tests/io/journal_reference.xsh
 file-engine	E	engine,rollback	landed	src/api/engine.xsh,src/api/file.xsh,src/cli/main.xsh,tests/api/file_reference.xsh,tests/cli/protocol.xsh	xsh tests/api/file_reference.xsh
 wal-read	D	wal-format,locks,shm,shared-map	landed	src/io/wal_read.xsh,tests/io/wal_read_reference.xsh	xsh tests/io/wal_read_reference.xsh
-wal-write	D	wal-read,rollback	active	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
+wal-write	D	wal-read,rollback	landed	src/io/wal_write.xsh,tests/io/wal_write_reference.xsh	xsh tests/io/wal_write_reference.xsh
 crash	D	file-engine,wal-write	pending	tests/fault/,dev/fault/	xsh tests/fault/campaign.xsh
 backup	E	file-engine,wal-write,grammar-rest	pending	src/api/backup.xsh,tests/api/backup_reference.xsh	xsh tests/api/backup_reference.xsh
 replay	E	file-engine,triggers,pragma,census-traces	active	dev/replay/	xsh dev/replay/run.xsh
