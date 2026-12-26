@@ -10,6 +10,7 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.fts.sql as fts_sql
 use src.rel.dml.foreign_key as foreign_key
 use src.rel.dml.trigger as trig
 use src.rel.expr as rel_expr
@@ -2212,6 +2213,12 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
     Ok(_) => {},
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
+  if fts_sql.is_virtual(table) {
+    match fts_sql.insert_rows(connection, insert, parameters, table) {
+      Ok(execution) => { return Ok(execution) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+    }
+  }
   let mapping = match build_column_mapping(table, insert.columns) {
     Ok(found) => found,
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
@@ -2633,6 +2640,12 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     Ok(_) => {},
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
+  if fts_sql.is_virtual(table) {
+    match fts_sql.update_rows(connection, update, parameters, table) {
+      Ok(execution) => { return Ok(execution) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+    }
+  }
   let target_name = if update.target.alias != null { update.target.alias ?? table.name } else { table.name }
   let target_scope = table_scope(table, target_name)
   let returning_scope = table_scope(table, table.name)
@@ -2927,6 +2940,12 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   match validate_table_indexes(table, cat) {
     Ok(_) => {},
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  }
+  if fts_sql.is_virtual(table) {
+    match fts_sql.delete_rows(connection, deletion, parameters, table) {
+      Ok(execution) => { return Ok(execution) },
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
+    }
   }
   let target_name = if deletion.target.alias != null { deletion.target.alias ?? table.name } else { table.name }
   let target_scope = table_scope(table, target_name)
