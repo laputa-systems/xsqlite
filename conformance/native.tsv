@@ -1,7 +1,7 @@
 pack:fts_match	192	192
 pack:fts_write	144	144
 pack:function_date	54	63
-pack:function_json	71	141
+pack:function_json	141	141
 pack:function_scalar	221	225
 pack:query_aggregate	103	103
 pack:query_compound	112	112
@@ -11,15 +11,15 @@ pack:query_select	100	100
 pack:query_subquery	100	100
 pack:query_window	145	145
 pack:schema_alter_drop	209	211
-pack:schema_create	194	220
+pack:schema_create	203	220
 pack:schema_pragma	127	127
 pack:schema_transaction	206	206
-pack:write_conflict	210	214
+pack:write_conflict	211	214
 pack:write_constraints	206	206
 pack:write_foreign_key	225	239
 pack:write_insert	167	167
 pack:write_trigger	161	167
-pack:write_update_delete	134	165
+pack:write_update_delete	150	165
 slt:evidence/in1	214	214
 slt:evidence/in2	53	53
 slt:evidence/slt_lang_aggfunc	80	80
