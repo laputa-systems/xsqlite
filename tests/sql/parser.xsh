@@ -110,9 +110,43 @@ test parser_attach_detach {
 test parser_unsupported_statements {
   assert unsupported_feature("EXPLAIN SELECT 1") == "EXPLAIN", "explain unsupported"
   assert unsupported_feature("EXPLAIN QUERY PLAN SELECT 1") == "EXPLAIN", "explain query plan"
-  assert unsupported_feature("ANALYZE main") == "ANALYZE", "analyze unsupported"
   assert unsupported_feature("REINDEX main.t") == "REINDEX", "reindex unsupported"
   assert sql_error("EXPLAIN") == "incomplete input", "explain needs a statement"
+}
+
+test parser_analyze {
+  let bare = one("ANALYZE")
+  match bare.statement {
+    ast.Analyze(target) => {
+      assert target.schema == null and target.name == null, "bare analyze targets every database"
+    },
+    else => assert false, "bare analyze statement",
+  }
+  let named_database = one("ANALYZE main")
+  match named_database.statement {
+    ast.Analyze(target) => {
+      assert target.schema == null, "database target has no schema qualifier"
+      assert str_opt(target.name) == "main", "database target name"
+    },
+    else => assert false, "database analyze statement",
+  }
+  let qualified = one("ANALYZE main.t")
+  match qualified.statement {
+    ast.Analyze(target) => {
+      assert str_opt(target.schema) == "main", "analyze schema qualifier"
+      assert str_opt(target.name) == "t", "analyze table name"
+    },
+    else => assert false, "qualified analyze statement",
+  }
+  let table = one("ANALYZE \"my table\"")
+  match table.statement {
+    ast.Analyze(target) => {
+      assert target.schema == null, "quoted table has no schema qualifier"
+      assert str_opt(target.name) == "my table", "quoted analyze table name"
+    },
+    else => assert false, "quoted analyze statement",
+  }
+  assert sql_error("ANALYZE main.t extra") == "near \"extra\": syntax error", "analyze rejects extra tokens"
 }
 
 test parser_syntax_errors {

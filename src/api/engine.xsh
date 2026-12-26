@@ -1,4 +1,4 @@
-##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, VACUUM INTO for file and memory connections, plain VACUUM compaction on file connections, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
+##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE, DDL and ANALYZE dispatch, SQL load_extension() calls refused with SQLite's not authorized error, autocommit, explicit transactions and nested savepoints over retained snapshots, VACUUM INTO for file and memory connections, plain VACUUM compaction on file connections, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
 
 use src.api.backup as backup
 use src.api.pragma as pragma
@@ -21,6 +21,7 @@ use src.rel.expr as rel_expr
 use src.rel.functions.scalar as scalar_fn
 use src.rel.query.core as query
 use src.storage.space
+use src.storage.stat
 
 const READONLY_MESSAGE = "attempt to write a readonly database"
 
@@ -94,8 +95,11 @@ proc run_vacuum(connection: conn.Connection, vacuum: ast.Vacuum, parameters: Lis
   Ok(empty_execution(next))
 }
 
-## Opens an in-memory database with an empty schema for the given open mode and durability profile.
-export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable) -> Result[conn.Connection, failure.DbError] {
+## Opens an in-memory database with an empty schema for the given open mode and durability profile. Loadable extensions are always refused: ExtensionEnabled fails closed with SQLite's not authorized refusal before the database is created.
+export proc open_memory(mode: conn.OpenMode, limits: transaction.Limits, profile: conn.DurabilityProfile = conn.Durable, extensions: conn.ExtensionLoading = conn.ExtensionDisabled) -> Result[conn.Connection, failure.DbError] {
+  if extensions == conn.ExtensionEnabled {
+    return Err(failure.DbError.Unsupported(feature: "load_extension", message: "not authorized"))
+  }
   let snapshot = space.new_database(4096)?
   let loaded = catalog.load(snapshot, limits)?
   Ok(conn.Connection(mode: mode, snapshot: snapshot, schema: loaded, state: transaction.AutoCommit, journal: transaction.DeleteJournal, sync: transaction.SyncFull, limits: limits, foreign_keys: true, savepoints: [], last_rowid: 0, changes: 0, total_changes: 0, pragmas: pragma.encode(pragma.defaults(profile)), attached: []))
@@ -154,6 +158,353 @@ pure ascii_fold(text: Str) -> Str {
   }
   let packed = bytes.from_ints(codes) ?? b""
   packed.utf8() ?? text
+}
+
+pure le_chain(first: failure.DbError?, second: failure.DbError?) -> failure.DbError? {
+  if first != null { return first }
+  second
+}
+
+pure le_exprs(items: List[ast.Expr]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  var index = 0
+  while index < items.len() and found == null {
+    found = le_expr(items[index])
+    index += 1
+  }
+  found
+}
+
+pure le_outputs(items: List[ast.OutputColumn]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  var index = 0
+  while index < items.len() and found == null {
+    match items[index] {
+      ast.Output(item) => { found = le_expr(item.expr) },
+      else => {}
+    }
+    index += 1
+  }
+  found
+}
+
+pure le_orders(items: List[ast.OrderTerm]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  var index = 0
+  while index < items.len() and found == null {
+    found = le_expr(items[index].expr)
+    index += 1
+  }
+  found
+}
+
+pure le_frame_bound(bound: ast.FrameBound) -> failure.DbError? {
+  match bound {
+    ast.Preceding(inner) => le_expr(inner),
+    ast.Following(inner) => le_expr(inner),
+    else => null,
+  }
+}
+
+pure le_window_spec(spec: ast.WindowSpec) -> failure.DbError? {
+  var found = le_exprs(spec.partition_by)
+  found = le_chain(found, le_orders(spec.order_by))
+  if found == null and spec.frame != null {
+    let frame = spec.frame ?? ast.Frame(unit: ast.Rows, start: ast.CurrentRow, end: ast.CurrentRow, exclude: ast.ExcludeNoOthers)
+    found = le_chain(le_frame_bound(frame.start), le_frame_bound(frame.end))
+  }
+  found
+}
+
+pure le_window_ref(reference: ast.WindowRef?) -> failure.DbError? {
+  if reference == null { return null }
+  match reference ?? ast.WindowName("") {
+    ast.WindowInline(spec) => le_window_spec(spec),
+    ast.WindowName(_name) => null,
+  }
+}
+
+pure le_function_call(call: ast.FunctionCall) -> failure.DbError? {
+  if ascii_fold(call.name) == "load_extension" {
+    if call.args.len() == 1 or call.args.len() == 2 {
+      return failure.DbError.Unsupported(feature: "load_extension", message: "not authorized")
+    }
+    return failure.DbError.Sql(message: "wrong number of arguments to function load_extension()")
+  }
+  var found = le_exprs(call.args)
+  found = le_chain(found, le_orders(call.order_by))
+  if found == null and call.filter != null {
+    found = le_expr(call.filter ?? ast.Literal(value.SqlNull))
+  }
+  le_chain(found, le_window_ref(call.over))
+}
+
+pure le_source(source: ast.Source) -> failure.DbError? {
+  match source {
+    ast.FromTable(_table) => null,
+    ast.FromSelect(item) => le_select(item.select),
+    ast.FromFunction(item) => le_exprs(item.args),
+    ast.FromJoin(join) => {
+      var found = le_chain(le_source(join.left), le_source(join.right))
+      if found == null and join.on != null {
+        found = le_expr(join.on ?? ast.Literal(value.SqlNull))
+      }
+      found
+    },
+  }
+}
+
+pure le_select_body(body: ast.SelectBody) -> failure.DbError? {
+  match body {
+    ast.Core(core) => {
+      var found = le_outputs(core.columns)
+      if found == null and core.source != null {
+        found = le_source(core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex)))
+      }
+      found = le_chain(found, le_exprs(core.group_by))
+      if found == null and core.filter != null {
+        found = le_expr(core.filter ?? ast.Literal(value.SqlNull))
+      }
+      if found == null and core.having != null {
+        found = le_expr(core.having ?? ast.Literal(value.SqlNull))
+      }
+      if found == null {
+        for window in core.windows {
+          if found == null {
+            found = le_window_spec(window.spec)
+          }
+        }
+      }
+      found
+    },
+    ast.Values(rows) => {
+      var found: failure.DbError? = null
+      for row in rows {
+        if found == null { found = le_exprs(row) }
+      }
+      found
+    },
+    ast.Compound(_op, left, right) => le_chain(le_select_body(left), le_select_body(right)),
+  }
+}
+
+pure le_with_clause(clause: ast.WithClause?) -> failure.DbError? {
+  if clause == null { return null }
+  let actual = clause ?? ast.WithClause(recursive: false, tables: [])
+  var found: failure.DbError? = null
+  for cte in actual.tables {
+    if found == null {
+      match cte.body {
+        ast.CteSelect(inner) => { found = le_select(inner) },
+      }
+    }
+  }
+  found
+}
+
+pure le_select(select: ast.Select) -> failure.DbError? {
+  var found = le_chain(le_with_clause(select.with_clause), le_select_body(select.body))
+  found = le_chain(found, le_orders(select.order_by))
+  if found == null and select.limit != null {
+    found = le_expr(select.limit ?? ast.Literal(value.SqlNull))
+  }
+  if found == null and select.offset != null {
+    found = le_expr(select.offset ?? ast.Literal(value.SqlNull))
+  }
+  found
+}
+
+pure le_expr(expr: ast.Expr) -> failure.DbError? {
+  match expr {
+    ast.Literal(_item) => null,
+    ast.Boolean(_flag) => null,
+    ast.Parameter(_index) => null,
+    ast.Column(_reference) => null,
+    ast.Unary(_op, inner) => le_expr(inner),
+    ast.Binary(_op, left, right) => le_chain(le_expr(left), le_expr(right)),
+    ast.Pattern(test) => {
+      var found = le_chain(le_expr(test.subject), le_expr(test.pattern))
+      if found == null and test.escape != null {
+        found = le_expr(test.escape ?? ast.Literal(value.SqlNull))
+      }
+      found
+    },
+    ast.Between(range) => le_chain(le_expr(range.subject), le_chain(le_expr(range.low), le_expr(range.high))),
+    ast.In(test) => {
+      let subject = le_expr(test.subject)
+      if subject != null { return subject }
+      match test.source {
+        ast.InList(items) => le_exprs(items),
+        ast.InSelect(inner) => le_select(inner),
+        ast.InTable(_table) => null,
+      }
+    },
+    ast.Collate(inner, _name) => le_expr(inner),
+    ast.Cast(inner, _name) => le_expr(inner),
+    ast.Case(node) => {
+      var found: failure.DbError? = null
+      if node.subject != null { found = le_expr(node.subject ?? ast.Literal(value.SqlNull)) }
+      for arm in node.arms {
+        if found == null { found = le_chain(le_expr(arm.condition), le_expr(arm.result)) }
+      }
+      if found == null and node.otherwise != null {
+        found = le_expr(node.otherwise ?? ast.Literal(value.SqlNull))
+      }
+      found
+    },
+    ast.Function(call) => le_function_call(call),
+    ast.Exists(inner) => le_select(inner),
+    ast.Scalar(inner) => le_select(inner),
+    ast.RowValue(items) => le_exprs(items),
+    ast.Raise(_action, message) => {
+      if message != null { le_expr(message ?? ast.Literal(value.SqlNull)) } else { null }
+    },
+  }
+}
+
+pure le_indexed_columns(columns: List[ast.IndexedColumn]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  for column in columns {
+    if found == null { found = le_expr(column.expr) }
+  }
+  found
+}
+
+pure le_column_def(column: ast.ColumnDef) -> failure.DbError? {
+  var found: failure.DbError? = null
+  if column.default_value != null {
+    found = le_expr(column.default_value ?? ast.Literal(value.SqlNull))
+  }
+  for check in column.checks {
+    if found == null { found = le_expr(check.expr) }
+  }
+  if found == null and column.generated != null {
+    let generated = column.generated ?? ast.Generated(expr: ast.Literal(value.SqlNull), stored: false)
+    found = le_expr(generated.expr)
+  }
+  found
+}
+
+pure le_column_defs(columns: List[ast.ColumnDef]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  for column in columns {
+    if found == null { found = le_column_def(column) }
+  }
+  found
+}
+
+pure le_table_body(body: ast.TableBody) -> failure.DbError? {
+  var found = le_column_defs(body.columns)
+  for key in body.keys {
+    if found == null { found = le_indexed_columns(key.columns) }
+  }
+  for check in body.checks {
+    if found == null { found = le_expr(check.expr) }
+  }
+  found
+}
+
+pure le_statement_list(statements: List[ast.Statement]) -> failure.DbError? {
+  var found: failure.DbError? = null
+  for statement in statements {
+    if found == null { found = le_statement(statement) }
+  }
+  found
+}
+
+pure le_statement(statement: ast.Statement) -> failure.DbError? {
+  match statement {
+    ast.Query(select) => le_select(select),
+    ast.InsertRows(insert) => {
+      var found = le_with_clause(insert.with_clause)
+      match insert.source {
+        ast.InsertSelect(select) => { found = le_chain(found, le_select(select)) },
+        ast.InsertDefaults => {},
+      }
+      for upsert in insert.upserts {
+        if found == null {
+          found = le_indexed_columns(upsert.target)
+        }
+        if found == null and upsert.target_filter != null {
+          found = le_expr(upsert.target_filter ?? ast.Literal(value.SqlNull))
+        }
+        if found == null and upsert.filter != null {
+          found = le_expr(upsert.filter ?? ast.Literal(value.SqlNull))
+        }
+        if upsert.assignments != null and found == null {
+          let assignments = upsert.assignments ?? []
+          for assignment in assignments {
+            if found == null { found = le_expr(assignment.expr) }
+          }
+        }
+      }
+      le_chain(found, le_outputs(insert.returning))
+    },
+    ast.UpdateRows(update) => {
+      var found = le_with_clause(update.with_clause)
+      for assignment in update.assignments {
+        if found == null { found = le_expr(assignment.expr) }
+      }
+      if found == null and update.source != null {
+        found = le_source(update.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex)))
+      }
+      if found == null and update.filter != null {
+        found = le_expr(update.filter ?? ast.Literal(value.SqlNull))
+      }
+      le_chain(found, le_outputs(update.returning))
+    },
+    ast.DeleteRows(deletion) => {
+      var found = le_with_clause(deletion.with_clause)
+      if found == null and deletion.filter != null {
+        found = le_expr(deletion.filter ?? ast.Literal(value.SqlNull))
+      }
+      le_chain(found, le_outputs(deletion.returning))
+    },
+    ast.MakeTable(create) => match create.definition {
+      ast.DefineColumns(body) => le_table_body(body),
+      ast.DefineSelect(select) => le_select(select),
+    },
+    ast.MakeIndex(create) => {
+      var found = le_indexed_columns(create.columns)
+      if found == null and create.filter != null {
+        found = le_expr(create.filter ?? ast.Literal(value.SqlNull))
+      }
+      found
+    },
+    ast.MakeView(create) => le_select(create.select),
+    ast.MakeTrigger(create) => {
+      var found: failure.DbError? = null
+      if create.condition != null {
+        found = le_expr(create.condition ?? ast.Literal(value.SqlNull))
+      }
+      le_chain(found, le_statement_list(create.body))
+    },
+    ast.MakeVirtual(_create) => null,
+    ast.Drop(_object) => null,
+    ast.Alter(alter) => match alter.action {
+      ast.AddColumn(column) => le_column_def(column),
+      else => null,
+    },
+    ast.Begin(_mode) => null,
+    ast.Commit => null,
+    ast.RollbackAll => null,
+    ast.RollbackTo(_name) => null,
+    ast.Savepoint(_name) => null,
+    ast.Release(_name) => null,
+    ast.RunPragma(item) => {
+      if item.argument != null { le_expr(item.argument ?? ast.Literal(value.SqlNull)) } else { null }
+    },
+    ast.RunVacuum(vacuum) => {
+      if vacuum.into != null { le_expr(vacuum.into ?? ast.Literal(value.SqlNull)) } else { null }
+    },
+    ast.Attach(item) => le_expr(item.file),
+    ast.Detach(_name) => null,
+    ast.Analyze(_target) => null,
+  }
+}
+
+pure load_extension_refusal(statement: ast.Statement) -> failure.DbError? {
+  le_statement(statement)
 }
 
 pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
@@ -231,6 +582,11 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       next.state = transaction.AutoCommit
       next.savepoints = []
       Ok(empty_execution(next))
+    },
+    ast.Analyze(target) => {
+      let _ = write_check(connection)?
+      let analyzed = stat.analyze(connection, target, connection.limits)?
+      Ok(empty_execution(upgrade_state(analyzed)))
     },
     ast.RollbackTo(name) => {
       let found = find_savepoint(connection.savepoints, name)
@@ -483,6 +839,11 @@ proc route_query(connection: conn.Connection, select: ast.Select) -> Result[Quer
 
 ## Runs one parsed statement and reports the connection state even when it fails mid-way.
 export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
+  let extension_refusal = load_extension_refusal(parsed.statement)
+  if extension_refusal != null {
+    let cause = extension_refusal ?? unsupported("load_extension")
+    return Err(StatementFailure.Failed(connection: connection, cause: cause))
+  }
   match parsed.statement {
     ast.Attach(item) => match attach_database(connection, item, parameters) {
       Ok(execution) => Ok(execution),

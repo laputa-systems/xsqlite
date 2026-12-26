@@ -150,7 +150,7 @@ pure has_zero_byte(data: Bytes) -> Bool {
 proc error_text(error: failure.DbError) -> Str {
   match error {
     failure.DbError.Sql {message} => message,
-    failure.DbError.Unsupported {feature, ..} => "unsupported: " + feature,
+    failure.DbError.Unsupported {feature, message} => if feature == "load_extension" { message } else { "unsupported: " + feature },
     failure.DbError.Constraint {message, ..} => message,
     failure.DbError.Mismatch {message} => message,
     failure.DbError.TooBig {message} => message,
