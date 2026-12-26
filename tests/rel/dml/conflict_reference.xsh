@@ -630,6 +630,51 @@ proc scenario_core(stats_in: Stats, dir: Path) -> Result[Stats] {
   Ok(stats)
 }
 
+proc scenario_error_precedence(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE t(id INTEGER PRIMARY KEY, u TEXT UNIQUE, n INT NOT NULL DEFAULT 7)",
+    "CREATE TABLE wr(k TEXT PRIMARY KEY, j INT, v TEXT, u TEXT UNIQUE) WITHOUT ROWID",
+    "INSERT INTO t VALUES(1,'a',10)",
+    "INSERT INTO wr VALUES('a',1,'u1','x1')",
+  ]
+  prepare_images(dir, "prec", setup, 4096)?
+  let odb = sqlite.open(dir / "prec_oracle.db")?
+  let start_snapshot = source.open_quiescent(dir / "prec_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, false)
+  let statements = [
+    "INSERT INTO wr VALUES('f',1,'dup') RETURNING rowid",
+    "INSERT INTO wr VALUES('f',1,'dup') RETURNING nope",
+    "INSERT INTO t(id, u) VALUES(2) RETURNING nope",
+    "INSERT INTO t(id) VALUES(2, 'b') RETURNING nope",
+    "INSERT INTO t(id) DEFAULT VALUES RETURNING nope",
+    "INSERT INTO t DEFAULT VALUES RETURNING nope",
+    "INSERT INTO t(nope) VALUES(2, 3) RETURNING nope2",
+    "INSERT INTO t(id, u) SELECT id FROM t RETURNING nope",
+    "INSERT INTO t SELECT id FROM t RETURNING nope",
+    "INSERT INTO t(id) SELECT id FROM t RETURNING nope",
+    "INSERT INTO t(id, u) SELECT id, u FROM t WHERE 1 ON CONFLICT(nope) DO NOTHING",
+    "INSERT INTO t(id, u) SELECT 9, 'z' ON CONFLICT(nope) DO NOTHING RETURNING nope2",
+    "INSERT INTO t(id, u) VALUES(9) ON CONFLICT(nope) DO NOTHING",
+    "INSERT INTO t(id, u) VALUES(9, 'z') ON CONFLICT(nope) DO NOTHING RETURNING nope2",
+    "INSERT INTO t(id, u) VALUES(9, 'z') ON CONFLICT(id) DO UPDATE SET nope = 1 RETURNING nope2",
+    "INSERT INTO t(id) SELECT nope RETURNING nope2",
+    "INSERT INTO t(id) SELECT abs(-9223372036854775808) RETURNING nope",
+    "INSERT INTO t(id, u) VALUES(2, 'b') RETURNING id, u",
+    "INSERT INTO wr VALUES('f',1,'dup','x2') RETURNING k, j",
+    "INSERT INTO t(id) SELECT id FROM t WHERE id = 1 RETURNING id",
+    "INSERT INTO t DEFAULT VALUES RETURNING *",
+  ]
+  let ran = run_statements(stats, "prec", odb, connection, statements)?
+  stats = ran.stats
+  let specs = [TableSpec(name: "t", without_rowid: false), TableSpec(name: "wr", without_rowid: true)]
+  let queries = table_queries(specs)
+  stats = verify_database(stats, "prec", odb, ran.connection.snapshot, dir / "prec_verify.db", queries)?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 proc scenario_upsert(stats_in: Stats, dir: Path) -> Result[Stats] {
   var stats = stats_in
   let setup = [
@@ -1523,6 +1568,7 @@ proc main() {
   let dir = root.host_path()?
   var stats = zero_stats()
   stats = scenario_core(stats, dir)?
+  stats = scenario_error_precedence(stats, dir)?
   stats = scenario_upsert(stats, dir)?
   stats = scenario_update(stats, dir)?
   stats = scenario_transactions(stats, dir)?
