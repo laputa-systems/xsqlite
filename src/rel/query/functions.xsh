@@ -5,6 +5,7 @@ use src.contracts.relation
 use src.contracts.value
 use src.rel.functions.date
 use src.rel.functions.scalar
+use src.rel.operators.window as window_ops
 
 const JSON_NAMES = [
   "json", "json_array", "json_array_length", "json_error_position", "json_extract",
@@ -13,11 +14,6 @@ const JSON_NAMES = [
   "json_type", "json_valid", "jsonb", "jsonb_array", "jsonb_extract", "jsonb_group_array",
   "jsonb_group_object", "jsonb_insert", "jsonb_object", "jsonb_patch", "jsonb_remove",
   "jsonb_replace", "jsonb_set", "->", "->>",
-]
-
-const WINDOW_NAMES = [
-  "row_number", "rank", "dense_rank", "ntile", "lag", "lead", "first_value",
-  "last_value", "nth_value", "percent_rank", "cume_dist",
 ]
 
 const AGGREGATE_NAMES = [
@@ -33,6 +29,29 @@ const JSON_SCALAR_NAMES = [
   "jsonb_replace", "jsonb_set", "->", "->>",
 ]
 
+## The window operator kind for a built-in window function name, or null when the name is not one.
+export pure window_kind(name: Str) -> window_ops.WindowKind? {
+  let lower = ascii_fold(name)
+  if lower == "row_number" { let out: window_ops.WindowKind? = window_ops.RowNumber; return out }
+  if lower == "rank" { let out: window_ops.WindowKind? = window_ops.Rank; return out }
+  if lower == "dense_rank" { let out: window_ops.WindowKind? = window_ops.DenseRank; return out }
+  if lower == "percent_rank" { let out: window_ops.WindowKind? = window_ops.PercentRank; return out }
+  if lower == "cume_dist" { let out: window_ops.WindowKind? = window_ops.CumeDist; return out }
+  if lower == "ntile" { let out: window_ops.WindowKind? = window_ops.Ntile; return out }
+  if lower == "lag" { let out: window_ops.WindowKind? = window_ops.Lag; return out }
+  if lower == "lead" { let out: window_ops.WindowKind? = window_ops.Lead; return out }
+  if lower == "first_value" { let out: window_ops.WindowKind? = window_ops.FirstValue; return out }
+  if lower == "last_value" { let out: window_ops.WindowKind? = window_ops.LastValue; return out }
+  if lower == "nth_value" { let out: window_ops.WindowKind? = window_ops.NthValue; return out }
+  null
+}
+
+## Whether a name is an aggregate supported by fn-aggregate.
+export pure aggregate_kind_name(name: Str) -> Bool {
+  let lower = ascii_fold(name)
+  lower == "count" or lower == "sum" or lower == "total" or lower == "avg" or lower == "min" or lower == "max" or lower == "group_concat" or lower == "string_agg" or lower == "json_group_array" or lower == "json_group_object"
+}
+
 ## The SQLite category of a function call and whether its argument count is valid.
 export enum CallClass { CallScalar, CallAggregate, CallWindow, CallJson, CallUnknown, CallWrongArgs }
 
@@ -40,7 +59,7 @@ export enum CallClass { CallScalar, CallAggregate, CallWindow, CallJson, CallUnk
 export pure classify_call(name: Str, argc: Int) -> CallClass {
   let lower = ascii_fold(name)
   if name_in(JSON_SCALAR_NAMES, lower) { return CallJson }
-  if name_in(WINDOW_NAMES, lower) { return CallWindow }
+  if window_kind(lower) != null { return CallWindow }
   if lower == "count" {
     if argc == 0 or argc == 1 { return CallAggregate }
     return CallWrongArgs
@@ -161,7 +180,7 @@ export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool,
   let lower = ascii_fold(name)
   if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
   if has_over { return Err(unsupported_window(name)) }
-  if name_in(WINDOW_NAMES, lower) { return Err(unsupported_window(name)) }
+  if window_kind(lower) != null { return Err(unsupported_window(name)) }
   if has_star or has_distinct or has_order or has_filter { return Err(unsupported_aggregate(name)) }
   if name_in(AGGREGATE_NAMES, lower) { return Err(unsupported_aggregate(name)) }
   if lower == "min" or lower == "max" {
@@ -181,7 +200,7 @@ export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool,
 export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
   let lower = ascii_fold(name)
   if name_in(JSON_NAMES, lower) { return Err(unsupported_json(name)) }
-  if name_in(WINDOW_NAMES, lower) { return Err(unsupported_window(name)) }
+  if window_kind(lower) != null { return Err(unsupported_window(name)) }
   let scalar_result = scalar.call(lower, args, facts)?
   if scalar_result != null { return Ok(scalar_result) }
   let date_result = date.call(lower, args, facts)?

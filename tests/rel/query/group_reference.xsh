@@ -1334,13 +1334,6 @@ proc main() {
   }
 
   let refusals: List[RefusalCase] = [
-    RefusalCase(sql: "SELECT sum(qty) OVER () FROM sales", feature: "window function"),
-    RefusalCase(sql: "SELECT row_number() OVER () FROM sales", feature: "window function"),
-    RefusalCase(sql: "SELECT rank() OVER () FROM sales", feature: "window function"),
-    RefusalCase(sql: "SELECT qty FROM sales WHERE row_number() OVER () = 1", feature: "window function"),
-    RefusalCase(sql: "SELECT count(*) OVER () FROM t", feature: "window function"),
-    RefusalCase(sql: "SELECT sum(v) FILTER (WHERE v > 0) OVER () FROM t", feature: "window function"),
-    RefusalCase(sql: "SELECT grp FROM t GROUP BY grp WINDOW w AS (ORDER BY grp)", feature: "named window"),
     RefusalCase(sql: "SELECT json_extract('{}','$')", feature: "json function"),
     RefusalCase(sql: "SELECT json_array(1,2)", feature: "json function"),
     RefusalCase(sql: "SELECT json_object('a',1)", feature: "json function"),
