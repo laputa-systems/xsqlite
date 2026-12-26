@@ -739,19 +739,10 @@ proc check_vacuum_matches_sqlite(dir: Path, stats_in: Stats) -> Result[Stats] {
   let av_ours = dir / "vac_av_ours.db"
   if (av_ours.exists() ?? false) { let _ = av_ours.unlink() }
   match backup.vacuum_into_file(av_src, av_ours, limits(), 0) {
-    Ok(_) => { stats = note_bool(stats, "vacuum.auto_vacuum.refused", false, "error", "ok") },
-    Err(error) => {
-      stats = check_int(stats, "vacuum.auto_vacuum.code", 1, failure.result_code(error).extended)
-      match error {
-        failure.DbError.Unsupported {feature, message} => {
-          stats = check_text(stats, "vacuum.auto_vacuum.feature", "auto_vacuum", feature)
-          stats = check_text(stats, "vacuum.auto_vacuum.message", "auto-vacuum databases are not supported for writing", message)
-        },
-        else => { stats = note_bool(stats, "vacuum.auto_vacuum.unsupported", false, "Unsupported", error_text(error)) }
-      }
-    }
+    Ok(_) => { stats = note_bool(stats, "vacuum.auto_vacuum.ok", true, "ok", "ok") },
+    Err(error) => { stats = note_bool(stats, "vacuum.auto_vacuum.ok", false, "ok", error_text(error)) }
   }
-  stats = check_bool(stats, "vacuum.auto_vacuum.no_target", !(av_ours.exists() ?? false), true)
+  stats = check_bool(stats, "vacuum.auto_vacuum.target", av_ours.exists() ?? false, true)
   let av_sq = dir / "vac_av_sqlite.db"
   if (av_sq.exists() ?? false) { let _ = av_sq.unlink() }
   {
@@ -766,6 +757,21 @@ proc check_vacuum_matches_sqlite(dir: Path, stats_in: Stats) -> Result[Stats] {
       Err(error) => { stats = note_bool(stats, "vacuum.auto_vacuum.sqlite_ok", false, "ok", error.message) }
     }
     db.close()?
+  }
+  {
+    let live = sqlite.open(av_src, mode: .ReadOnly, busy_timeout: 0ms)?
+    let ours = sqlite.open(av_ours, mode: .ReadOnly, busy_timeout: 0ms)?
+    let oracle = sqlite.open(av_sq, mode: .ReadOnly, busy_timeout: 0ms)?
+    stats = sqlite_integrity(stats, "vacuum.auto_vacuum.ours_integrity", ours)?
+    let query = "SELECT id, v FROM t ORDER BY id"
+    let expected = sqlite_rows_to_key(live, query)?
+    let from_oracle = sqlite_rows_to_key(oracle, query)?
+    let from_ours = sqlite_rows_to_key(ours, query)?
+    stats = check_text(stats, "vacuum.auto_vacuum.rows.sqlite", expected, from_oracle)
+    stats = check_text(stats, "vacuum.auto_vacuum.rows.ours", expected, from_ours)
+    live.close()?
+    ours.close()?
+    oracle.close()?
   }
 
   let empty_src = dir / "vac_empty_src.db"
