@@ -56,7 +56,7 @@ auto-vacuum	C	pragma,space	active	src/storage/space.xsh,src/storage/codec/header
 fts-tokenizer	B	values	landed	src/fts/tokenizer.xsh,tests/fts/tokenizer_reference.xsh	xsh tests/fts/tokenizer_reference.xsh
 fts-read	B	fts-tokenizer,catalog,packs-fts	landed	src/fts/,tests/fts/	xsh tests/fts/read_reference.xsh
 fts-write	B	fts-read,engine	landed	src/fts/,tests/fts/	xsh tests/fts/write_reference.xsh
-fts-engine	B	fts-write,triggers,select-window,file-engine	active	src/fts/,src/api/engine.xsh,src/rel/query/core.xsh,src/rel/query/functions.xsh,src/rel/dml/conflict.xsh,src/rel/dml/update_delete.xsh,src/catalog/catalog.xsh,src/catalog/create.xsh,tests/fts/,tests/api/engine_reference.xsh,tests/rel/dml/conflict_reference.xsh	sh dev/conformance/pack.sh both fts_match fts_write
+fts-engine	B	fts-write,triggers,select-window,file-engine	active	src/fts/,src/api/engine.xsh,src/rel/query/core.xsh,src/rel/query/functions.xsh,src/rel/dml/conflict.xsh,src/rel/dml/update_delete.xsh,src/catalog/catalog.xsh,src/catalog/create.xsh,tests/fts/,tests/api/engine_reference.xsh,tests/rel/dml/conflict_reference.xsh,tests/catalog/,tests/rel/dml/insert_reference.xsh,tests/rel/dml/update_delete_reference.xsh	sh dev/conformance/pack.sh both fts_match fts_write
 journal-format	D	codec	landed	src/io/journal_format.xsh,tests/io/journal_format_reference.xsh	xsh tests/io/journal_format_reference.xsh
 wal-format	D	codec	landed	src/io/wal_format.xsh,tests/io/wal_format_reference.xsh	xsh tests/io/wal_format_reference.xsh
 fault-model	D	contracts	landed	src/io/model.xsh,tests/io/model.xsh	xsht test tests/io/model.xsh
