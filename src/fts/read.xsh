@@ -51,7 +51,8 @@ export type PhraseScore = {hits: Int, idf: Float}
 ## Result of a MATCH query: rows in rowid order, per-phrase scoring data, average document length, row count and whether bm25 contracts multiply-add.
 export type Search = {hits: List[Hit], phrases: List[PhraseScore], avgdl: Float, rows: Int, contracted: Bool}
 
-type FtsConfig = {columns: List[Column], tokenizer: tokenizer.Tokenizer}
+## The parsed FTS5 column list and tokenizer from a CREATE VIRTUAL TABLE argument list.
+export type FtsConfig = {columns: List[Column], tokenizer: tokenizer.Tokenizer}
 
 type VirtualRow = {name: Str, args: List[Str]}
 
@@ -365,7 +366,8 @@ pure parse_flag_value(value: Str, name: Str) -> Result[Bool, failure.DbError] {
   Err(failure.DbError.Sql(message: "malformed " + name + "=... directive"))
 }
 
-pure parse_table_config(args: List[Str]) -> Result[FtsConfig, failure.DbError] {
+## Parses and validates CREATE VIRTUAL TABLE fts5 arguments.
+export pure parse_table_config(args: List[Str]) -> Result[FtsConfig, failure.DbError] {
   var columns: List[Column] = []
   var chosen = tokenizer.create("unicode61", [])?
   var tokenize_seen = false
