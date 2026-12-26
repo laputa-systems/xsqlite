@@ -16,6 +16,7 @@ use src.rel.functions.json as fn_json
 use src.rel.operators.compound as compound_ops
 use src.rel.operators.sort
 use src.rel.operators.window as window_ops
+use src.rel.query.cte as cte
 use src.rel.query.functions as function_dispatch
 use src.rel.query.group as grouping
 use src.rel.query.join as join_layout
@@ -52,17 +53,19 @@ type JoinPlan = {
   using_expr: ast.Expr?,
   right_correlated: Bool,
 }
-type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]}
+type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?}
+type RecursiveBinding = {name: Str, columns: List[ColumnMeta]}
+type RecursiveCtePlan = {columns: List[ColumnMeta], initial: List[QueryPlan], recursive: List[QueryPlan], distinct: Bool, limit: Int, offset: Int}
 type BufferedRow = {keys: List[value.Value], args: List[value.Value]}
 type Runner = {plan: grouping.AggregatePlan, state: aggregate.AggregateState, seen: List[List[value.Value]], pending: List[BufferedRow], best: value.Value, has_best: Bool}
 type GroupAccum = {keys: List[value.Value], source_row: List[value.Value], row_count: Int, reg_hit: Bool, runners: List[Runner]}
 type StepResult = {group: GroupAccum, buffered: Int}
 type TableSourcePlan = {table: schema.Table, seek_rowid: Int?}
-enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan) }
+enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan), PlanWorking, PlanCteRecursion(RecursiveCtePlan) }
 enum CompoundMember { CompoundRoot(QueryPlan), CompoundNext(ast.CompoundOp, QueryPlan) }
 type BaseTableData = {table: schema.Table}
 type BaseViewData = {inner: QueryPlan}
-enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan) }
+enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan), BaseWorking, BaseCteRecursion(RecursiveCtePlan) }
 type CompiledSource = {scope: relation.Scope, display_names: List[Str], needs_unique: List[Bool], has_right_full: Bool, source_name: Str?, base: SourceBase, star_all: List[join_layout.StarEntry], star_sources: List[join_layout.StarSource], subs: List[SubqueryEntry]}
 enum SubqueryKind { SubqueryScalar, SubqueryExists, SubqueryIn }
 enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan) }
@@ -100,7 +103,7 @@ type QueryPlan = {
   result_has_collation: List[Bool],
   compound_members: List[CompoundMember]?,
 }
-type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue]}
+type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue], ctes: cte.CteScopeRef, cte_stack: List[Str], recursive_binding: RecursiveBinding?}
 type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
 type CompiledWindowPass = {pass: window_support.WindowPassPlan, subs: List[SubqueryEntry]}
 type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
@@ -456,7 +459,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
             let alias = find_alias_value(ctx.aliases, reference.name)
             if alias != null {
               let chosen = alias ?? AliasValue(name: "", expr: ast.Literal(value.SqlNull))
-              let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [])
+              let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
               return compile_expr(alias_ctx, base, chosen.expr, [], allow_aggregate, allow_row)
             }
           }
@@ -521,7 +524,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
         ast.InSelect(select) => {
           let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
           if ctx.probe {
-            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
             if child_ctx.depth > ctx.limits.expression_depth {
               return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
             }
@@ -544,7 +547,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
           let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
           let select_ast = in_table_select(table)
           if ctx.probe {
-            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
             if child_ctx.depth > ctx.limits.expression_depth {
               return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
             }
@@ -603,7 +606,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
     ast.Function(call) => compile_function_expr(ctx, base, call, scopes, allow_aggregate),
     ast.Exists(select) => {
       if ctx.probe {
-        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
         if child_ctx.depth > ctx.limits.expression_depth {
           return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
         }
@@ -616,7 +619,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
     },
     ast.Scalar(select) => {
       if ctx.probe {
-        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases)
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
         if child_ctx.depth > ctx.limits.expression_depth {
           return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
         }
@@ -1417,7 +1420,7 @@ proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?) ->
   if ctx.view_stack.len() >= ctx.limits.expression_depth {
     return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "view nesting exceeds the expression depth limit"))
   }
-  let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack + [key], aliases: [])
+  let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack + [key], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
   let inner = compile_select_with(child_ctx, view.definition.select)?
   var base_names: List[Str] = []
   if view.definition.columns.len() > 0 {
@@ -1451,6 +1454,118 @@ proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?) ->
   Ok(compiled)
 }
 
+pure cte_source_scope(columns: List[ColumnMeta], source_name: Str) -> relation.Scope {
+  var scope_columns: List[relation.ScopeColumn] = []
+  for column in columns {
+    scope_columns += [relation.ScopeColumn(source: source_name, name: column.name, affinity: column.affinity, collation: column.collation, hidden: false, rowid: false)]
+  }
+  relation.Scope(columns: scope_columns)
+}
+
+pure cte_result_names(cte_name: Str, declared: List[Str], actual: List[Str]) -> Result[List[Str], failure.DbError] {
+  if declared.len() == 0 { return Ok(disambiguate_names(actual)) }
+  if declared.len() != actual.len() {
+    return Err(failure.DbError.Sql(message: f"table {cte_name} has {actual.len()} values for {declared.len()} columns"))
+  }
+  Ok(disambiguate_names(declared))
+}
+
+pure named_columns(metas: List[ColumnMeta], names: List[Str]) -> List[ColumnMeta] {
+  var out: List[ColumnMeta] = []
+  var index = 0
+  while index < metas.len() and index < names.len() {
+    let meta = metas[index]
+    out += [ColumnMeta(name: names[index], affinity: meta.affinity, collation: meta.collation)]
+    index += 1
+  }
+  out
+}
+
+pure cte_compiled_source(columns: List[ColumnMeta], source_name: Str, base: SourceBase) -> CompiledSource {
+  let scope = cte_source_scope(columns, source_name)
+  let entries = scope_star_entries(scope, source_name)
+  CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: base, star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: [])
+}
+
+proc compile_working_source(ts: ast.TableSource, binding: RecursiveBinding) -> Result[CompiledSource, failure.DbError] {
+  check_view_hint(ts.hint)?
+  let source_name = if ts.alias != null { ts.alias ?? binding.name } else { binding.name }
+  Ok(cte_compiled_source(binding.columns, source_name, BaseWorking))
+}
+
+proc compile_recursive_cte_source(ctx: CompileContext, matched: cte.CteMatch, body_select: ast.Select, shape: cte.RecursiveShape, source_name: Str, body_ctx: CompileContext) -> Result[CompiledSource, failure.DbError] {
+  let spec = matched.cte
+  var initial_plans: List[QueryPlan] = []
+  for term in shape.initial {
+    initial_plans += [compile_compound_term(body_ctx, term)?]
+  }
+  if initial_plans.len() == 0 {
+    return Err(failure.DbError.Sql(message: "circular reference: " + spec.name))
+  }
+  let first = initial_plans[0]
+  var actual_names: List[Str] = []
+  for column in first.columns {
+    actual_names += [column.name]
+  }
+  let finals = cte_result_names(spec.name, spec.columns, actual_names)?
+  let columns = named_columns(first.columns, finals)
+  let binding = RecursiveBinding(name: spec.name, columns: columns)
+  let recursive_ctx = CompileContext(schema: body_ctx.schema, snapshot: body_ctx.snapshot, parameters: body_ctx.parameters, facts: body_ctx.facts, limits: body_ctx.limits, max_payload: body_ctx.max_payload, outer_scopes: body_ctx.outer_scopes, depth: body_ctx.depth, probe: body_ctx.probe, view_stack: body_ctx.view_stack, aliases: [], ctes: body_ctx.ctes, cte_stack: body_ctx.cte_stack, recursive_binding: binding)
+  var recursive_plans: List[QueryPlan] = []
+  for term in shape.recursive {
+    let plan = compile_compound_term(recursive_ctx, term)?
+    if plan.group != null {
+      return Err(failure.DbError.Sql(message: "recursive aggregate queries not supported"))
+    }
+    if plan.windows.len() > 0 {
+      return Err(failure.DbError.Sql(message: "cannot use window functions in recursive queries"))
+    }
+    recursive_plans += [plan]
+  }
+  let width = first.columns.len()
+  let all_plans = initial_plans + recursive_plans
+  for plan in all_plans {
+    if plan.columns.len() != width {
+      let op_name = compound_op_sql(if shape.distinct { ast.UnionDistinct } else { ast.UnionAll })
+      return Err(failure.DbError.Sql(message: "SELECTs to the left and right of " + op_name + " do not have the same number of result columns"))
+    }
+  }
+  let limits = compile_limits(body_ctx, body_select)?
+  if body_select.order_by.len() > 0 {
+    let _ordered = compile_compound_order(body_ctx, all_plans, columns, body_select.order_by)?
+  }
+  let info = RecursiveCtePlan(columns: columns, initial: initial_plans, recursive: recursive_plans, distinct: shape.distinct, limit: limits.limit, offset: limits.offset)
+  Ok(cte_compiled_source(columns, source_name, BaseCteRecursion(info)))
+}
+
+proc compile_cte_source(ctx: CompileContext, matched: cte.CteMatch, ts: ast.TableSource) -> Result[CompiledSource, failure.DbError] {
+  let spec = matched.cte
+  let folded = ascii_fold(spec.name)
+  if contains_str(ctx.cte_stack, folded) {
+    return Err(failure.DbError.Sql(message: "circular reference: " + spec.name))
+  }
+  check_view_hint(ts.hint)?
+  let body_select = match spec.body {
+    ast.CteSelect(inner) => inner,
+  }
+  let body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: matched.scope.outer_scopes, depth: matched.scope.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: cte.CteScopePresent(matched.scope), cte_stack: ctx.cte_stack + [folded], recursive_binding: null)
+  let shape = cte.analyze_body(spec.name, body_select.body, matched.scope.recursive)?
+  let source_name = if ts.alias != null { ts.alias ?? spec.name } else { spec.name }
+  match shape.kind {
+    cte.ShapeOrdinary => {
+      let plan = compile_select_with(body_ctx, body_select)?
+      var actual_names: List[Str] = []
+      for column in plan.columns {
+        actual_names += [column.name]
+      }
+      let finals = cte_result_names(spec.name, spec.columns, actual_names)?
+      let columns = named_columns(plan.columns, finals)
+      Ok(cte_compiled_source(columns, source_name, BaseSubquery(plan)))
+    },
+    cte.ShapeRecursive => compile_recursive_cte_source(ctx, matched, body_select, shape, source_name, body_ctx),
+  }
+}
+
 proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[CompiledSource, failure.DbError] {
   let reference = ts.table
   let schema_name = reference.schema
@@ -1461,6 +1576,18 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[Co
   }
   if schema_name != null and !ident_eq(schema_name ?? "", "main") {
     return Err(failure.DbError.Sql(message: "no such table: " + display))
+  }
+  if schema_name == null {
+    let binding = ctx.recursive_binding
+    if binding != null {
+      if ident_eq(binding.name, reference.name) {
+        return compile_working_source(ts, binding)
+      }
+    }
+    let matched = cte.find_cte(ctx.ctes, reference.name)
+    if matched != null {
+      return compile_cte_source(ctx, matched, ts)
+    }
   }
   let key = ascii_fold(reference.name)
   var choice = ChoiceNone
@@ -1673,6 +1800,8 @@ pure plan_of(base: SourceBase) -> SourcePlan {
     BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
     BaseJoin(info) => PlanJoin(info),
+    BaseWorking => PlanWorking,
+    BaseCteRecursion(info) => PlanCteRecursion(info),
   }
 }
 
@@ -2100,7 +2229,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
   let result_has_collation = output.has_collation
   total_subs = total_subs + output.subs
   base = total_subs.len()
-  let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases))
+  let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases), ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
   var sf_aggregate = core.group_by.len() > 0
   for item in output.items {
     match item.source {
@@ -2379,6 +2508,8 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
     BaseJoin(info) => PlanJoin(info),
+    BaseWorking => PlanWorking,
+    BaseCteRecursion(info) => PlanCteRecursion(info),
   }
   Ok(QueryPlan(
     columns: output.columns,
@@ -2833,13 +2964,17 @@ proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundO
 
 proc compile_select_with(ctx: CompileContext, select: ast.Select) -> Result[QueryPlan, failure.DbError] {
   let normalized = grouping.strip_select_scalar_distinct(select)
+  var body_ctx = ctx
   if normalized.with_clause != null {
-    return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported"))
+    let clause = normalized.with_clause ?? ast.WithClause(recursive: false, tables: [])
+    cte.check_duplicate_names(clause.tables)?
+    let scope = cte.CteScope(tables: clause.tables, recursive: clause.recursive, outer: ctx.ctes, outer_scopes: ctx.outer_scopes, depth: ctx.depth)
+    body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: cte.CteScopePresent(scope), cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
   }
   match normalized.body {
-    ast.Core(core) => compile_core(ctx, normalized, core),
-    ast.Values(rows) => compile_values(ctx, normalized, rows),
-    ast.Compound(op, left, right) => compile_compound(ctx, normalized, op, left, right),
+    ast.Core(core) => compile_core(body_ctx, normalized, core),
+    ast.Values(rows) => compile_values(body_ctx, normalized, rows),
+    ast.Compound(op, left, right) => compile_compound(body_ctx, normalized, op, left, right),
   }
 }
 
@@ -3695,7 +3830,7 @@ proc lookup_subquery_entry(entries: List[SubqueryEntry], index: Int) -> Result[S
 proc collect_scalar_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[List[List[value.Value]], failure.DbError] {
   var rows: List[List[value.Value]] = []
   let attempt = try {
-    for row in execute_plan(plan, outer_scopes, outer_rows) {
+    for row in execute_plan(plan, outer_scopes, outer_rows, null) {
       rows += [row]
       break
     }
@@ -3710,7 +3845,7 @@ proc collect_scalar_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
 proc collect_in_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
   var rows: List[List[value.Value]] = []
   let attempt = try {
-    for row in execute_plan(plan, outer_scopes, outer_rows) {
+    for row in execute_plan(plan, outer_scopes, outer_rows, null) {
       if rows.len() >= limit {
         return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"subquery would hold {limit + 1} rows, exceeding the limit of {limit}"))
       }
@@ -3729,7 +3864,7 @@ proc compile_nested_plan(ctx: CompileContext, select: ast.Select, outer_scopes: 
   if child_depth > ctx.limits.expression_depth {
     return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
   }
-  let child = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: outer_scopes, depth: child_depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases)
+  let child = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: outer_scopes, depth: child_depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
   compile_select_with(child, select)
 }
 
@@ -3738,7 +3873,7 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
   if ctx.probe {
     return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null)))
   }
-  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [])
+  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
   let probe_ok = match compile_select_with(probe_ctx, select) {
     Ok(_) => true,
     Err(_) => false,
@@ -3768,13 +3903,13 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
 }
 
 proc evaluate_compiled_constant(ctx: CompileContext, expr: ast.Expr, subs_in: List[SubqueryEntry]) -> Result[value.Value, failure.DbError] {
-  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [])
+  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [], working_row: null)
   let env = relation.Env(scopes: [empty_scope()], rows: [[]], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
   evaluate_expr_scalar(expr, env, runtime)
 }
 
-pure runtime_of(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> SourceRuntime {
-  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows)
+pure runtime_of(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?) -> SourceRuntime {
+  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows, working_row: working_row)
 }
 
 pure plan_env(scopes: List[relation.Scope], split_rows: List[List[value.Value]], parameters: List[value.Value], runtime: SourceRuntime) -> relation.Env {
@@ -3953,6 +4088,81 @@ stream join_rows(plan: JoinPlan, runtime: SourceRuntime) -> Stream[List[value.Va
   }
 }
 
+pure check_recursive_limit(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
+  if held >= limits.compound_terms {
+    return Err(failure.DbError.ResourceLimit(limit: "compound_terms", message: f"recursive query would generate {held + 1} rows, exceeding the limit of {limits.compound_terms}"))
+  }
+  Ok(())
+}
+
+pure recursive_collations(info: RecursiveCtePlan) -> List[value.Collation] {
+  var collations: List[value.Collation] = []
+  for column in info.columns {
+    collations += [column.collation]
+  }
+  collations
+}
+
+stream recursive_cte_rows(info: RecursiveCtePlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  if info.limit != 0 {
+    let collations = recursive_collations(info)
+    let has_limit = info.limit >= 0
+    var max_total = -1
+    if has_limit {
+      if info.offset > 9223372036854775807 - info.limit {
+        max_total = 9223372036854775807
+      } else {
+        max_total = info.offset + info.limit
+      }
+    }
+    var seen: List[List[value.Value]] = []
+    var queue: List[List[value.Value]] = []
+    var head = 0
+    var generated = 0
+    var stop = false
+    for term in info.initial {
+      if stop { break }
+      for row in execute_plan(term, runtime.outer_scopes, runtime.outer_rows, null) {
+        if stop { break }
+        var skip_row = false
+        if info.distinct {
+          if tuple_seen(seen, row, collations) { skip_row = true }
+        }
+        if !skip_row {
+          let _capacity = check_recursive_limit(generated, runtime.limits)?
+          if info.distinct { seen += [row] }
+          queue += [row]
+          if generated >= info.offset { yield row }
+          generated += 1
+          if has_limit and generated >= max_total { stop = true }
+        }
+      }
+    }
+    while !stop and head < queue.len() {
+      let working = queue[head]
+      head += 1
+      for term in info.recursive {
+        if stop { break }
+        for row in execute_plan(term, runtime.outer_scopes, runtime.outer_rows, working) {
+          if stop { break }
+          var skip_row = false
+          if info.distinct {
+            if tuple_seen(seen, row, collations) { skip_row = true }
+          }
+          if !skip_row {
+            let _capacity = check_recursive_limit(generated, runtime.limits)?
+            if info.distinct { seen += [row] }
+            queue += [row]
+            if generated >= info.offset { yield row }
+            generated += 1
+            if has_limit and generated >= max_total { stop = true }
+          }
+        }
+      }
+    }
+  }
+}
+
 stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   match sp {
     PlanNone => {
@@ -4002,12 +4212,23 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
       }
     },
     PlanView(inner) => {
-      for row in execute_plan(inner, [], []) {
+      for row in execute_plan(inner, [], [], null) {
         yield row
       }
     },
     PlanSubquery(inner) => {
-      for row in execute_plan(inner, runtime.outer_scopes, runtime.outer_rows) {
+      for row in execute_plan(inner, runtime.outer_scopes, runtime.outer_rows, null) {
+        yield row
+      }
+    },
+    PlanWorking => {
+      let working = runtime.working_row
+      if working != null {
+        yield working
+      }
+    },
+    PlanCteRecursion(info) => {
+      for row in recursive_cte_rows(info, runtime) {
         yield row
       }
     },
@@ -4150,6 +4371,7 @@ stream take_rows(rows: Stream[List[value.Value]], offset: Int, limit: Int) -> St
       } else if remaining > 0 {
         yield row
         remaining -= 1
+        if remaining == 0 { break }
       }
     }
   }
@@ -4870,12 +5092,12 @@ pure compound_term_ops(members: List[CompoundMember]) -> List[ast.CompoundOp] {
 
 stream compound_chain(terms: List[QueryPlan], ops: List[ast.CompoundOp], index: Int, collations: List[value.Collation], limits: transaction.Limits, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
   if index == 0 {
-    for row in execute_plan(terms[0], outer_scopes, outer_rows) {
+    for row in execute_plan(terms[0], outer_scopes, outer_rows, null) {
       yield row
     }
   } else {
     let left = compound_chain(terms, ops, index - 1, collations, limits, outer_scopes, outer_rows)
-    let right = execute_plan(terms[index], outer_scopes, outer_rows)
+    let right = execute_plan(terms[index], outer_scopes, outer_rows, null)
     let merged = match ops[index - 1] {
       ast.UnionAll => compound_ops.union_all(left, right, collations),
       ast.UnionDistinct => compound_ops.union(left, right, collations, limits),
@@ -4906,7 +5128,7 @@ proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
   if plan.compound_members != null {
     var found = false
     let attempt = try {
-      for _row in execute_plan(plan, outer_scopes, outer_rows) {
+      for _row in execute_plan(plan, outer_scopes, outer_rows, null) {
         found = true
         break
       }
@@ -4929,7 +5151,7 @@ proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
     }
     return Ok(false)
   }
-  let runtime = runtime_of(plan, outer_scopes, outer_rows)
+  let runtime = runtime_of(plan, outer_scopes, outer_rows, null)
   let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
   var skip = plan.offset
   var found = false
@@ -4981,7 +5203,7 @@ proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
   }
 }
 
-stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Stream[List[value.Value]] {
+stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?) -> Stream[List[value.Value]] {
   if plan.compound_members != null {
     let members = plan.compound_members ?? []
     let terms = compound_term_plans(members)
@@ -4997,7 +5219,7 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
       yield @take_rows(stripped, plan.offset, plan.limit)
     }
   } else {
-  let runtime = runtime_of(plan, outer_scopes, outer_rows)
+  let runtime = runtime_of(plan, outer_scopes, outer_rows, working_row)
   if plan.values_rows != null {
     yield @execute_values(plan, runtime)
   } else {
@@ -5090,11 +5312,11 @@ export proc run_select(connection: conn.Connection, select: ast.Select, paramete
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
   let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
-  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: [], depth: 0, probe: false, view_stack: [], aliases: [])
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: [], depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
   let plan = compile_select_with(ctx, select)?
   var names: List[Str] = []
   for column in plan.columns {
     names += [column.name]
   }
-  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, [], [])))
+  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, [], [], null)))
 }
