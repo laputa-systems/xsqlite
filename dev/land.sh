@@ -26,6 +26,10 @@ make check-ledger
 awk -f dev/conformance/record.awk conformance/native.tsv .work/conformance/score.tsv > conformance/native.tsv.new
 mv conformance/native.tsv.new conformance/native.tsv
 git add conformance/units.tsv conformance/native.tsv
-git commit -q -m "chore($UNIT): record the unit as landed" -m "Its check, the native tests, the purity audit and the score ratchet passed on the merged tree."
+if git diff --cached --quiet; then
+    git commit -q --allow-empty -m "chore($UNIT): record the unit as landed" -m "Its check, the native tests, the purity audit and the score ratchet passed on the merged tree."
+else
+    git commit -q -m "chore($UNIT): record the unit as landed" -m "Its check, the native tests, the purity audit and the score ratchet passed on the merged tree."
+fi
 git push origin "HEAD:refs/heads/main"
 echo "land: $UNIT is on main at $(git rev-parse --short HEAD)"
