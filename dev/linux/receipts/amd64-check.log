@@ -1,0 +1,151 @@
+Ledger valid: 73 units (not conformance)
+/src/.work/tools/xsht check src tests dev/conformance
+xsht check: 69 files in 1.70s (thread time by stage: discover 0.07s, load 0.24s, check 8.25s, lower 12.50s)
+/src/.work/tools/xsht test
+running 117 tests
+tests/rel/value/number_test.xsh::integer_text_handles_prefix_and_whitespace ... ok 283ms
+tests/rel/value/arithmetic_test.xsh::bit_operators_and_shifts ... ok 283ms
+tests/contracts/shapes.xsh::failures_map_to_sqlite_codes ... ok 283ms
+tests/storage/ordering.xsh::ordering_collations ... ok 277ms
+tests/rel/value/affinity_test.xsh::affinity_substrings_follow_sqlite_rules ... ok 283ms
+tests/rel/value/compare_test.xsh::collations_use_raw_bytes ... ok 283ms
+tests/storage/varint.xsh::varint_decode_at_offset ... ok 4ms
+tests/sql/token.xsh::token_comments_and_spaces ... ok 286ms
+tests/contracts/shapes.xsh::nested_expressions_keep_their_shape ... ok 9ms
+tests/storage/header.xsh::header_encode_rejects_bad_ranges ... ok 298ms
+tests/sql/expression.xsh::expression_errors ... ok 309ms
+tests/sql/parser.xsh::parser_compound_and_ctes ... ok 310ms
+tests/sql/statements.xsh::statements_create_table_full ... ok 311ms
+tests/rel/value/number_test.xsh::integer_text_parses_sqlite_boundaries ... ok 2ms
+tests/sql/corrections.xsh::check_labels_match_the_name_sqlite_reports ... ok 316ms
+tests/sql/parser.xsh::parser_cursor_and_tail ... ok 1ms
+tests/rel/value/arithmetic_test.xsh::division_and_remainder_edge_cases ... ok 17ms
+tests/rel/value/compare_test.xsh::integer_real_comparison_is_exact_beyond_2_53 ... ok 12ms
+tests/sql/expression.xsh::expression_function_case_cast ... ok 6ms
+tests/storage/header.xsh::header_hand_vector ... ok 1ms
+tests/sql/statements.xsh::statements_create_variants ... ok 7ms
+tests/contracts/relation.xsh::a_nested_query_reads_the_enclosing_row_through_a_supplied_runner ... ok 326ms
+tests/storage/record.xsh::record_hand_vectors ... ok 320ms
+tests/storage/record.xsh::record_nan_is_null ... ok 0ms
+tests/sql/corrections.xsh::corrections_accepts ... ok 12ms
+tests/sql/token.xsh::token_illegal_spans ... ok 4ms
+tests/rel/value/affinity_test.xsh::cast_follows_affinity_names ... ok 28ms
+tests/storage/varint.xsh::varint_hand_vectors ... ok 2ms
+tests/storage/tree/payload.xsh::payload_local_only_and_limits ... ok 6ms
+tests/storage/ordering.xsh::ordering_cross_class ... ok 10ms
+tests/storage/tree/payload.xsh::payload_chain_round_trip ... ok 52ms
+tests/rel/value/affinity_test.xsh::storage_affinity_converts_values ... ok 2ms
+tests/rel/value/arithmetic_test.xsh::integer_arithmetic_promotes_on_overflow ... ok 0ms
+tests/rel/value/compare_test.xsh::is_and_three_valued_logic ... ok 0ms
+tests/rel/value/number_test.xsh::integer_text_renders_canonical_digits ... ok 0ms
+tests/contracts/ownership.xsh::a_borrowed_session_stays_owned_by_its_opener ... FAILED 337ms
+tests/contracts/shapes.xsh::snapshots_keep_earlier_pages ... ok 4ms
+tests/sql/parser.xsh::parser_join_forms ... ok 5ms
+tests/sql/statements.xsh::statements_drop_and_alter ... ok 6ms
+tests/sql/expression.xsh::expression_limits ... ok 6ms
+tests/storage/ordering.xsh::ordering_exact_numeric_bounds ... ok 1ms
+tests/storage/header.xsh::header_page_sizes_and_reserved ... ok 3ms
+tests/storage/tree/source.xsh::a_symlinked_database_uses_the_sidecars_of_its_target ... FAILED 64ms
+tests/contracts/ownership.xsh::a_cursor_reads_the_snapshot_it_started_with ... ok 63ms
+tests/storage/tree/source.xsh::source_empty_and_header_page_count_rules ... FAILED 26ms
+tests/sql/corrections.xsh::corrections_rejects ... ok 16ms
+tests/sql/token.xsh::token_literals ... ok 11ms
+tests/contracts/ownership.xsh::a_cursor_reports_a_typed_failure ... FAILED 27ms
+tests/storage/page.xsh::page_first_page_offset_and_lock_byte ... ok 351ms
+tests/storage/tree/payload.xsh::payload_rejects_broken_chains ... ok 6ms
+tests/storage/page.xsh::page_freeblocks_and_fragments ... ok 34ms
+tests/storage/page.xsh::page_hand_interior_and_index ... ok 14ms
+tests/rel/value/compare_test.xsh::storage_class_order_is_sqlite_order ... ok 0ms
+tests/rel/value/arithmetic_test.xsh::truth_tables_are_three_valued ... ok 1ms
+tests/catalog/native_test.xsh::catalog_refuses_utf16_and_unknown_schema_format ... ok 5ms
+tests/rel/value/affinity_test.xsh::strict_checks_accept_matching_types ... ok 4ms
+tests/sql/corrections.xsh::corrections_unsupported ... ok 3ms
+tests/rel/value/number_test.xsh::real_text_parses_sqlite_boundaries ... ok 4ms
+tests/sql/token.xsh::token_parameters ... ok 0ms
+tests/storage/tree/index.xsh::index_overflow_payload_and_limit ... ok 17ms
+tests/storage/tree/index.xsh::index_large_leaf_seek_binary_search ... ok 40ms
+tests/sql/parser.xsh::parser_parameter_names ... ok 3ms
+tests/storage/page.xsh::page_hand_leaf_table ... ok 2ms
+tests/storage/tree/table.xsh::table_early_stop_does_not_read_further ... ok 85ms
+tests/storage/ordering.xsh::ordering_index_keys ... ok 2ms
+tests/contracts/ownership.xsh::a_cursor_yields_without_building_the_result ... FAILED 11ms
+tests/sql/expression.xsh::expression_literals ... ok 6ms
+tests/storage/record.xsh::record_rejects_bad_serial_and_bounds ... ok 3ms
+tests/storage/tree/source.xsh::source_reads_overlay_before_file_and_bounds ... FAILED 18ms
+tests/storage/tree/source.xsh::source_refuses_wal_frames_and_lock_byte_page ... ok 1ms
+tests/sql/expression.xsh::expression_names_and_parameters ... ok 3ms
+tests/rel/value/arithmetic_test.xsh::unary_and_concatenation ... ok 4ms
+tests/storage/tree/index.xsh::index_desc_and_nocase_seek ... ok 90ms
+tests/sql/statements.xsh::statements_insert_shapes ... ok 12ms
+tests/sql/token.xsh::token_quoted_identifiers ... ok 1ms
+tests/rel/value/number_test.xsh::real_to_text_matches_sqlite_rendering ... ok 5ms
+tests/catalog/native_test.xsh::catalog_matches_quoted_type_and_token_order_rules ... ok 92ms
+tests/catalog/native_test.xsh::catalog_names_fold_ascii_only_and_delay_without_rowid_integer_pk ... ok 50ms
+tests/storage/header.xsh::header_refuses_unsupported_writes ... ok 2ms
+tests/storage/tree/table.xsh::table_rejects_corrupt_structures ... ok 51ms
+tests/sql/statements.xsh::statements_limits ... ok 4ms
+tests/catalog/native_test.xsh::catalog_maps_without_rowid_storage_order_and_appended_keys ... ok 380ms
+tests/storage/tree/source.xsh::source_refuses_wal_mode_and_sidecars ... FAILED 4ms
+tests/sql/parser.xsh::parser_select_shapes ... ok 11ms
+tests/sql/token.xsh::token_reserved_keywords ... ok 0ms
+tests/storage/tree/table.xsh::table_seek_finds_exact_rowids ... ok 13ms
+tests/sql/parser.xsh::parser_syntax_errors ... ok 4ms
+tests/storage/record.xsh::record_zero_length_and_float_extremes ... ok 0ms
+tests/storage/page.xsh::page_overflow_cells_round_trip ... ok 2ms
+tests/storage/tree/table.xsh::table_scans_forward_and_backward ... ok 31ms
+tests/storage/tree/source.xsh::source_reserved_bytes_keep_full_image ... FAILED 1ms
+tests/sql/parser.xsh::parser_transactions_and_pragmas ... ok 3ms
+tests/sql/expression.xsh::expression_precedence ... ok 11ms
+tests/storage/varint.xsh::varint_random_round_trips ... ok 34ms
+tests/storage/tree/index.xsh::index_scans_include_interior_keys ... ok 13ms
+tests/storage/page.xsh::page_overflow_and_freelist_pages ... ok 13ms
+tests/storage/page.xsh::page_overflow_thresholds ... ok 0ms
+tests/sql/statements.xsh::statements_triggers ... ok 11ms
+tests/storage/tree/index.xsh::index_rejects_corrupt_structures_and_stops_early ... ok 21ms
+tests/storage/header.xsh::header_rejects_invalid_fields ... ok 8ms
+tests/sql/token.xsh::token_words_and_operators ... ok 3ms
+tests/catalog/native_test.xsh::catalog_reports_unsupported_objects_without_blocking_other_tables ... ok 15ms
+tests/sql/parser.xsh::parser_unsupported_statements ... ok 4ms
+tests/sql/parser.xsh::parser_values_and_row_values ... ok 4ms
+tests/sql/statements.xsh::statements_update_delete_shapes ... ok 10ms
+tests/catalog/native_test.xsh::catalog_streams_lazily_and_stops_before_bad_pages ... ok 7ms
+tests/catalog/native_test.xsh::catalog_resolves_rowid_tables_and_streams_typed_rows ... ok 12ms
+tests/storage/page.xsh::page_rejects_corrupt_structures ... ok 6ms
+tests/storage/tree/index.xsh::index_seek_prefix_and_misses ... ok 15ms
+tests/catalog/native_test.xsh::catalog_rejects_malformed_and_inconsistent_schemas ... ok 34ms
+tests/storage/page.xsh::page_random_round_trips ... ok 51ms
+tests/storage/ordering.xsh::ordering_is_a_total_order ... ok 102ms
+tests/storage/header.xsh::header_random_round_trips ... ok 120ms
+tests/storage/record.xsh::record_random_round_trips ... ok 262ms
+tests/storage/record.xsh::record_single_byte_corruptions ... ok 450ms
+tests/storage/page.xsh::page_truncations_and_corruptions ... ok 774ms
+tests/storage/header.xsh::header_single_byte_corruptions ... ok 3.2s
+
+failures:
+
+---- tests/contracts/ownership.xsh::a_borrowed_session_stays_owned_by_its_opener ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/storage/tree/source.xsh::a_symlinked_database_uses_the_sidecars_of_its_target ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/storage/tree/source.xsh::source_empty_and_header_page_count_rules ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/contracts/ownership.xsh::a_cursor_reports_a_typed_failure ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/contracts/ownership.xsh::a_cursor_yields_without_building_the_result ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/storage/tree/source.xsh::source_reads_overlay_before_file_and_bounds ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/storage/tree/source.xsh::source_refuses_wal_mode_and_sidecars ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+---- tests/storage/tree/source.xsh::source_reserved_bytes_keep_full_image ----
+fs-root: could not remove temporary root: Function not implemented (os error 38)
+
+test result: FAILED. 109 passed; 8 failed; 0 skipped
+make: *** [Makefile:27: check] Error 1

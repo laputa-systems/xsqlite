@@ -1,0 +1,20 @@
+commit	fdc0166f65905f087574467d783c34477e78f914
+platform	linux/amd64
+arch	x86_64
+host_arch	x86_64
+emulated	no
+image	alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+distribution	Alpine 3.20.10
+libc	musl libc (x86_64) Version 1.2.5
+kernel	6.18.60-instabox
+xsh_sha256	fe5adbd102befaa255283f0cf9ad80ed0c63b7d6b9e6fbf8cca6303144b9d744
+xsht_sha256	fac473ad07d90739a97055f6624c4800cc9d030fd61ed056454867b2fd043510
+xsh_version	xsh 0.0.1 (375bafb2724aec366a0239b931fe727b291d627f)
+xsht_version	xsht 0.0.1 (375bafb2724aec366a0239b931fe727b291d627f)
+compiler	gcc (Alpine 13.2.1_git20240309) 13.2.1 20240309
+result	pass
+check_check	pass 3 s
+check_interop	pass 208 s
+check_differential	pass 33 s
+check_controls	pass 0 s
+check_conformance	pass 4 s
