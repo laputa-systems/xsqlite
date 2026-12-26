@@ -129,7 +129,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
     ast.MakeIndex(_) => created_execution(connection, parsed),
     ast.MakeView(_) => created_execution(connection, parsed),
     ast.MakeTrigger(_) => created_execution(connection, parsed),
-    ast.MakeVirtual(stmt) => Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table module {stmt.module_name} is not supported")),
+    ast.MakeVirtual(_) => created_execution(connection, parsed),
     ast.Drop(_) => changed_execution(connection, parsed),
     ast.Alter(_) => changed_execution(connection, parsed),
     ast.Begin(_) => {

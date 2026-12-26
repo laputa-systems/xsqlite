@@ -7,6 +7,7 @@ use src.contracts.page as cpage
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.fts.write as fts_write
 use src.rel.value.affinity
 use src.sql.token
 use src.storage.codec.header
@@ -1115,6 +1116,9 @@ proc create_index(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Create
   if ascii_lower(table.name).starts_with("sqlite_") {
     return Err(failure.DbError.Sql(message: "table " + table.name + " may not be indexed"))
   }
+  if table.root_page == 0 {
+    return Err(failure.DbError.Sql(message: "virtual tables may not be indexed"))
+  }
   check_reserved(stmt.name.name)?
   let existing = find_relation(entries, stmt.name.name)
   if existing != null {
@@ -1249,7 +1253,11 @@ proc trigger_table_is_view(table_name: Str, before: catalog.Catalog, entries: Li
   }
   let key = ascii_lower(table_name)
   match before.schema.tables.get(key) {
-    Ok(_) => Ok(false),
+    Ok(table) => if table.root_page == 0 {
+      Err(failure.DbError.Sql(message: "cannot create triggers on virtual tables"))
+    } else {
+      Ok(false)
+    },
     Err(_) => {
       match before.unsupported.get(key) {
         Ok(object) => {
@@ -1302,14 +1310,21 @@ proc create_trigger(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.Crea
   Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
-## Applies one parsed CREATE statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, virtual tables, CREATE TABLE AS SELECT, expression indexes and partial indexes fail with Unsupported before any change.
+## Applies one parsed CREATE statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, non-fts5 virtual tables, CREATE TABLE AS SELECT, expression indexes and partial indexes fail with Unsupported before any change.
 export proc create(snapshot: cpage.Snapshot, parsed: ast.Parsed, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
   match parsed.statement {
     ast.MakeTable(stmt) => create_table(snapshot, parsed, stmt, limits),
     ast.MakeIndex(stmt) => create_index(snapshot, parsed, stmt, limits),
     ast.MakeView(stmt) => create_view(snapshot, parsed, stmt, limits),
     ast.MakeTrigger(stmt) => create_trigger(snapshot, parsed, stmt, limits),
-    ast.MakeVirtual(stmt) => Err(failure.DbError.Unsupported(feature: "virtual table", message: f"virtual table module {stmt.module_name} is not supported")),
+    ast.MakeVirtual(stmt) => {
+      if ascii_lower(stmt.module_name) != "fts5" {
+        return Err(failure.DbError.Unsupported(feature: "virtual table", message: "virtual table module " + stmt.module_name + " is not supported"))
+      }
+      let next_snapshot = fts_write.create_virtual(snapshot, stmt, parsed.text, limits)?
+      let next_catalog = catalog.load_catalog(next_snapshot, limits)?
+      Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
+    },
     else => Err(failure.DbError.Misuse(message: "create expects a CREATE statement")),
   }
 }

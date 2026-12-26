@@ -284,7 +284,8 @@ test catalog_reports_unsupported_objects_without_blocking_other_tables { |_|
     schema_row("table", "keep", "keep", 2, "CREATE TABLE keep(x INT)"),
     schema_row("table", "gen", "gen", 3, "CREATE TABLE gen(a INT, b INT GENERATED ALWAYS AS (a+1))"),
     schema_row("table", "coll", "coll", 4, "CREATE TABLE coll(x TEXT COLLATE CUSTOM)"),
-    schema_row("table", "virt", "virt", 0, "CREATE VIRTUAL TABLE virt USING fts5(a)"),
+    schema_row("table", "virt", "virt", 0, "CREATE VIRTUAL TABLE virt USING rtree(id, minx, maxx, miny, maxy)"),
+    schema_row("table", "ft", "ft", 0, "CREATE VIRTUAL TABLE ft USING fts5(a, b UNINDEXED)"),
   ]
   let pages: List[List[LeafEntry]> = [
     [LeafEntry(rowid: 1, values: [value.SqlInt(7)])],
@@ -294,7 +295,7 @@ test catalog_reports_unsupported_objects_without_blocking_other_tables { |_|
   let overlay = base_overlay(rows, pages)?
   let snap = snapshot(overlay, 5)
   let cat = catalog.load_catalog(snap, lim())?
-  assert cat.schema.tables.len() == 1, "only supported tables are in the shared schema"
+  assert cat.schema.tables.len() == 2, "only supported tables are in the shared schema"
   let keep_rows = catalog.table_rows(cat, snap, "KEEP", 1000)?
   var values: List[schema.Row] = []
   for item in keep_rows { values += [item] }
@@ -316,7 +317,12 @@ test catalog_reports_unsupported_objects_without_blocking_other_tables { |_|
     Err(failure.DbError.Unsupported {feature, ..}) => feature == "virtual table",
     else => false
   }
-  assert virt_ok, "virtual table fails Unsupported naming the feature"
+  assert virt_ok, "unsupported virtual table module fails Unsupported naming the feature"
+  let ft_found = catalog.find_table(cat, "ft")?
+  assert ft_found != null, "fts5 virtual table loads as a supported table"
+  let ft_table = ft_found ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+  assert ft_table.root_page == 0 and ft_table.columns.len() == 2, "fts5 columns resolve"
+  assert ft_table.columns[0].definition.name == "a" and ft_table.columns[1].definition.name == "b", "fts5 column names resolve"
 }
 
 test catalog_rejects_malformed_and_inconsistent_schemas { |_|

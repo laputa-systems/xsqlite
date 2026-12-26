@@ -8,6 +8,8 @@ use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.fts.read as fts_read
+use src.fts.write as fts_write
 use src.api.pragma as pragma
 use src.catalog.catalog
 use src.rel.expr as rel_expr
@@ -53,7 +55,15 @@ type JoinPlan = {
   using_expr: ast.Expr?,
   right_correlated: Bool,
 }
-type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?}
+type FtsBinding = {source: Str, table: Str}
+type FtsCachedSearch = {column: Str, expression: Str, search: fts_read.Search, rowids: Map[Bool]}
+type FtsQuery = {binding: FtsBinding, index: fts_read.Index, searches: List[FtsCachedSearch]}
+type FtsSubject = {table: Str, source: Str, column: Str?, rowid_expr: ast.Expr}
+type FtsSearchLookup = {search: fts_read.Search, rowids: Map[Bool]}
+enum FtsCallKind { FtsCallNone, FtsCallMatch, FtsCallBm25 }
+const FTS_MATCH_CALL = "__xsqlite_fts5_match__"
+const FTS_BM25_CALL = "__xsqlite_fts5_bm25__"
+type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?, fts: FtsQuery?}
 type RecursiveBinding = {name: Str, columns: List[ColumnMeta]}
 type RecursiveCtePlan = {columns: List[ColumnMeta], initial: List[QueryPlan], recursive: List[QueryPlan], distinct: Bool, limit: Int, offset: Int}
 type BufferedRow = {keys: List[value.Value], args: List[value.Value]}
@@ -102,6 +112,7 @@ type QueryPlan = {
   result_exprs: List[ast.Expr],
   result_has_collation: List[Bool],
   compound_members: List[CompoundMember]?,
+  fts: FtsQuery?,
 }
 type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue], ctes: cte.CteScopeRef, cte_stack: List[Str], recursive_binding: RecursiveBinding?}
 type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
@@ -441,6 +452,302 @@ pure is_null_literal(expr: ast.Expr) -> Bool {
   }
 }
 
+pure fts_table_for_source(schema_value: schema.Schema, source: Str) -> schema.Table? {
+  match schema_value.tables.get(ascii_fold(source)) {
+    Ok(table) => if table.root_page == 0 {
+      let found: schema.Table? = table
+      found
+    } else {
+      null
+    },
+    Err(_) => null,
+  }
+}
+
+pure canonical_column_name(table: schema.Table, name: Str) -> Str? {
+  for column in table.columns {
+    if ident_eq(column.definition.name, name) {
+      let found: Str? = column.definition.name
+      return found
+    }
+  }
+  null
+}
+
+pure fts_rowid_expr(scope: relation.Scope, source: Str) -> ast.Expr? {
+  for column in scope.columns {
+    if column.rowid and ident_eq(column.source ?? "", source) {
+      let expr: ast.Expr = ast.Column(ast.ColumnRef(schema: null, table: column.source, name: column.name, double_quoted: false))
+      return expr
+    }
+  }
+  null
+}
+
+pure scope_has_source(scope: relation.Scope, source: Str) -> Bool {
+  for column in scope.columns {
+    if ident_eq(column.source ?? "", source) { return true }
+  }
+  false
+}
+
+pure resolve_fts_subject(subject: ast.Expr, scopes: List[relation.Scope], schema_value: schema.Schema) -> Result[FtsSubject?, failure.DbError] {
+  match subject {
+    ast.Column(_) => {},
+    else => { return Ok(null) },
+  }
+  let reference = match subject {
+    ast.Column(ref) => ref,
+    else => ast.ColumnRef(schema: null, table: null, name: "", double_quoted: false),
+  }
+  if reference.schema != null and !ident_eq(reference.schema ?? "", "main") {
+    return Ok(null)
+  }
+  for scope in scopes {
+    if reference.table != null {
+      let source = reference.table ?? ""
+      if scope_has_source(scope, source) {
+        let table_opt = fts_table_for_source(schema_value, source)
+        if table_opt != null {
+          let table = table_opt ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+          let rowid_opt = fts_rowid_expr(scope, source)
+          if rowid_opt != null {
+            var column_name: Str? = null
+            if ident_eq(reference.name, table.name) or ident_eq(reference.name, source) {
+              column_name = null
+            } else {
+              column_name = canonical_column_name(table, reference.name)
+            }
+            if ident_eq(reference.name, table.name) or ident_eq(reference.name, source) or column_name != null {
+              let subject_value = FtsSubject(table: table.name, source: source, column: column_name, rowid_expr: rowid_opt ?? ast.Literal(value.SqlNull))
+              return Ok(subject_value)
+            }
+          }
+        }
+      }
+    } else {
+      let named_source = reference.name
+      let source_table = fts_table_for_source(schema_value, named_source)
+      if source_table != null and scope_has_source(scope, named_source) {
+        let table = source_table ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+        let rowid_opt = fts_rowid_expr(scope, named_source)
+        if rowid_opt != null {
+          let subject_value = FtsSubject(table: table.name, source: named_source, column: null, rowid_expr: rowid_opt ?? ast.Literal(value.SqlNull))
+          return Ok(subject_value)
+        }
+      }
+      for column in scope.columns {
+        if !column.rowid and ident_eq(column.name, reference.name) {
+          let source = column.source ?? ""
+          let table_opt = fts_table_for_source(schema_value, source)
+          if table_opt != null {
+            let table = table_opt ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+            let canonical = canonical_column_name(table, reference.name)
+            if canonical != null {
+              let rowid_opt = fts_rowid_expr(scope, source)
+              if rowid_opt != null {
+                let subject_value = FtsSubject(table: table.name, source: source, column: canonical, rowid_expr: rowid_opt ?? ast.Literal(value.SqlNull))
+                return Ok(subject_value)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(null)
+}
+
+pure compose_fts_expression(column: Str, expression: Str) -> Str {
+  if column == "" { expression } else { "{" + column + "}:(" + expression + ")" }
+}
+
+proc add_fts_search(index: fts_read.Index, column: Str, expression: Str, existing: List[FtsCachedSearch], limits: transaction.Limits) -> Result[List[FtsCachedSearch], failure.DbError] {
+  for entry in existing {
+    if entry.column == column and entry.expression == expression {
+      return Ok(existing)
+    }
+  }
+  let composed = compose_fts_expression(column, expression)
+  let found = fts_read.search(index, composed, limits)?
+  var rowids: Map[Bool] = {}
+  for hit in found.hits {
+    rowids[f"{hit.rowid}"] = true
+  }
+  Ok(existing + [FtsCachedSearch(column: column, expression: expression, search: found, rowids: rowids)])
+}
+
+proc collect_fts_searches(index: fts_read.Index, table_name: Str, expr: ast.Expr, existing: List[FtsCachedSearch], limits: transaction.Limits) -> Result[List[FtsCachedSearch], failure.DbError] {
+  match expr {
+    ast.Function(call) => {
+      let call_args: List[ast.Expr] = call.args
+      var found = existing
+      if call.name == FTS_MATCH_CALL and call_args.len() == 4 {
+        var same_table = false
+        match call_args[0] {
+          ast.Literal(value.SqlText(data)) => {
+            if ident_eq(data.decode_lossy(), table_name) { same_table = true }
+          },
+          else => {},
+        }
+        if same_table {
+          var column = ""
+          match call_args[1] {
+            ast.Literal(value.SqlText(data)) => { column = data.decode_lossy() },
+            else => {},
+          }
+          match call_args[3] {
+            ast.Literal(value.SqlText(data)) => {
+              found = add_fts_search(index, column, data.decode_lossy(), found, limits)?
+            },
+            ast.Literal(value.SqlNull) => {
+              return Err(failure.DbError.Sql(message: "fts5: syntax error near \"\""))
+            },
+            else => {},
+          }
+        }
+      }
+      for arg in call_args {
+        found = collect_fts_searches(index, table_name, arg, found, limits)?
+      }
+      for term in call.order_by {
+        found = collect_fts_searches(index, table_name, term.expr, found, limits)?
+      }
+      if call.filter != null {
+        found = collect_fts_searches(index, table_name, call.filter ?? ast.Literal(value.SqlNull), found, limits)?
+      }
+      Ok(found)
+    },
+    ast.Unary(_, inner) => collect_fts_searches(index, table_name, inner, existing, limits),
+    ast.Binary(_, left, right) => {
+      let left_done = collect_fts_searches(index, table_name, left, existing, limits)?
+      collect_fts_searches(index, table_name, right, left_done, limits)
+    },
+    ast.Pattern(test) => {
+      var found = collect_fts_searches(index, table_name, test.subject, existing, limits)?
+      found = collect_fts_searches(index, table_name, test.pattern, found, limits)?
+      if test.escape != null {
+        found = collect_fts_searches(index, table_name, test.escape ?? ast.Literal(value.SqlNull), found, limits)?
+      }
+      Ok(found)
+    },
+    ast.Between(range) => {
+      var found = collect_fts_searches(index, table_name, range.subject, existing, limits)?
+      found = collect_fts_searches(index, table_name, range.low, found, limits)?
+      collect_fts_searches(index, table_name, range.high, found, limits)
+    },
+    ast.In(test) => {
+      let found = collect_fts_searches(index, table_name, test.subject, existing, limits)?
+      match test.source {
+        ast.InList(items) => {
+          var current = found
+          for item in items {
+            current = collect_fts_searches(index, table_name, item, current, limits)?
+          }
+          Ok(current)
+        },
+        else => Ok(found),
+      }
+    },
+    ast.Collate(inner, _) => collect_fts_searches(index, table_name, inner, existing, limits),
+    ast.Cast(inner, _) => collect_fts_searches(index, table_name, inner, existing, limits),
+    ast.Case(node) => {
+      var found = existing
+      if node.subject != null {
+        found = collect_fts_searches(index, table_name, node.subject ?? ast.Literal(value.SqlNull), found, limits)?
+      }
+      for arm in node.arms {
+        found = collect_fts_searches(index, table_name, arm.condition, found, limits)?
+        found = collect_fts_searches(index, table_name, arm.result, found, limits)?
+      }
+      if node.otherwise != null {
+        found = collect_fts_searches(index, table_name, node.otherwise ?? ast.Literal(value.SqlNull), found, limits)?
+      }
+      Ok(found)
+    },
+    ast.RowValue(items) => {
+      var found = existing
+      for item in items {
+        found = collect_fts_searches(index, table_name, item, found, limits)?
+      }
+      Ok(found)
+    },
+    ast.Raise(_, payload) => {
+      if payload == null { return Ok(existing) }
+      collect_fts_searches(index, table_name, payload ?? ast.Literal(value.SqlNull), existing, limits)
+    },
+    else => Ok(existing),
+  }
+}
+
+pure fts_call_kind(expr: ast.Expr) -> FtsCallKind {
+  match expr {
+    ast.Function(call) => {
+      if call.name == FTS_MATCH_CALL { return FtsCallMatch }
+      if call.name == FTS_BM25_CALL { return FtsCallBm25 }
+      FtsCallNone
+    },
+    else => FtsCallNone,
+  }
+}
+
+pure expr_has_fts_call(expr: ast.Expr) -> Bool {
+  match expr {
+    ast.Function(call) => {
+      if call.name == FTS_MATCH_CALL or call.name == FTS_BM25_CALL { return true }
+      for arg in call.args {
+        if expr_has_fts_call(arg) { return true }
+      }
+      for term in call.order_by {
+        if expr_has_fts_call(term.expr) { return true }
+      }
+      if call.filter != null and expr_has_fts_call(call.filter ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    ast.Unary(_, inner) => expr_has_fts_call(inner),
+    ast.Binary(_, left, right) => expr_has_fts_call(left) or expr_has_fts_call(right),
+    ast.Pattern(test) => {
+      if expr_has_fts_call(test.subject) or expr_has_fts_call(test.pattern) { return true }
+      if test.escape != null and expr_has_fts_call(test.escape ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    ast.Between(range) => expr_has_fts_call(range.subject) or expr_has_fts_call(range.low) or expr_has_fts_call(range.high),
+    ast.In(test) => {
+      if expr_has_fts_call(test.subject) { return true }
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            if expr_has_fts_call(item) { return true }
+          }
+          false
+        },
+        else => false,
+      }
+    },
+    ast.Collate(inner, _) => expr_has_fts_call(inner),
+    ast.Cast(inner, _) => expr_has_fts_call(inner),
+    ast.Case(node) => {
+      if node.subject != null and expr_has_fts_call(node.subject ?? ast.Literal(value.SqlNull)) { return true }
+      for arm in node.arms {
+        if expr_has_fts_call(arm.condition) or expr_has_fts_call(arm.result) { return true }
+      }
+      if node.otherwise != null and expr_has_fts_call(node.otherwise ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    ast.RowValue(items) => {
+      for item in items {
+        if expr_has_fts_call(item) { return true }
+      }
+      false
+    },
+    ast.Raise(_, payload) => {
+      if payload == null { return false }
+      expr_has_fts_call(payload ?? ast.Literal(value.SqlNull))
+    },
+    else => false,
+  }
+}
+
 proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[relation.Scope], allow_aggregate: Bool, allow_row: Bool) -> Result[RewrittenExpr, failure.DbError] {
   if subquery.is_marker(expr) {
     return Ok(RewrittenExpr(expr: expr, subs: []))
@@ -487,6 +794,25 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       }
     },
     ast.Pattern(test) => {
+      if test.op == ast.Match {
+        let target_opt = resolve_fts_subject(test.subject, full, ctx.schema)?
+        if target_opt == null {
+          return Err(failure.DbError.Sql(message: "unable to use function MATCH in the requested context"))
+        }
+        let target = target_opt ?? FtsSubject(table: "", source: "", column: null, rowid_expr: ast.Literal(value.SqlNull))
+        let pattern = compile_expr(ctx, base, test.pattern, scopes, allow_aggregate, false)?
+        let column_literal = if target.column == null {
+          ast.Literal(value.SqlNull)
+        } else {
+          ast.Literal(value.SqlText(bytes.from_text(target.column ?? "")))
+        }
+        let call = ast.Function(ast.FunctionCall(name: FTS_MATCH_CALL, distinct: false, star: false, args: [ast.Literal(value.SqlText(bytes.from_text(target.table))), column_literal, target.rowid_expr, pattern.expr], order_by: [], filter: null, over: null))
+        if test.negated {
+          let negated: ast.Expr = ast.Unary(ast.LogicalNot, call)
+          return Ok(RewrittenExpr(expr: negated, subs: pattern.subs))
+        }
+        return Ok(RewrittenExpr(expr: call, subs: pattern.subs))
+      }
       let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, false)?
       let pattern = compile_expr(ctx, base + subject.subs.len(), test.pattern, scopes, allow_aggregate, false)?
       var subs = subject.subs + pattern.subs
@@ -652,6 +978,28 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
 proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCall, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[RewrittenExpr, failure.DbError] {
   if call.over != null {
     return Err(failure.DbError.Sql(message: f"misuse of window function {call.name}()"))
+  }
+  if ascii_fold(call.name) == "bm25" {
+    let bm25_args: List[ast.Expr] = call.args
+    if call.star or call.distinct or call.order_by.len() > 0 or call.filter != null {
+      return Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()"))
+    }
+    if bm25_args.len() == 0 {
+      return Err(failure.DbError.Sql(message: f"wrong number of arguments to function {call.name}()"))
+    }
+    if bm25_args.len() > 1 {
+      return Err(failure.DbError.Unsupported(feature: "fts5-bm25-weights", message: "bm25() column weights are not supported"))
+    }
+    let target_opt = resolve_fts_subject(bm25_args[0], scopes + ctx.outer_scopes, ctx.schema)?
+    if target_opt == null {
+      return Err(failure.DbError.Sql(message: "unable to use function bm25 in the requested context"))
+    }
+    let target = target_opt ?? FtsSubject(table: "", source: "", column: null, rowid_expr: ast.Literal(value.SqlNull))
+    if target.column != null {
+      return Err(failure.DbError.Sql(message: "unable to use function bm25 in the requested context"))
+    }
+    let call_expr = ast.Function(ast.FunctionCall(name: FTS_BM25_CALL, distinct: false, star: false, args: [ast.Literal(value.SqlText(bytes.from_text(target.table))), target.rowid_expr], order_by: [], filter: null, over: null))
+    return Ok(RewrittenExpr(expr: call_expr, subs: []))
   }
   let kind = function_dispatch.classify_call(call.name, call.args.len())
   match kind {
@@ -1331,6 +1679,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     result_exprs: result_exprs,
     result_has_collation: has_collation,
     compound_members: null,
+    fts: null,
   ))
 }
 
@@ -2511,6 +2860,19 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     BaseWorking => PlanWorking,
     BaseCteRecursion(info) => PlanCteRecursion(info),
   }
+  var fts_plan: FtsQuery? = null
+  match source.base {
+    BaseTable(info) => if info.table.root_page == 0 and !ctx.probe {
+      let opened = fts_read.open(ctx.snapshot, info.table.name, ctx.limits)?
+      var searches: List[FtsCachedSearch] = []
+      if filter_expr != null {
+        searches = collect_fts_searches(opened, info.table.name, filter_expr ?? ast.Literal(value.SqlNull), searches, ctx.limits)?
+      }
+      let source_name = source.source_name ?? info.table.name
+      fts_plan = FtsQuery(binding: FtsBinding(source: source_name, table: info.table.name), index: opened, searches: searches)
+    },
+    else => {},
+  }
   Ok(QueryPlan(
     columns: output.columns,
     output: plan_output,
@@ -2539,6 +2901,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     result_exprs: result_exprs,
     result_has_collation: result_has_collation,
     compound_members: null,
+    fts: fts_plan,
   ))
 }
 
@@ -2959,6 +3322,7 @@ proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundO
     result_exprs: term_plans[0].result_exprs,
     result_has_collation: merged_has,
     compound_members: members,
+    fts: null,
   ))
 }
 
@@ -3751,6 +4115,114 @@ proc eval_function_q(call: ast.FunctionCall, original: ast.Expr, environment: re
   }
 }
 
+pure unwrap_fts_call(expr: ast.Expr) -> ast.FunctionCall {
+  match expr {
+    ast.Function(call) => call,
+    else => ast.FunctionCall(name: "", distinct: false, star: false, args: [], order_by: [], filter: null, over: null),
+  }
+}
+
+proc eval_fts_arg_value(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
+  let evaluated = eval_query_expr(expr, environment, runtime)?
+  if !evaluated.single or evaluated.fields.len() != 1 {
+    return Err(failure.DbError.Sql(message: "row value misused"))
+  }
+  Ok(evaluated.fields[0].value)
+}
+
+pure fts_pattern_text(item: value.Value) -> Result[Str, failure.DbError] {
+  match item {
+    value.SqlNull => Err(failure.DbError.Sql(message: "fts5: syntax error near \"\"")),
+    value.SqlText(data) => Ok(data.decode_lossy()),
+    value.SqlInt(number_value) => Ok(f"{number_value}"),
+    value.SqlReal(number_value) => match number.real_to_text(number_value) {
+      value.SqlText(data) => Ok(data.decode_lossy()),
+      else => Ok(""),
+    },
+    value.SqlBlob(data) => Ok(data.decode_lossy()),
+  }
+}
+
+proc fts_lookup_search(runtime: SourceRuntime, column: Str, expression: Str) -> Result[FtsSearchLookup, failure.DbError] {
+  if runtime.fts == null {
+    return Err(failure.DbError.Sql(message: "unable to use function MATCH in the requested context"))
+  }
+  for entry in runtime.fts.searches {
+    if entry.column == column and entry.expression == expression {
+      return Ok(FtsSearchLookup(search: entry.search, rowids: entry.rowids))
+    }
+  }
+  let composed = compose_fts_expression(column, expression)
+  let found = fts_read.search(runtime.fts.index, composed, runtime.limits)?
+  var rowids: Map[Bool] = {}
+  for hit in found.hits {
+    rowids[f"{hit.rowid}"] = true
+  }
+  Ok(FtsSearchLookup(search: found, rowids: rowids))
+}
+
+proc eval_fts_match_call(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let call = unwrap_fts_call(expr)
+  let call_args: List[ast.Expr] = call.args
+  if call_args.len() != 4 {
+    return Err(failure.DbError.Misuse(message: "malformed fts5 match expression"))
+  }
+  var table = ""
+  match call_args[0] {
+    ast.Literal(value.SqlText(data)) => { table = data.decode_lossy() },
+    else => {},
+  }
+  if runtime.fts == null {
+    return Err(failure.DbError.Sql(message: "unable to use function MATCH in the requested context"))
+  }
+  if !ident_eq(runtime.fts.binding.table, table) {
+    return Err(failure.DbError.Sql(message: "unable to use function MATCH in the requested context"))
+  }
+  var column = ""
+  match call_args[1] {
+    ast.Literal(value.SqlText(data)) => { column = data.decode_lossy() },
+    else => {},
+  }
+  let pattern_value = eval_fts_arg_value(call_args[3], environment, runtime)?
+  let pattern_text = fts_pattern_text(pattern_value)?
+  let rowid_value = eval_fts_arg_value(call_args[2], environment, runtime)?
+  var rowid_value_int = 0
+  match rowid_value {
+    value.SqlInt(number_value) => { rowid_value_int = number_value },
+    else => { return Ok(single_eval(plain_field(value.SqlInt(0), value.NoAffinity))) },
+  }
+  let lookup = fts_lookup_search(runtime, column, pattern_text)?
+  let matched = lookup.rowids.get(f"{rowid_value_int}") is Ok(_)
+  let answer = if matched { value.SqlInt(1) } else { value.SqlInt(0) }
+  Ok(single_eval(plain_field(answer, value.NoAffinity)))
+}
+
+proc eval_fts_bm25_call(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
+  let call = unwrap_fts_call(expr)
+  let call_args: List[ast.Expr] = call.args
+  if call_args.len() != 2 {
+    return Err(failure.DbError.Misuse(message: "malformed fts5 bm25 expression"))
+  }
+  let rowid_value = eval_fts_arg_value(call_args[1], environment, runtime)?
+  var rowid_value_int = 0
+  match rowid_value {
+    value.SqlInt(number_value) => { rowid_value_int = number_value },
+    else => { return Ok(single_eval(plain_field(value.SqlReal(0.0), value.NoAffinity))) },
+  }
+  if runtime.fts != null {
+    for entry in runtime.fts.searches {
+      for hit in entry.search.hits {
+        if hit.rowid == rowid_value_int {
+          let weights: List[Float] = []
+          let scored = fts_read.bm25_score(entry.search, hit, weights)
+          return Ok(single_eval(plain_field(value.SqlReal(scored), value.NoAffinity)))
+        }
+      }
+    }
+  }
+  Ok(single_eval(plain_field(value.SqlReal(0.0), value.NoAffinity)))
+}
+
 proc eval_query_expr(expr: ast.Expr, environment: relation.Env, runtime: SourceRuntime) -> Result[subquery.QEval, failure.DbError] {
   match expr {
     ast.RowValue(items) => {
@@ -3768,7 +4240,12 @@ proc eval_query_expr(expr: ast.Expr, environment: relation.Env, runtime: SourceR
     },
     else => {},
   }
-  if !subquery.contains_marker(expr) {
+  match fts_call_kind(expr) {
+    FtsCallMatch => { return eval_fts_match_call(expr, environment, runtime) },
+    FtsCallBm25 => { return eval_fts_bm25_call(expr, environment, runtime) },
+    FtsCallNone => {},
+  }
+  if !subquery.contains_marker(expr) and !expr_has_fts_call(expr) {
     let operand = rel_expr.evaluate(expr, environment, dispatch_function, no_subquery)?
     return Ok(single_eval(operand_to_qfield(operand)))
   }
@@ -3903,13 +4380,13 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
 }
 
 proc evaluate_compiled_constant(ctx: CompileContext, expr: ast.Expr, subs_in: List[SubqueryEntry]) -> Result[value.Value, failure.DbError] {
-  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [], working_row: null)
+  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [], working_row: null, fts: null)
   let env = relation.Env(scopes: [empty_scope()], rows: [[]], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
   evaluate_expr_scalar(expr, env, runtime)
 }
 
 pure runtime_of(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?) -> SourceRuntime {
-  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows, working_row: working_row)
+  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows, working_row: working_row, fts: plan.fts)
 }
 
 pure plan_env(scopes: List[relation.Scope], split_rows: List[List[value.Value]], parameters: List[value.Value], runtime: SourceRuntime) -> relation.Env {
@@ -4170,7 +4647,15 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
       yield empty
     },
     PlanTable(info) => {
-      if info.seek_rowid != null {
+      if info.table.root_page == 0 {
+        let items = fts_write.content_rows(runtime.snapshot, info.table.name, runtime.limits)?
+        for item in items {
+          if info.seek_rowid != null and item.rowid != (info.seek_rowid ?? 0) { continue }
+          var source_values = item.values
+          source_values += [value.SqlInt(item.rowid)]
+          yield source_values
+        }
+      } else if info.seek_rowid != null {
         let target = info.seek_rowid ?? 0
         let found = table_tree.seek(runtime.snapshot, info.table.root_page, target, runtime.max_payload)?
         if found != null {
