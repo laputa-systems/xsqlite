@@ -350,28 +350,29 @@ measure_corpus() {
         }
     ' "$base/run-manifest.tsv"
     pids=""
+    shard_count=0
+    mkdir -p "$base/done"
     for ids in "$base"/ids/shard-*.ids; do
         [ -s "$ids" ] || continue
         shard=$(basename "$ids" .ids)
+        shard_count=$((shard_count + 1))
         (
             set --
             while IFS= read -r id; do
                 set -- "$@" --select "$id"
             done < "$ids"
-            exec .work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms "$CAP_MS" --out "$base/parts/$shard.tsv" "$@" > "$base/logs/$shard.log" 2>&1
+            .work/tools/xsh dev/conformance/run.xsh --driver native --memory --file-timeout-ms "$CAP_MS" --out "$base/parts/$shard.tsv" "$@" > "$base/logs/$shard.log" 2>&1
+            st=$?
+            : > "$base/done/$shard.done"
+            exit "$st"
         ) &
         pids="$pids $!"
     done
     while :; do
-        alive=0
-        for pid in $pids; do
-            if kill -0 "$pid" 2>/dev/null; then
-                alive=1
-            fi
-        done
+        done_count=$(ls "$base/done" 2>/dev/null | wc -l | tr -d ' ')
         rows=$(cat "$base"/parts/*.tsv 2>/dev/null | grep -c '^slt:' || true)
-        printf '%s corpus progress rows=%s shards_alive=%s\n' "$(date -u +%H:%M:%SZ)" "$rows" "$alive" >> "$PROGRESS"
-        [ "$alive" -eq 0 ] && break
+        printf '%s corpus progress rows=%s done_shards=%s/%s\n' "$(date -u +%H:%M:%SZ)" "$rows" "$done_count" "$shard_count" >> "$PROGRESS"
+        [ "$done_count" -ge "$shard_count" ] && break
         sleep 60
     done
     wait
