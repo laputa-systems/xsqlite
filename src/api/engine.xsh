@@ -1,5 +1,6 @@
-##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
+##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE and DDL dispatch, autocommit, explicit transactions and nested savepoints over retained snapshots, VACUUM INTO for file and memory connections, plain VACUUM compaction on file connections, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
 
+use src.api.backup as backup
 use src.api.pragma as pragma
 use src.catalog.catalog
 use src.catalog.change
@@ -8,12 +9,15 @@ use src.contracts.ast
 use src.contracts.connection as conn
 use src.contracts.failure
 use src.contracts.page as cpage
+use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
 use src.rel.dml.conflict as dml_conflict
 use src.rel.dml.foreign_key
 use src.rel.dml.update_delete as dml_update_delete
+use src.rel.expr as rel_expr
+use src.rel.functions.scalar as scalar_fn
 use src.rel.query.core as query
 use src.storage.space
 
@@ -32,6 +36,55 @@ proc empty_execution(connection: conn.Connection) -> conn.Execution {
 
 pure unsupported(feature: Str) -> failure.DbError {
   failure.DbError.Unsupported(feature: feature, message: "unsupported: " + feature)
+}
+
+proc vacuum_function(name: Str, args: List[relation.Operand], facts: relation.Facts) -> Result[value.Value?, failure.DbError] {
+  scalar_fn.call(name, args, facts)
+}
+
+proc vacuum_no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
+  let _ = select
+  let _ = outer
+  let _ = row_limit
+  Err(unsupported("VACUUM INTO subquery"))
+}
+
+proc evaluate_vacuum_target(connection: conn.Connection, into: ast.Expr, parameters: List[value.Value]) -> Result[Path, failure.DbError] {
+  let environment = relation.Env(scopes: [], rows: [], parameters: parameters, facts: relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: 0), limits: connection.limits)
+  let operand = rel_expr.evaluate(into, environment, vacuum_function, vacuum_no_subquery)?
+  backup.target_path(operand.value)
+}
+
+proc run_vacuum(connection: conn.Connection, vacuum: ast.Vacuum, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  if vacuum.schema != null {
+    let schema_name = ascii_fold(vacuum.schema ?? "")
+    if schema_name != "main" {
+      return Err(failure.DbError.Unsupported(feature: "VACUUM schema", message: "unsupported: VACUUM schema " + schema_name))
+    }
+  }
+  if vacuum.into != null {
+    let into = vacuum.into ?? ast.Literal(value.SqlNull)
+    let target = evaluate_vacuum_target(connection, into, parameters)?
+    backup.vacuum_into(connection, target)?
+    return Ok(empty_execution(connection))
+  }
+  let path_check: Path? = connection.snapshot.path
+  if path_check == null {
+    return Err(unsupported("VACUUM"))
+  }
+  if connection.state != transaction.AutoCommit {
+    return Err(failure.DbError.Sql(message: "cannot VACUUM from within a transaction"))
+  }
+  let _ = write_check(connection)?
+  let original_path = path_check
+  let compacted = backup.compact_snapshot(connection.snapshot, connection.limits)?
+  let original = connection.snapshot
+  let next_snapshot = cpage.Snapshot(path: original_path, base: original.base, format: compacted.format, page_count: compacted.page_count, overlay: compacted.overlay, frames: {}, wal_path: original.wal_path)
+  let loaded = catalog.load(next_snapshot, connection.limits)?
+  var next = connection
+  next.snapshot = next_snapshot
+  next.schema = loaded
+  Ok(empty_execution(next))
 }
 
 ## Opens an in-memory database with an empty schema for the given open mode.
@@ -227,7 +280,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       next.pragmas = pragma.encode(run_value.state.settings)
       Ok(conn.Execution(connection: next, cursor: run_value.cursor))
     },
-    ast.RunVacuum(_) => Err(unsupported("VACUUM"))
+    ast.RunVacuum(vacuum) => run_vacuum(connection, vacuum, parameters)
   }
 }
 
