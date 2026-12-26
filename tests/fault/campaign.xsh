@@ -1578,9 +1578,20 @@ proc run_sigkill_checks(exe: Path, script: Path, dir: Path) -> Result[KillStats]
   Ok(stats)
 }
 
-cli main(seeds: Int = DEFAULT_SEEDS) {
+proc main() {
+  let seed_text = env.get_or("CR_SEEDS", "")?
+  var seeds = DEFAULT_SEEDS
+  if seed_text != "" {
+    match seed_text.parse_int() {
+      Ok(value) => { seeds = value },
+      Err(_) => {
+        eprint f"campaign: CR_SEEDS must be an integer: {seed_text}"
+        exit 2
+      },
+    }
+  }
   if seeds < 1 or seeds > 64 {
-    eprint f"campaign: --seeds must be between 1 and 64: {seeds}"
+    eprint f"campaign: CR_SEEDS must be between 1 and 64: {seeds}"
     exit 2
   }
   let child_mode = env.get_or("CR_CHILD", "")?
