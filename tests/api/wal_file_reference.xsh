@@ -562,6 +562,169 @@ proc check_journal_mode_switches(dir: Path, stats_in: Stats) -> Result[Stats] {
   Ok(stats)
 }
 
+proc file_size(path: Path) -> Result[Int] {
+  let present = path.exists() ?? false
+  if !present { return Ok(0) }
+  let data = path.read_bytes()?
+  Ok(data.len())
+}
+
+proc check_fresh_wal_switch(dir: Path, stats_in: Stats) -> Result[Stats] {
+  var stats = note_case(stats_in)
+  let nonexistent = dir / "fresh_nonexistent.db"
+  clean_db(nonexistent)
+  stats = check_bool(stats, "fresh.nonexistent.path_absent", nonexistent.exists() ?? true, false)
+  var db = file.open(nonexistent, conn.OpenCreate, limits())?
+  stats = check_int(stats, "fresh.nonexistent.size_before", 0, file_size(nonexistent)?)
+  let to_wal = must_sql(db, "PRAGMA journal_mode = WAL", [])?
+  db = to_wal.db
+  let to_wal_step = to_wal.result?
+  stats = check_text(stats, "fresh.nonexistent.text", "wal", row_text(to_wal_step, 0, 0))
+  stats = check_text(stats, "fresh.nonexistent.columns", "journal_mode", if to_wal_step.columns.len() == 1 { to_wal_step.columns[0] } else { "<columns>" })
+  stats = check_bool(stats, "fresh.nonexistent.journal", db.connection.journal == transaction.WalJournal, true)
+  let written_size = file_size(nonexistent)?
+  stats = check_bool(stats, "fresh.nonexistent.size_at_least_page", written_size >= 4096, true)
+  let written_header = header_versions(nonexistent)?
+  stats = check_int(stats, "fresh.nonexistent.header.read", 2, written_header.read)
+  stats = check_int(stats, "fresh.nonexistent.header.write", 2, written_header.write)
+  stats = check_int(stats, "fresh.nonexistent.header.pages", 1, written_header.page_count)
+  {
+    let sq = sqlite_open_ro(nonexistent)?
+    stats = sqlite_facts(stats, "fresh.nonexistent.sqlite", sq)?
+    let mode_rows = sqlite_query_rows(sq, "PRAGMA journal_mode", [])?
+    stats = check_rows(stats, "fresh.nonexistent.sqlite_mode", [[value.SqlText(bytes.from_text("wal"))]], mode_rows)
+    let _ = sq.close()?
+  }
+  let mode_after = must_sql(db, "PRAGMA journal_mode", [])?
+  db = mode_after.db
+  stats = check_text(stats, "fresh.nonexistent.mode_after", "wal", row_text(mode_after.result?, 0, 0))
+  var trial = must_sql(db, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", [])?
+  db = trial.db
+  trial = must_sql(db, "INSERT INTO t VALUES(1, 'one')", [])?
+  db = trial.db
+  trial = must_sql(db, "SELECT id, v FROM t ORDER BY id", [])?
+  db = trial.db
+  stats = check_rows(stats, "fresh.nonexistent.select", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], trial.result?.rows)
+  let mode_after_ddl = must_sql(db, "PRAGMA journal_mode", [])?
+  db = mode_after_ddl.db
+  stats = check_text(stats, "fresh.nonexistent.mode_after_ddl", "wal", row_text(mode_after_ddl.result?, 0, 0))
+  {
+    let sq = sqlite_open_ro(nonexistent)?
+    let rows = sqlite_query_rows(sq, "SELECT id, v FROM t ORDER BY id", [])?
+    stats = check_rows(stats, "fresh.nonexistent.sqlite_rows", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], rows)
+    let integrity = sqlite_query_rows(sq, "PRAGMA integrity_check", [])?
+    stats = check_rows(stats, "fresh.nonexistent.sqlite_integrity", [[value.SqlText(bytes.from_text("ok"))]], integrity)
+    let _ = sq.close()?
+  }
+  let _ = file.close(db)?
+  let closed = sqlite_summary(nonexistent)?
+  stats = check_text(stats, "fresh.nonexistent.closed_integrity", "ok", closed.integrity)
+  stats = check_int(stats, "fresh.nonexistent.closed_count", 1, closed.count)
+
+  let zero_file = dir / "fresh_zero_length.db"
+  clean_db(zero_file)
+  zero_file.write(b"")?
+  stats = check_int(stats, "fresh.zero_length.size_before", 0, file_size(zero_file)?)
+  var zero_db = file.open(zero_file, conn.OpenReadWrite, limits())?
+  let zero_wal = must_sql(zero_db, "PRAGMA journal_mode = WAL", [])?
+  zero_db = zero_wal.db
+  let zero_step = zero_wal.result?
+  stats = check_text(stats, "fresh.zero_length.text", "wal", row_text(zero_step, 0, 0))
+  stats = check_bool(stats, "fresh.zero_length.journal", zero_db.connection.journal == transaction.WalJournal, true)
+  stats = check_bool(stats, "fresh.zero_length.size_at_least_page", file_size(zero_file)? >= 4096, true)
+  let zero_header = header_versions(zero_file)?
+  stats = check_int(stats, "fresh.zero_length.header.read", 2, zero_header.read)
+  stats = check_int(stats, "fresh.zero_length.header.write", 2, zero_header.write)
+  {
+    let sq = sqlite_open_ro(zero_file)?
+    stats = sqlite_facts(stats, "fresh.zero_length.sqlite", sq)?
+    let _ = sq.close()?
+  }
+  let zero_trial = must_sql(zero_db, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", [])?
+  zero_db = zero_trial.db
+  let zero_insert = must_sql(zero_db, "INSERT INTO t VALUES(1, 'one')", [])?
+  zero_db = zero_insert.db
+  let zero_select = must_sql(zero_db, "SELECT id, v FROM t ORDER BY id", [])?
+  zero_db = zero_select.db
+  stats = check_rows(stats, "fresh.zero_length.select", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], zero_select.result?.rows)
+  let zero_mode = must_sql(zero_db, "PRAGMA journal_mode", [])?
+  zero_db = zero_mode.db
+  stats = check_text(stats, "fresh.zero_length.mode_after", "wal", row_text(zero_mode.result?, 0, 0))
+  {
+    let sq = sqlite_open_ro(zero_file)?
+    let rows = sqlite_query_rows(sq, "SELECT id, v FROM t ORDER BY id", [])?
+    stats = check_rows(stats, "fresh.zero_length.sqlite_rows", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], rows)
+    let _ = sq.close()?
+  }
+  let _ = file.close(zero_db)?
+
+  let sized_file = dir / "fresh_page_size.db"
+  clean_db(sized_file)
+  var sized_db = file.open(sized_file, conn.OpenCreate, limits())?
+  let sized_refusal = run_sql(sized_db, "PRAGMA page_size = 1024", [])?
+  sized_db = sized_refusal.db
+  match sized_refusal.result {
+    Ok(_) => { stats = note_bool(stats, "fresh.page_size.refused", false, "error", "ok") },
+    Err(error) => {
+      stats = check_text(stats, "fresh.page_size.feature", "PRAGMA page_size", error_feature(error))
+      stats = note_bool(stats, "fresh.page_size.message_named", error_text(error).find("page_size") != null, "page_size", error_text(error))
+      stats.refusals += 1
+    }
+  }
+  stats = check_bool(stats, "fresh.page_size.journal_unchanged", sized_db.connection.journal == transaction.DeleteJournal, true)
+  stats = check_int(stats, "fresh.page_size.file_still_empty", 0, file_size(sized_file)?)
+  let sized_fk = must_sql(sized_db, "PRAGMA foreign_keys = ON", [])?
+  sized_db = sized_fk.db
+  let sized_busy = must_sql(sized_db, "PRAGMA busy_timeout = 5000", [])?
+  sized_db = sized_busy.db
+  let sized_wal = must_sql(sized_db, "PRAGMA journal_mode = WAL", [])?
+  sized_db = sized_wal.db
+  let sized_step = sized_wal.result?
+  stats = check_text(stats, "fresh.page_size.text", "wal", row_text(sized_step, 0, 0))
+  stats = check_bool(stats, "fresh.page_size.journal", sized_db.connection.journal == transaction.WalJournal, true)
+  stats = check_bool(stats, "fresh.page_size.size_at_least_page", file_size(sized_file)? >= 4096, true)
+  let sized_header = header_versions(sized_file)?
+  stats = check_int(stats, "fresh.page_size.header.read", 2, sized_header.read)
+  stats = check_int(stats, "fresh.page_size.header.write", 2, sized_header.write)
+  {
+    let sq = sqlite_open_ro(sized_file)?
+    stats = sqlite_facts(stats, "fresh.page_size.sqlite", sq)?
+    let _ = sq.close()?
+  }
+  let sized_create = must_sql(sized_db, "CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT)", [])?
+  sized_db = sized_create.db
+  let sized_insert = must_sql(sized_db, "INSERT INTO t VALUES(1, 'one')", [])?
+  sized_db = sized_insert.db
+  let sized_select = must_sql(sized_db, "SELECT id, v FROM t ORDER BY id", [])?
+  sized_db = sized_select.db
+  stats = check_rows(stats, "fresh.page_size.select", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], sized_select.result?.rows)
+  let sized_mode = must_sql(sized_db, "PRAGMA journal_mode", [])?
+  sized_db = sized_mode.db
+  stats = check_text(stats, "fresh.page_size.mode_after", "wal", row_text(sized_mode.result?, 0, 0))
+  {
+    let sq = sqlite_open_ro(sized_file)?
+    let rows = sqlite_query_rows(sq, "SELECT id, v FROM t ORDER BY id", [])?
+    stats = check_rows(stats, "fresh.page_size.sqlite_rows", [[value.SqlInt(1), value.SqlText(bytes.from_text("one"))]], rows)
+    let _ = sq.close()?
+  }
+  let _ = file.close(sized_db)?
+
+  let ro_file = dir / "fresh_zero_length_ro.db"
+  clean_db(ro_file)
+  ro_file.write(b"")?
+  let ro = file.open(ro_file, conn.OpenReadOnly, limits())?
+  let ro_trial = run_sql(ro, "PRAGMA journal_mode = WAL", [])?
+  match ro_trial.result {
+    Ok(_) => { stats = note_bool(stats, "fresh.readonly.refused", false, "error", "ok") },
+    Err(error) => { stats = expect_db_error(stats, "fresh.readonly", error, 8, "attempt to write a readonly database") }
+  }
+  let ro_mode = must_sql(ro_trial.db, "PRAGMA journal_mode", [])?
+  stats = check_text(stats, "fresh.readonly.mode_after", "delete", row_text(ro_mode.result?, 0, 0))
+  stats = check_int(stats, "fresh.readonly.file_unchanged", 0, file_size(ro_file)?)
+  let _ = file.close(ro_mode.db)?
+  Ok(stats)
+}
+
 proc check_checkpoints(dir: Path, stats_in: Stats) -> Result[Stats] {
   var stats = note_case(stats_in)
   let path = dir / "checkpoints.db"
@@ -1254,6 +1417,7 @@ proc main() {
   var stats = zero_stats()
   stats = check_wal_roundtrip(dir, stats)?
   stats = check_journal_mode_switches(dir, stats)?
+  stats = check_fresh_wal_switch(dir, stats)?
   stats = check_checkpoints(dir, stats)?
   stats = check_autocheckpoint(dir, stats)?
   stats = check_reader_snapshots(dir, stats)?
