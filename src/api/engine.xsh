@@ -412,10 +412,7 @@ proc rewrite_routed(connection: conn.Connection, parsed: ast.Parsed) -> Result[R
     return Ok(RouteTarget(connection: connection, parsed: parsed, attached_seq: 0, attached_name: ""))
   }
   if attached_names.len() == 0 {
-    let target = if has_main { "main" } else { "__xsqlite_no_schema__" }
-    let plain = schema_route.rewrite_statement(parsed.statement, target)
-    let next_parsed = ast.Parsed(statement: plain.statement, text: parsed.text, parameter_names: parsed.parameter_names, tail: parsed.tail)
-    return Ok(RouteTarget(connection: connection, parsed: next_parsed, attached_seq: 0, attached_name: ""))
+    return Ok(RouteTarget(connection: connection, parsed: parsed, attached_seq: 0, attached_name: ""))
   }
   if has_main or attached_names.len() > 1 {
     return Err(failure.DbError.Unsupported(feature: "attached schema", message: "a statement may not reference more than one database"))

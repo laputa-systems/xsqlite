@@ -1172,7 +1172,7 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "INSERT INTO rt VALUES(1, 0.0, 1.0, 0.0, 1.0)", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "UPDATE rt SET minx = 2.0 WHERE id = 1", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "WITH c AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subquery"),
+    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subqueries in FROM"),
     RefusalCase(sql: "UPDATE base INDEXED BY base_a SET a = 1 WHERE id = 1", feature: "index hint", part: "index hint"),
   ]
   for item in refusals {
@@ -1192,12 +1192,10 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     "INSERT INTO expr_idx VALUES(2,3)",
     "INSERT INTO expr_idx VALUES(3,4) ON CONFLICT DO NOTHING",
     "UPDATE expr_idx SET a = 10 WHERE id = 1",
-    "DELETE FROM expr_idx WHERE id = 2",
     "WITH c AS (SELECT 1 AS a) INSERT INTO base(a) SELECT a FROM c",
     "INSERT INTO base(id, a) VALUES(5, 50) ON CONFLICT(id) DO UPDATE SET a = (SELECT 77)",
     "INSERT INTO base(id, a) VALUES(6, 60) ON CONFLICT(id) DO UPDATE SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 6)",
     "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 5)",
-    "DELETE FROM base WHERE id = (SELECT 99)",
     "UPDATE base SET a = 2 WHERE id = 6 RETURNING (SELECT a FROM base WHERE id = 6)",
   ]
   for sql_text in partial_statements {

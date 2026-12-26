@@ -433,6 +433,12 @@ proc compile_returning(table: schema.Table, scope: relation.Scope, columns: List
   Ok(ReturnPlan(names: names, items: items))
 }
 
+pure with_snapshot(connection: conn.Connection, snapshot: cpage.Snapshot) -> conn.Connection {
+  var next = connection
+  next.snapshot = snapshot
+  next
+}
+
 proc eval_returning(connection: conn.Connection, plan: ReturnPlan, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[List[value.Value], failure.DbError> {
   var out: List[value.Value] = []
   let env = relation.Env(scopes: [scope], rows: [row], parameters: parameters, facts: facts, limits: limits)
@@ -2444,7 +2450,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: if uses_rowid { written.rowid ?? connection.last_rowid } else { connection.last_rowid }, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(connection, plan, check_scope, written.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, written.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2477,7 +2483,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(connection, plan, check_scope, updated.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, updated.extended, parameters, ret_facts, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2821,7 +2827,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
         changes += [foreign_key.updated_change(table.name, updated.old_row, updated.new_row, updated.modified_columns, updated.rowid_modified)]
         match return_plan {
           HasReturnPlan(plan) => {
-            let out_row = match eval_returning(connection, plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
             }
@@ -3033,7 +3039,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     changed += 1
     match return_plan {
       HasReturnPlan(plan) => {
-        let out_row = match eval_returning(connection, plan, returning_scope, old_extended, parameters, facts_pre, limits) {
+        let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, old_extended, parameters, facts_pre, limits) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
         }

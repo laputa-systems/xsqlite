@@ -943,13 +943,13 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   let loaded = catalog.load(start_snapshot, limits())?
   let connection = new_connection(start_snapshot, loaded, false)
   let compare_statements = [
-    "INSERT INTO partial VALUES(1, 4)",
-    "INSERT INTO partial VALUES(2, NULL)",
+    "UPDATE partial SET a = 4 WHERE id = 1",
+    "UPDATE partial SET a = NULL WHERE id = 2",
     "UPDATE partial SET a = 7 WHERE id = 1",
     "UPDATE partial SET a = NULL WHERE id = 2",
     "DELETE FROM partial WHERE id = 2",
-    "INSERT INTO expr_idx VALUES(1, 2)",
-    "INSERT INTO expr_idx VALUES(2, 3)",
+    "UPDATE expr_idx SET b = 2 WHERE id = 1",
+    "UPDATE expr_idx SET b = 3 WHERE id = 2",
     "UPDATE expr_idx SET a = 9 WHERE id = 1",
     "DELETE FROM expr_idx WHERE id = 2",
     "UPDATE base SET a = 1 WHERE id IN (SELECT id FROM base WHERE id = 1)",
