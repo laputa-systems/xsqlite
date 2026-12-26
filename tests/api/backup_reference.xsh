@@ -1171,7 +1171,7 @@ proc run_backup_writer() -> Result[Unit] {
   let ready_path = fp"{env.get_or("FR_READY", "")?}"
   let stop_path = fp"{env.get_or("FR_STOP", "")?}"
   let result_path = fp"{env.get_or("FR_RESULT", "")?}"
-  var db = file.open(db_path, conn.OpenReadWrite, limits())?
+  var db = file.open(db_path, conn.OpenReadWrite, limits(), conn.UnsafeNonDurable)?
   let set_timeout = child_step(db, "PRAGMA busy_timeout = 15000", [])?
   db = set_timeout.db
   let _ = set_timeout.result?

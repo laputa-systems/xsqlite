@@ -225,7 +225,7 @@ is-null	18	boxes,laputa,stats	yes	required	covered	tests/packs/query_select.test
 join	27	laputa,stats	yes	required	covered	tests/packs/query_join.test	used by laputa,stats; used by a consumer not listed here	-
 journal-mode-delete	1		yes	required	covered	tests/api/wal_file_reference.xsh,tests/api/file_reference.xsh	used by a consumer not listed here	-
 journal-mode-memory	0		no	excluded	excluded	-	zero uses; unsafe journal mode refused (roadmap)	-
-journal-mode-off	0		no	required	blocker	BLOCKER	set by syncthing bulk migration mode and smolvm auxiliary queue	file layer refuses journal modes other than DELETE and WAL (src/api/file.xsh); in-memory pragma roundtrip returns memory and does not exercise OFF; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+journal-mode-off	0		no	required	covered	tests/api/unsafe_mode_reference.xsh	set by syncthing bulk migration mode and smolvm auxiliary queue	covered under the explicit UnsafeNonDurable profile opt-in with a direct no-journal commit; default file connections refuse journal_mode=OFF by name before any change; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
 journal-mode-persist	0		no	excluded	excluded	-	zero uses; unsupported journal mode must be refused before mutation	-
 journal-mode-truncate	0		no	excluded	excluded	-	zero uses; unsupported journal mode must be refused before mutation	-
 journal-mode-wal	7	boxes,laputa,stats	yes	required	covered	tests/api/wal_file_reference.xsh,tests/io/wal_write_reference.xsh	WAL is used by every named consumer with a schema; required by roadmap after rollback journal	-
@@ -289,7 +289,7 @@ pragma-integrity-check-query	0		no	conditional	conditional	-	zero uses of standa
 pragma-journal-mode	10	boxes,laputa,stats	yes	required	covered	tests/api/pragma_reference.xsh,tests/api/wal_file_reference.xsh,tests/packs/schema_pragma.test	used by boxes,laputa,stats; used by a consumer not listed here	-
 pragma-journal-mode-delete	1		yes	required	covered	tests/api/wal_file_reference.xsh	used by a consumer not listed here	-
 pragma-journal-mode-memory	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
-pragma-journal-mode-off	0		no	required	blocker	BLOCKER	set by syncthing bulk migration mode and smolvm auxiliary queue	file layer refuses journal modes other than DELETE and WAL (src/api/file.xsh); no test sets OFF on a file database; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
+pragma-journal-mode-off	0		no	required	covered	tests/api/unsafe_mode_reference.xsh	set by syncthing bulk migration mode and smolvm auxiliary queue	covered on file databases under the explicit UnsafeNonDurable profile opt-in: PRAGMA journal_mode = OFF returns off with no -journal sidecar and default durable connections refuse it; flagged: required with zero static uses and unlisted_use=no; reason records runtime or roadmap basis
 pragma-journal-mode-persist	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
 pragma-journal-mode-query	0		yes	required	covered	tests/api/wal_file_reference.xsh,tests/packs/schema_pragma.test	journal_mode is read to verify WAL after enabling; used at runtime by a consumer not listed here	-
 pragma-journal-mode-truncate	0		no	excluded	excluded	-	zero uses; journal mode set refused	-
