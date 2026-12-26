@@ -1,10 +1,10 @@
-# family	owner	disposition	reason
-sql-public	F	required	expand pinned sqllogictest and SQLite public cases at C0
-typed-values	F	required	API reference and exact storage class/error parity
-file-interop	F	required	bidirectional SQLite and integrity checks
-fault-recovery	F	required	journal/WAL deterministic crash and process tests
-consumer-replay	F	required	pinned synthetic fleet traces
-native-controls	F	required	no delegation and dishonest-pass controls
-fts-json-extra	F	conditional	census must resolve feature and case applicability
-sqlite-internal-c-api	F	conditional	audit public Tcl tests case by case
-postgres-sync-vector	F	excluded	explicit product non-goals
+# family	owner	disposition	reason	tests
+sql-public	F	required	pinned sqllogictest corpus and SQL packs for the admitted SQL surface	conformance/cases.tsv,tests/packs/*.test,tests/rel/query/*_reference.xsh,tests/rel/dml/*_reference.xsh,tests/rel/functions/*_reference.xsh,tests/rel/expr_reference.xsh,tests/catalog/*_reference.xsh,tests/sql/*.xsh
+typed-values	F	required	API reference and exact storage class/error parity	tests/api/engine_reference.xsh,tests/cli/protocol.xsh,tests/rel/value/*.xsh,tests/storage/record.xsh
+file-interop	F	required	bidirectional SQLite and integrity checks	tests/api/file_reference.xsh,tests/api/wal_file_reference.xsh,tests/api/backup_reference.xsh,tests/io/*.xsh,tests/storage/*.xsh
+fault-recovery	F	required	journal/WAL deterministic crash and process tests	tests/fault/campaign.xsh,tests/fault/wal_campaign.xsh,tests/io/journal_reference.xsh,tests/io/journal_format_reference.xsh,tests/io/wal_crash_reference.xsh
+consumer-replay	F	required	pinned synthetic fleet traces	dev/replay/run.xsh,dev/inventory/replay/*.sql
+native-controls	F	required	no delegation and dishonest-pass controls	tests/conformance/run.sh,tests/controls/run.sh,dev/conformance/purity.xsh
+fts-json-extra	F	conditional	required FTS5 and JSON subsets admitted in tests/packs; other FTS5 options, JSONB and extra JSON functions stay conditional	tests/packs/fts_match.test,tests/packs/fts_write.test,tests/packs/function_json.test,tests/fts/*.xsh,tests/rel/functions/json_reference.xsh
+sqlite-internal-c-api	F	conditional	public SQLite Tcl tests are not in the frozen denominator; case-by-case audit stays conditional	tests/controls/run.sh,tests/cli/protocol.xsh
+postgres-sync-vector	F	excluded	explicit product non-goals	-
