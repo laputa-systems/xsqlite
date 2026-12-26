@@ -1722,6 +1722,44 @@ proc run_sigkill_checks(exe: Path, script: Path, dir: Path) -> Result[KillStats]
   Ok(stats)
 }
 
+proc run_pending_control(templates: List[Template], dir: Path) -> Result[CampaignStats] {
+  let tx = TxSpec(statements: [StmtSpec(sql: "INSERT INTO t VALUES(?, ?, ?)", params: [value.SqlInt(9100), value.SqlText(bytes.from_text("pending")), value.SqlBlob(bytes.zero(16)?)])])
+  let baseline = run_timeline(template_for(templates, 512), [tx], [], model.Plan(seed: 77, chaos: false, injections: []), transaction.SyncFull, 77)?
+  if baseline.unexpected != "" { return Err(failure.DbError.Misuse(message: "pending control baseline failed: " + baseline.unexpected)) }
+  let steps = candidate_steps(baseline.store, baseline.ranges, "commit", "")
+  var sync_indices: List[Int] = []
+  var index = 0
+  while index < steps.len() {
+    let step = steps[index]
+    for entry in model.trace(baseline.store) {
+      if entry.step == step and entry.operation == model.OpSync {
+        sync_indices += [index]
+      }
+    }
+    index += 1
+  }
+  if sync_indices.len() == 0 {
+    return Err(failure.DbError.Misuse(message: "pending control found no commit sync step"))
+  }
+  var stats = CampaignStats(seeds: 0, trials: 0, comparisons: 0, negative_controls: 0, commit_trials: 0, checkpoint_trials: 0, recovery_trials: 0)
+  var pending = 0
+  for sync_index in sync_indices {
+    let scenario = Scenario(seed: 77, plan_seed: 77, page_size: 512, sync_name: "full", chaos: false, phase: "commit", checkpoint_mode: "", txs: [tx], checkpoints: [], crash_ordinal: sync_index, fault_name: "after")
+    let outcome = evaluate_scenario(templates, scenario, false, false, dir)?
+    if !outcome.ok {
+      return Err(failure.DbError.Misuse(message: "pending control honest sync crash failed: " + outcome.kind + " " + outcome.reason))
+    }
+    stats.trials += 1
+    stats.comparisons += outcome.compared
+    if outcome.kind == "pending" { pending += 1 }
+  }
+  if pending == 0 {
+    return Err(failure.DbError.Misuse(message: "pending control observed no complete pending commit after a WAL sync crash"))
+  }
+  print f"pending_control: sync_boundaries={sync_indices.len()} pending_recovered={pending} comparisons={stats.comparisons}"
+  Ok(stats)
+}
+
 proc main(...argv: List[Str]) {
   let seed_text = env.get_or("WC_SEEDS", "")?
   var seeds = DEFAULT_SEEDS
@@ -1779,6 +1817,8 @@ proc main(...argv: List[Str]) {
   let control = run_negative_control(templates, dir)?
   stats.comparisons += control.comparisons
   stats.negative_controls += control.negative_controls
+  let pending_control = run_pending_control(templates, dir)?
+  stats.comparisons += pending_control.comparisons
   var index = 0
   while index < seeds {
     let seed = 9101 + index
