@@ -707,7 +707,6 @@ pure validate_check_expr(expr: ast.Expr, columns: List[schema.Column]) -> Result
 }
 
 const NON_DETERMINISTIC_FUNCTIONS: List[Str] = ["random", "randomblob"]
-const NON_DETERMINISTIC_DATE_FUNCTIONS: List[Str] = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
 
 pure in_list(names: List[Str], name: Str) -> Bool {
   for item in names {
@@ -723,12 +722,6 @@ pure index_function_error(name: Str, context: Str, is_where: Bool) -> Result[Uni
       return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
     }
     return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
-  }
-  if in_list(NON_DETERMINISTIC_DATE_FUNCTIONS, lower) {
-    if is_where {
-      return Err(failure.DbError.Sql(message: f"non-deterministic functions prohibited in {context}"))
-    }
-    return Err(failure.DbError.Sql(message: f"non-deterministic use of {lower}() in an index"))
   }
   Ok(())
 }

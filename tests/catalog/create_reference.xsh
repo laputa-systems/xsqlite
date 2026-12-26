@@ -416,7 +416,8 @@ proc run_index_fill(dir: Path, page_size: Int, stats: Stats) -> Result[Stats] {
     "CREATE INDEX ix_t_expr ON t(lower(b))",
     "CREATE INDEX ix_t_expr_part ON t(a + 1) WHERE b IS NOT NULL",
     "CREATE UNIQUE INDEX ix_u_part ON u(b) WHERE a IS NOT NULL",
-    "CREATE UNIQUE INDEX ix_w_expr ON w(v * 2) WHERE v IS NOT NULL",
+    "CREATE INDEX ix_w_expr ON w(v * 2) WHERE v IS NOT NULL",
+    "CREATE UNIQUE INDEX ix_w_expr_u ON w(lower(k))",
   ]
   for sql_text in index_statements {
     let _ = oracle_db.execute(sql_text)?
@@ -618,7 +619,6 @@ proc run_negative(dir: Path, stats: Stats) -> Result[Stats] {
     "CREATE INDEX idx_part_param ON t(a) WHERE a = ?",
     "CREATE INDEX idx_expr_param ON t(a + ?)",
     "CREATE INDEX idx_part_nd ON t(a) WHERE random() > 0",
-    "CREATE INDEX idx_expr_nd ON t(date('now'))",
     "CREATE INDEX idx_part_agg ON t(a) WHERE count(*) > 0",
     "CREATE INDEX idx_expr_agg ON t(count(*))",
     "CREATE INDEX idx_expr_fn ON t(nosuchfn(a))",

@@ -73,6 +73,126 @@ proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Res
   Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported"))
 }
 
+const TIME_FUNCTIONS: List[Str] = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
+
+pure is_time_call(name: Str) -> Bool {
+  let lower = ascii_fold(name)
+  for item in TIME_FUNCTIONS {
+    if item == lower { return true }
+  }
+  false
+}
+
+pure time_value_arg(call: ast.FunctionCall) -> ast.Expr? {
+  let lower = ascii_fold(call.name)
+  let wanted = if lower == "strftime" { 1 } else { 0 }
+  if call.args.len() <= wanted { return null }
+  let picked: ast.Expr? = call.args[wanted]
+  picked
+}
+
+pure is_now_literal(expr: ast.Expr) -> Bool {
+  match expr {
+    ast.Literal(value.SqlText(data)) => ascii_fold(data.decode_lossy()) == "now",
+    else => false,
+  }
+}
+
+pure nondeterministic_time_call(expr: ast.Expr) -> Str? {
+  match expr {
+    ast.Function(call) => {
+      if is_time_call(call.name) {
+        let arg_opt = time_value_arg(call)
+        if arg_opt == null { return ascii_fold(call.name) }
+        let arg = arg_opt ?? ast.Literal(value.SqlNull)
+        if is_now_literal(arg) { return ascii_fold(call.name) }
+      }
+      for arg in call.args {
+        let found = nondeterministic_time_call(arg)
+        if found != null { return found }
+      }
+      for term in call.order_by {
+        let found = nondeterministic_time_call(term.expr)
+        if found != null { return found }
+      }
+      if call.filter != null {
+        let filter = call.filter ?? ast.Literal(value.SqlNull)
+        let found = nondeterministic_time_call(filter)
+        if found != null { return found }
+      }
+      null
+    },
+    ast.Unary(_, inner) => nondeterministic_time_call(inner),
+    ast.Binary(_, left, right) => {
+      let left_found = nondeterministic_time_call(left)
+      if left_found != null { return left_found }
+      nondeterministic_time_call(right)
+    },
+    ast.Pattern(test) => {
+      let subject_found = nondeterministic_time_call(test.subject)
+      if subject_found != null { return subject_found }
+      let pattern_found = nondeterministic_time_call(test.pattern)
+      if pattern_found != null { return pattern_found }
+      if test.escape != null { return nondeterministic_time_call(test.escape ?? ast.Literal(value.SqlNull)) }
+      null
+    },
+    ast.Between(range) => {
+      let subject_found = nondeterministic_time_call(range.subject)
+      if subject_found != null { return subject_found }
+      let low_found = nondeterministic_time_call(range.low)
+      if low_found != null { return low_found }
+      nondeterministic_time_call(range.high)
+    },
+    ast.In(test) => {
+      let subject_found = nondeterministic_time_call(test.subject)
+      if subject_found != null { return subject_found }
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            let found = nondeterministic_time_call(item)
+            if found != null { return found }
+          }
+          null
+        },
+        else => null,
+      }
+    },
+    ast.Collate(inner, _) => nondeterministic_time_call(inner),
+    ast.Cast(inner, _) => nondeterministic_time_call(inner),
+    ast.Case(node) => {
+      if node.subject != null {
+        let subject_found = nondeterministic_time_call(node.subject ?? ast.Literal(value.SqlNull))
+        if subject_found != null { return subject_found }
+      }
+      for arm in node.arms {
+        let condition_found = nondeterministic_time_call(arm.condition)
+        if condition_found != null { return condition_found }
+        let result_found = nondeterministic_time_call(arm.result)
+        if result_found != null { return result_found }
+      }
+      if node.otherwise != null { return nondeterministic_time_call(node.otherwise ?? ast.Literal(value.SqlNull)) }
+      null
+    },
+    ast.RowValue(items) => {
+      for item in items {
+        let found = nondeterministic_time_call(item)
+        if found != null { return found }
+      }
+      null
+    },
+    else => null,
+  }
+}
+
+pure guard_index_expr(expr: ast.Expr) -> Result[Unit, failure.DbError] {
+  let found = nondeterministic_time_call(expr)
+  if found != null {
+    let label = found ?? ""
+    return Err(failure.DbError.Sql(message: f"non-deterministic use of {label}() in an index"))
+  }
+  Ok(())
+}
+
 ## Evaluates an expression over one row of a table, with the row's columns and implicit rowid in scope.
 export proc eval_row_expr(table: schema.Table, source_name: Str, values: List[value.Value], rowid: Int?, expr: ast.Expr, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[relation.Operand, failure.DbError] {
   let scope = table_scope(table, source_name)
@@ -85,7 +205,9 @@ export proc eval_row_expr(table: schema.Table, source_name: Str, values: List[va
 export proc index_applies(table: schema.Table, index: schema.Index, values: List[value.Value], rowid: Int?, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[Bool, failure.DbError] {
   let filter = index.filter
   if filter == null { return Ok(true) }
-  let operand = eval_row_expr(table, table.name, values, rowid, filter ?? ast.Literal(value.SqlNull), parameters, facts, limits)?
+  let actual = filter ?? ast.Literal(value.SqlNull)
+  guard_index_expr(actual)?
+  let operand = eval_row_expr(table, table.name, values, rowid, actual, parameters, facts, limits)?
   Ok(arithmetic.truth_of(operand.value) == value.IsTrue)
 }
 
@@ -94,6 +216,7 @@ export proc index_key_values(table: schema.Table, index: schema.Index, values: L
   var out: List[value.Value] = []
   for key in index.keys {
     if key.column == null {
+      guard_index_expr(key.expr)?
       let operand = eval_row_expr(table, table.name, values, rowid, key.expr, parameters, facts, limits)?
       out += [operand.value]
     } else {
