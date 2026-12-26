@@ -1,4 +1,4 @@
-##! Conflict resolution for INSERT, UPDATE and DELETE over a snapshot: statement and constraint ON CONFLICT algorithms (ROLLBACK, ABORT, FAIL, IGNORE, REPLACE), REPLACE row selection and deletion, NOT NULL replacement by default values, upsert targets, DO NOTHING and DO UPDATE with WHERE and excluded, and BEFORE, AFTER and INSTEAD OF trigger programs with WHEN, NEW, OLD, RAISE, changes and last rowid scoping, recursive triggers off and limits.trigger_depth. A failed statement fails with the connection it leaves behind so FAIL partial changes and ROLLBACK transaction rollback stay readable; validation failures and unsupported features fail before any change.
+##! Conflict resolution for INSERT, UPDATE and DELETE over a snapshot: statement and constraint ON CONFLICT algorithms (ROLLBACK, ABORT, FAIL, IGNORE, REPLACE), REPLACE row selection and deletion, NOT NULL replacement by default values, upsert targets, DO NOTHING and DO UPDATE with WHERE and excluded, and BEFORE, AFTER and INSTEAD OF trigger programs with WHEN, NEW, OLD, RAISE, changes and last rowid scoping, recursive triggers per PRAGMA recursive_triggers and limits.trigger_depth. A failed statement fails with the connection it leaves behind so FAIL partial changes and ROLLBACK transaction rollback stay readable; validation failures and unsupported features fail before any change.
 
 use src.api.pragma as pragma
 use src.catalog.catalog
@@ -3009,7 +3009,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -3328,7 +3328,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -3516,7 +3516,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: matches.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
