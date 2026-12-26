@@ -79,8 +79,8 @@ scope-blockers	E	unsafe-modes,replay-full	landed	src/contracts/ast.xsh,src/contr
 qualification	F	scope-freeze,linux,replay,crash,backup,fts-write,select-cte,select-window,foreign-keys,fn-json,fn-date,ddl-change,wal-engine,wal-crash,replay-full,engine-review-fixes,unsafe-modes,scope-blockers	landed	Makefile,dev/qualify/,dev/linux/,conformance/receipts/,conformance/qualification.tsv,docs/roadmap.md,docs/qualification.md	xsh dev/qualify/check.xsh
 qualify-full	E	qualification	active	conformance/receipts/,conformance/qualification.tsv,dev/qualify/,docs/roadmap.md,docs/qualification.md	xsh dev/qualify/check.xsh
 dml-debt	E	qualification	active	src/rel/dml/,tests/rel/dml/	sh dev/conformance/pack.sh both write_conflict write_foreign_key write_trigger write_update_delete
-schema-fn-debt	E	qualification	active	src/rel/functions/,src/catalog/,tests/rel/functions/,tests/catalog/	sh dev/conformance/pack.sh both function_date function_scalar schema_alter_drop schema_create
-corpus-debt	E	qualification	active	src/contracts/ast.xsh,src/sql/parser.xsh,src/api/engine.xsh,src/rel/query/,tests/sql/,tests/rel/query/,tests/api/engine_reference.xsh	xsh dev/conformance/run.xsh --driver native --memory --select slt:evidence/slt_lang_reindex --select slt:evidence/slt_lang_createview --out .work/tmp/corpus-debt.tsv
+schema-fn-debt	E	qualification	active	src/rel/functions/,tests/rel/functions/,tests/catalog/	sh dev/conformance/pack.sh both function_date function_scalar schema_alter_drop schema_create
+corpus-debt	E	qualification	active	src/contracts/ast.xsh,src/sql/parser.xsh,src/api/engine.xsh,src/rel/query/,tests/sql/,tests/rel/query/,tests/api/engine_reference.xsh,src/catalog/create.xsh,src/catalog/change.xsh,src/api/file.xsh,tests/cli/protocol.xsh	xsh dev/conformance/run.xsh --driver native --memory --select slt:evidence/slt_lang_reindex --select slt:evidence/slt_lang_createview --out .work/tmp/corpus-debt.tsv && xsh tests/cli/protocol.xsh
 perf-baseline	coordinator	qualification	pending	bench/	make qualify
 perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
 adoption	coordinator	perf-hill	pending	docs/adoption.md	make qualify
