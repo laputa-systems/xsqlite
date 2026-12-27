@@ -1,10 +1,11 @@
-##! Rowid table B-tree writer. Every operation returns the next snapshot: insert adds or replaces a row, delete removes one, create_root allocates an empty table root and clear empties a tree and frees its pages. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root. Overflow chains are allocated and freed with the row that owns them. Split and delete keep table interior keys equal to the largest rowid in their left child and leave no interior page without cells.
+##! Rowid table B-tree writer. Every operation returns the next snapshot: insert adds or replaces a row, delete removes one, create_root allocates an empty table root and clear empties a tree and frees its pages. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root. Overflow chains are allocated and freed with the row that owns them. Split and delete keep table interior keys equal to the largest rowid in their left child and leave no interior page without cells. Insert and delete decode page headers and the cells their binary search touches, validating local rowid order and parent bounds on the path; the structure walks validate every page.
 
 use src.contracts.failure
 use src.contracts.page as page
 use src.contracts.transaction
 use src.storage.codec.page as pagecodec
 use src.storage.space
+use src.storage.tree.fast_page
 use src.storage.tree.page_image
 use src.storage.tree.source
 use src.storage.tree.types as tree
@@ -85,71 +86,132 @@ export proc clear(snapshot: page.Snapshot, root: Int, limits: transaction.Limits
   write_page(current, root, content, limits)
 }
 
+proc check_table_local(number: Int, before: Int?, after: Int?) -> Result[Unit, failure.DbError] {
+  let before_opt = before
+  let after_opt = after
+  if before_opt != null and after_opt != null {
+    let left = before_opt ?? 0
+    let right = after_opt ?? 0
+    if right <= left {
+      return Err(failure.DbError.Corrupt(page: number, message: "table leaf rowids are not strictly increasing"))
+    }
+  }
+  Ok(())
+}
+
 proc insert_into(snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"table tree depth exceeds {tree.max_depth()}"))
   }
-  let decoded = read_decoded(snapshot, number)?
-  match decoded.kind {
-    pagecodec.LeafTable => insert_leaf(decoded, snapshot, number, rowid, record, limits)
-    pagecodec.InteriorTable => insert_interior(decoded, snapshot, number, rowid, record, depth, limits)
+  let raw = fast_page.read(snapshot, number)?
+  match raw.kind {
+    pagecodec.LeafTable => insert_leaf(raw, snapshot, number, rowid, record, limits)
+    pagecodec.InteriorTable => insert_interior(raw, snapshot, number, rowid, record, depth, limits)
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not a table b-tree page"))
   }
 }
 
-proc insert_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let cells = leaf_cells_of(decoded.cells, number)?
-  check_leaf_order(cells, number)?
-  var found = false
-  var position = cells.len()
-  for i in range(cells.len()) {
-    if !found and cells[i].rowid >= rowid {
-      found = true
-      position = i
-    }
+proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
+  let n = raw.offsets.len()
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let candidate = fast_page.table_leaf_rowid(raw, mid)?
+    if candidate < rowid { lo = mid + 1 } else { hi = mid }
   }
-  let replacing = position < cells.len() and cells[position].rowid == rowid
+  let position = lo
+  let replacing = position < n and fast_page.table_leaf_rowid(raw, position)? == rowid
+  var before: Int? = null
+  var after: Int? = null
+  if position > 0 and position < n {
+    before = fast_page.table_leaf_rowid(raw, position - 1)?
+    after = fast_page.table_leaf_rowid(raw, position)?
+  } else if position >= n and n > 1 {
+    before = fast_page.table_leaf_rowid(raw, n - 2)?
+    after = fast_page.table_leaf_rowid(raw, n - 1)?
+  } else if position == 0 and n > 1 {
+    before = fast_page.table_leaf_rowid(raw, 0)?
+    after = fast_page.table_leaf_rowid(raw, 1)?
+  }
+  check_table_local(number, before, after)?
   var current = snapshot
   if replacing {
-    let old = cells[position]
+    let old = fast_page.table_leaf_cell(raw, position)?
     if old.overflow_page != null {
       current = free_overflow(current, old.overflow_page ?? 0, limits)?
     }
   }
   let made = make_leaf_cell(current, rowid, record, limits)?
   current = made.snapshot
+  let prefix = fast_page.header_prefix(current, number)?
+  let encoded_opt = fast_page.encode_table_leaf_updated(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position, replacing, rowid, made.cell.payload_size, made.cell.local_payload, made.cell.overflow_page)?
+  if encoded_opt != null {
+    let encoded = encoded_opt ?? b""
+    let next = space.put_page(current, number, encoded, limits)?
+    return Ok(InsertDone(snapshot: next, has_split: false, split_left: 0, split_right: 0, split_key: 0))
+  }
   var updated: List[pagecodec.TableLeafCell] = []
-  for i in range(cells.len()) {
+  for i in range(n) {
     if i == position {
       updated += [made.cell]
       if !replacing {
-        updated += [cells[i]]
+        updated += [fast_page.table_leaf_cell(raw, i)?]
       }
     } else {
-      updated += [cells[i]]
+      updated += [fast_page.table_leaf_cell(raw, i)?]
     }
   }
-  if position == cells.len() {
+  if position == n {
     updated += [made.cell]
   }
   write_leaf_or_split(current, number, updated, limits)
 }
 
-proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let cells = interior_cells_of(decoded.cells, number)?
-  check_interior_order(cells, number)?
-  let n = cells.len()
-  let right = decoded.right_child ?? 0
+proc check_table_interior_local(number: Int, before: Int?, after: Int?) -> Result[Unit, failure.DbError] {
+  let before_opt = before
+  let after_opt = after
+  if before_opt != null and after_opt != null {
+    let left = before_opt ?? 0
+    let right = after_opt ?? 0
+    if right <= left {
+      return Err(failure.DbError.Corrupt(page: number, message: "table interior keys are not strictly increasing"))
+    }
+  }
+  Ok(())
+}
+
+proc insert_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
+  let n = raw.offsets.len()
+  let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))
   }
-  var j = n
-  for i in range(n) {
-    if j == n and cells[i].key >= rowid {
-      j = i
-    }
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let key = (fast_page.table_interior_cell(raw, mid)?).key
+    if key < rowid { lo = mid + 1 } else { hi = mid }
   }
-  let child = if j < n { cells[j].left_child } else { right }
+  let j = lo
+  var before: Int? = null
+  var after: Int? = null
+  if j > 0 and j < n {
+    before = (fast_page.table_interior_cell(raw, j - 1)?).key
+    after = (fast_page.table_interior_cell(raw, j)?).key
+  } else if j >= n and n > 1 {
+    before = (fast_page.table_interior_cell(raw, n - 2)?).key
+    after = (fast_page.table_interior_cell(raw, n - 1)?).key
+  } else if j == 0 and n > 1 {
+    before = (fast_page.table_interior_cell(raw, 0)?).key
+    after = (fast_page.table_interior_cell(raw, 1)?).key
+  }
+  check_table_interior_local(number, before, after)?
+  var child = right
+  if j < n {
+    child = (fast_page.table_interior_cell(raw, j)?).left_child
+  }
   let done = insert_into(snapshot, child, rowid, record, depth + 1, limits)?
   if !done.has_split {
     return Ok(InsertDone(snapshot: done.snapshot, has_split: false, split_left: 0, split_right: 0, split_key: 0))
@@ -160,14 +222,14 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     for i in range(n) {
       if i == j {
         updated += [pagecodec.TableInteriorCell(left_child: done.split_left, key: done.split_key)]
-        updated += [pagecodec.TableInteriorCell(left_child: done.split_right, key: cells[j].key)]
+        updated += [pagecodec.TableInteriorCell(left_child: done.split_right, key: (fast_page.table_interior_cell(raw, i)?).key)]
       } else {
-        updated += [cells[i]]
+        updated += [fast_page.table_interior_cell(raw, i)?]
       }
     }
   } else {
     for i in range(n) {
-      updated += [cells[i]]
+      updated += [fast_page.table_interior_cell(raw, i)?]
     }
     updated += [pagecodec.TableInteriorCell(left_child: done.split_left, key: done.split_key)]
     new_right = done.split_right
@@ -249,36 +311,77 @@ proc delete_from(snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"table tree depth exceeds {tree.max_depth()}"))
   }
-  let decoded = read_decoded(snapshot, number)?
-  match decoded.kind {
-    pagecodec.LeafTable => delete_leaf(decoded, snapshot, number, rowid, is_root, limits)
-    pagecodec.InteriorTable => delete_interior(decoded, snapshot, number, rowid, depth, limits)
+  let raw = fast_page.read(snapshot, number)?
+  match raw.kind {
+    pagecodec.LeafTable => delete_leaf_fast(raw, snapshot, number, rowid, is_root, limits)
+    pagecodec.InteriorTable => {
+      let decoded = read_decoded(snapshot, number)?
+      delete_interior(decoded, snapshot, number, rowid, depth, limits)
+    },
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not a table b-tree page"))
   }
 }
 
-proc delete_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let cells = leaf_cells_of(decoded.cells, number)?
-  check_leaf_order(cells, number)?
-  var index = -1
-  for i in range(cells.len()) {
-    if cells[i].rowid == rowid {
-      index = i
+proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
+  let n = raw.offsets.len()
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let candidate = fast_page.table_leaf_rowid(raw, mid)?
+    if candidate < rowid { lo = mid + 1 } else { hi = mid }
+  }
+  let position = lo
+  var found = false
+  if position < n {
+    found = fast_page.table_leaf_rowid(raw, position)? == rowid
+  }
+  if n > 1 {
+    var before_index = 0
+    var after_index = 1
+    if position > 0 and position < n {
+      before_index = position - 1
+      after_index = position
+    } else if position >= n {
+      before_index = n - 2
+      after_index = n - 1
+    }
+    let left_rowid = fast_page.table_leaf_rowid(raw, before_index)?
+    let right_rowid = fast_page.table_leaf_rowid(raw, after_index)?
+    if right_rowid <= left_rowid {
+      return Err(failure.DbError.Corrupt(page: number, message: "table leaf rowids are not strictly increasing"))
     }
   }
-  if index < 0 {
+  if !found {
     return Ok(DeleteStep(snapshot: snapshot, removed: false, kind: Unchanged, adopt: 0, max_changed: false, max_after: 0))
   }
+  let old = fast_page.table_leaf_cell(raw, position)?
   var current = snapshot
-  let old = cells[index]
   if old.overflow_page != null {
     current = free_overflow(current, old.overflow_page ?? 0, limits)?
   }
+  if n == 1 and !is_root {
+    return Ok(DeleteStep(snapshot: current, removed: true, kind: Gone, adopt: 0, max_changed: true, max_after: 0))
+  }
+  var max_changed = false
+  var max_after = 0
+  if n > 1 {
+    let new_last = if position == n - 1 { fast_page.table_leaf_rowid(raw, n - 2)? } else { fast_page.table_leaf_rowid(raw, n - 1)? }
+    let old_last = if position == n - 1 { rowid } else { fast_page.table_leaf_rowid(raw, n - 1)? }
+    max_after = new_last
+    max_changed = new_last != old_last
+  }
+  let prefix = fast_page.header_prefix(current, number)?
+  let encoded_opt = fast_page.encode_table_leaf_removed(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position)?
+  if encoded_opt != null {
+    let encoded = encoded_opt ?? b""
+    let written = space.put_page(current, number, encoded, limits)?
+    if n == 1 { return Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: true, max_after: 0)) }
+    return Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: max_changed, max_after: max_after))
+  }
   var remaining: List[pagecodec.TableLeafCell] = []
-  for i in range(cells.len()) {
-    if i != index {
-      remaining += [cells[i]]
-    }
+  for i in range(n) {
+    if i != position { remaining += [fast_page.table_leaf_cell(raw, i)?] }
   }
   if remaining.len() == 0 and !is_root {
     return Ok(DeleteStep(snapshot: current, removed: true, kind: Gone, adopt: 0, max_changed: true, max_after: 0))
@@ -287,9 +390,7 @@ proc delete_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: 
   if remaining.len() == 0 {
     return Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: true, max_after: 0))
   }
-  let last = remaining[remaining.len() - 1]
-  let old_last = cells[cells.len() - 1]
-  Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: last.rowid != old_last.rowid, max_after: last.rowid))
+  return Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: max_changed, max_after: max_after))
 }
 
 proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, rowid: Int, depth: Int, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
@@ -564,19 +665,6 @@ proc interior_cells_of(cells: List[pagecodec.Cell], number: Int) -> Result[List[
     }
   }
   Ok(out)
-}
-
-proc check_leaf_order(cells: List[pagecodec.TableLeafCell], number: Int) -> Result[Unit, failure.DbError] {
-  var has_prev = false
-  var prev = 0
-  for cell in cells {
-    if has_prev and cell.rowid <= prev {
-      return Err(failure.DbError.Corrupt(page: number, message: "table leaf rowids are not strictly increasing"))
-    }
-    prev = cell.rowid
-    has_prev = true
-  }
-  Ok(())
 }
 
 proc check_interior_order(cells: List[pagecodec.TableInteriorCell], number: Int) -> Result[Unit, failure.DbError] {

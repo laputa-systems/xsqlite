@@ -1,10 +1,11 @@
-##! Index B-tree reader for ordinary indexes and WITHOUT ROWID tables. scan yields decoded key records in index order, forward or backward, including entries stored in interior cells because those are real entries. seek returns the first entry at or after a key prefix using ordering.compare_index with the caller's KeyPart list, honoring DESC and collations; the KeyPart list must cover the complete ordering including tie-breakers such as the rowid appended to an index record. Validation rejects wrong page kinds, depth over 20, path cycles, records shorter than the key parts, unsorted keys, duplicate keys and keys outside exclusive parent bounds with Corrupt naming the page. Records are returned raw; catalog concerns such as column mapping, omitted columns and REAL storage are not interpreted here.
+##! Index B-tree reader for ordinary indexes and WITHOUT ROWID tables. scan yields decoded key records in index order, forward or backward, including entries stored in interior cells because those are real entries. seek returns the first entry at or after a key prefix using ordering.compare_index with the caller's KeyPart list, honoring DESC and collations; the KeyPart list must cover the complete ordering including tie-breakers such as the rowid appended to an index record. scan validates every page it decodes, rejecting wrong page kinds, depth over 20, path cycles, records shorter than the key parts, unsorted or duplicate keys and keys outside exclusive parent bounds with Corrupt naming the page; seek binary-searches the visited pages and validates their kind, depth, path cycles and the records it compares. Records are returned raw; catalog concerns such as column mapping, omitted columns and REAL storage are not interpreted here.
 
 use src.contracts.failure
 use src.contracts.page as page
 use src.contracts.value
 use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
+use src.storage.tree.fast_page
 use src.storage.tree.payload
 use src.storage.tree.record_fast
 use src.storage.tree.source
@@ -401,14 +402,13 @@ pure ascend_candidate(stack: List[SeekFrame]) -> KeyRecord? {
   absent
 }
 
-## Returns the first index entry whose prefix at target.len() compares at or after target with ordering.compare_index, or null when none exists.
+## Returns the first index entry whose prefix at target.len() compares at or after target with ordering.compare_index, or null when none exists. The descent reads page headers and decodes only the cells its binary search visits.
 export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart], target: List[value.Value], max_payload: Int) -> Result[KeyRecord?, failure.DbError] {
   if target.len() > keys.len() {
     return Err(failure.DbError.Mismatch(message: f"key prefix length {target.len()} exceeds {keys.len()} key parts"))
   }
   var stack: List[SeekFrame] = []
   var current = root
-  var bounds = root_bounds()
   loop {
     for frame in stack {
       if frame.page_number == current {
@@ -419,45 +419,58 @@ export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart
     if depth > tree.max_depth() {
       return Err(failure.DbError.Corrupt(page: current, message: f"index tree depth {depth} exceeds {tree.max_depth()}"))
     }
-    let image = source.read_page(snapshot, current)?
-    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
-    let records = decode_page_records(snapshot, decoded, current, keys, bounds, max_payload)?
-    match decoded.kind {
+    let raw = fast_page.read(snapshot, current)?
+    let count = raw.offsets.len()
+    match raw.kind {
       pagecodec.LeafIndex => {
-        for record in records {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          let cell = fast_page.index_leaf_cell(raw, mid)?
+          let record = decode_cell_record(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
           let order = compare_prefix(record, target, keys, current)?
-          if order >= 0 {
-            let found: KeyRecord? = KeyRecord(values: record)
-            return Ok(found)
-          }
+          if order < 0 { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < count {
+          let cell = fast_page.index_leaf_cell(raw, lo)?
+          let found = decode_cell_record(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+          let result: KeyRecord? = KeyRecord(values: found)
+          return Ok(result)
         }
         return Ok(ascend_candidate(stack))
-      }
+      },
       pagecodec.InteriorIndex => {
-        let frame = Frame(page_number: current, data: decoded, records: records, next: 0, bounds: bounds)
-        let count = records.len()
-        var chosen = count
-        var has_candidate = false
-        var candidate: List[value.Value] = no_values()
-        var found = false
-        for i in range(count) {
-          let order = compare_prefix(records[i], target, keys, current)?
-          if !found and order >= 0 {
-            chosen = i
-            has_candidate = true
-            candidate = records[i]
-            found = true
-          }
+        var lo = 0
+        var hi = count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          let cell = fast_page.index_interior_cell(raw, mid)?
+          let record = decode_cell_record(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+          let order = compare_prefix(record, target, keys, current)?
+          if order < 0 { lo = mid + 1 } else { hi = mid }
         }
-        let bounds_next = child_bounds(frame, chosen)
-        let child = child_page(frame, chosen)?
+        let chosen = lo
+        let has_candidate = chosen < count
+        var candidate: List[value.Value] = no_values()
+        if chosen < count {
+          let candidate_cell = fast_page.index_interior_cell(raw, chosen)?
+          candidate = decode_cell_record(snapshot, current, candidate_cell.payload_size, candidate_cell.local_payload, candidate_cell.overflow_page, max_payload)?
+        }
+        let right = raw.right_child ?? 0
+        var child = right
+        if chosen < count {
+          let child_cell = fast_page.index_interior_cell(raw, chosen)?
+          child = child_cell.left_child
+        } else if right <= 0 {
+          return Err(failure.DbError.Corrupt(page: current, message: "interior index page has no right child"))
+        }
         stack += [SeekFrame(page_number: current, has_candidate: has_candidate, candidate: candidate)]
         current = child
-        bounds = bounds_next
-      }
+      },
       else => {
         return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not an index b-tree page"))
-      }
+      },
     }
   }
 }

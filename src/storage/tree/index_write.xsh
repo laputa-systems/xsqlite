@@ -1,4 +1,4 @@
-##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Key validation rejects wrong page kinds, depth over 20, records shorter than the key parts, unsorted or out-of-bound entries and bad overflow chains with Corrupt naming the page. Overflow chains are allocated and freed with the entry that owns them.
+##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Writers validate the path they touch: page kinds, depth over 20, cell pointer bounds, decoded record length and overflow links, local key order around the insertion or removal point and the leaf bounds it crosses, all Corrupt naming the page; the structure walks validate every page. Overflow chains are allocated and freed with the entry that owns them.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -8,6 +8,7 @@ use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
 use src.storage.codec.record
 use src.storage.space
+use src.storage.tree.fast_page
 use src.storage.tree.payload
 use src.storage.tree.page_image
 use src.storage.tree.source
@@ -588,51 +589,143 @@ proc insert_into(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"index tree depth exceeds {tree.max_depth()}"))
   }
-  let decoded = read_decoded(snapshot, number)?
-  match decoded.kind {
-    pagecodec.LeafIndex => insert_leaf(decoded, snapshot, number, keys, values, bounds, limits)
-    pagecodec.InteriorIndex => insert_interior(decoded, snapshot, number, keys, values, bounds, depth, limits)
+  let raw = fast_page.read(snapshot, number)?
+  match raw.kind {
+    pagecodec.LeafIndex => insert_leaf(raw, snapshot, number, keys, values, bounds, limits)
+    pagecodec.InteriorIndex => insert_interior(raw, snapshot, number, keys, values, bounds, depth, limits)
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not an index b-tree page"))
   }
 }
 
-proc insert_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let cells = leaf_cells_of(decoded.cells, number)?
-  let records = leaf_records(snapshot, number, cells, keys, bounds)?
+proc leaf_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
+  let cell = fast_page.index_leaf_cell(raw, index)?
+  decode_cell(snapshot, number, leaf_payload(cell), keys)
+}
+
+proc interior_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
+  let cell = fast_page.index_interior_cell(raw, index)?
+  decode_cell(snapshot, number, interior_payload(cell), keys)
+}
+
+proc check_existing_local(number: Int, keys: List[ordering.KeyPart], bounds: KeyBounds, count: Int, first: List[value.Value]?, last: List[value.Value]?, before: List[value.Value]?, after: List[value.Value]?) -> Result[Unit, failure.DbError] {
+  if count == 0 and (bounds.has_lo or bounds.has_hi) {
+    return Err(failure.DbError.Corrupt(page: number, message: "empty index leaf is not the root"))
+  }
+  let first_opt = first
+  if first_opt != null and bounds.has_lo {
+    let first_record = first_opt ?? []
+    let order = compare_records(first_record, bounds.lo, keys, number)?
+    if order <= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
+    }
+  }
+  let last_opt = last
+  if last_opt != null and bounds.has_hi {
+    let last_record = last_opt ?? []
+    let order = compare_records(last_record, bounds.hi, keys, number)?
+    if order >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
+    }
+  }
+  let before_opt = before
+  let after_opt = after
+  if before_opt != null and after_opt != null {
+    let left_record = before_opt ?? []
+    let right_record = after_opt ?? []
+    let order = compare_records(left_record, right_record, keys, number)?
+    if order >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are not strictly increasing"))
+    }
+  }
+  Ok(())
+}
+
+proc check_page_local(number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, count: Int, first: List[value.Value]?, last: List[value.Value]?, before: List[value.Value]?, after: List[value.Value]?) -> Result[Unit, failure.DbError] {
+  if bounds.has_lo {
+    let order = compare_records(values, bounds.lo, keys, number)?
+    if order <= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
+    }
+  }
+  if bounds.has_hi {
+    let order = compare_records(values, bounds.hi, keys, number)?
+    if order >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
+    }
+  }
+  check_existing_local(number, keys, bounds, count, first, last, before, after)
+}
+
+proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
+  let n = raw.offsets.len()
   var lo = 0
-  var hi = records.len()
+  var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let order = compare_records(records[mid], values, keys, number)?
+    let record = leaf_record_at(snapshot, number, raw, mid, keys)?
+    let order = compare_records(record, values, keys, number)?
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let position = lo
   var equal = false
-  if position < records.len() {
-    equal = compare_records(records[position], values, keys, number)? == 0
+  var position_record: List[value.Value] = []
+  if position < n {
+    let found_record = leaf_record_at(snapshot, number, raw, position, keys)?
+    position_record = found_record
+    equal = compare_records(found_record, values, keys, number)? == 0
   }
+  var first_record: List[value.Value]? = null
+  if bounds.has_lo and n > 0 {
+    if position == 0 and position < n { first_record = position_record } else { first_record = leaf_record_at(snapshot, number, raw, 0, keys)? }
+  }
+  var last_record: List[value.Value]? = null
+  if bounds.has_hi and n > 0 {
+    if position == n - 1 and position < n { last_record = position_record } else { last_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+  }
+  var before_record: List[value.Value]? = null
+  var after_record: List[value.Value]? = null
+  if n > 1 {
+    if position > 0 and position < n {
+      before_record = leaf_record_at(snapshot, number, raw, position - 1, keys)?
+      after_record = position_record
+    } else if position >= n {
+      before_record = leaf_record_at(snapshot, number, raw, n - 2, keys)?
+      if n - 1 == position { after_record = position_record } else { after_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+    } else {
+      before_record = position_record
+      after_record = leaf_record_at(snapshot, number, raw, 1, keys)?
+    }
+  }
+  check_page_local(number, keys, values, bounds, n, first_record, last_record, before_record, after_record)?
   var current = snapshot
-  if equal {
-    let old = cells[position]
-    if old.overflow_page != null {
-      current = free_overflow(current, old.overflow_page ?? 0, limits)?
+  if equal and position < n {
+    let old_cell = fast_page.index_leaf_cell(raw, position)?
+    if old_cell.overflow_page != null {
+      current = free_overflow(current, old_cell.overflow_page ?? 0, limits)?
     }
   }
   let made = make_payload_cell(current, values, limits)?
   let fresh = to_leaf_cell(made.payload)
   current = made.snapshot
+  let prefix = fast_page.header_prefix(current, number)?
+  let encoded_opt = fast_page.encode_index_leaf_updated(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position, equal, made.payload.payload_size, made.payload.local_payload, made.payload.overflow_page)?
+  if encoded_opt != null {
+    let encoded = encoded_opt ?? b""
+    let next = space.put_page(current, number, encoded, limits)?
+    return Ok(InsertDone(snapshot: next, has_split: false, split_left: 0, split_right: 0, promoted: zero_payload()))
+  }
   var updated: List[pagecodec.IndexLeafCell] = []
-  for i in range(cells.len()) {
+  for i in range(n) {
     if i == position {
       updated += [fresh]
       if !equal {
-        updated += [cells[i]]
+        updated += [fast_page.index_leaf_cell(raw, i)?]
       }
     } else {
-      updated += [cells[i]]
+      updated += [fast_page.index_leaf_cell(raw, i)?]
     }
   }
-  if position == cells.len() {
+  if position == n {
     updated += [fresh]
   }
   let written = write_or_split_leaf(current, number, updated, limits)?
@@ -642,39 +735,58 @@ proc insert_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: 
   Ok(InsertDone(snapshot: written.snapshot, has_split: true, split_left: number, split_right: written.split_right, promoted: written.promoted))
 }
 
-proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let cells = interior_cells_of(decoded.cells, number)?
-  let n = cells.len()
-  let right = decoded.right_child ?? 0
+proc insert_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
+  let n = raw.offsets.len()
+  let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
-  let records = interior_records(snapshot, number, cells, keys, bounds)?
   var lo = 0
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let order = compare_records(records[mid], values, keys, number)?
+    let record = interior_record_at(snapshot, number, raw, mid, keys)?
+    let order = compare_records(record, values, keys, number)?
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let j = lo
   var equal = false
   if j < n {
-    equal = compare_records(records[j], values, keys, number)? == 0
+    let found_record = interior_record_at(snapshot, number, raw, j, keys)?
+    equal = compare_records(found_record, values, keys, number)? == 0
   }
+  var first_record: List[value.Value]? = null
+  var last_record: List[value.Value]? = null
+  if n > 0 {
+    first_record = interior_record_at(snapshot, number, raw, 0, keys)?
+    last_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
+  }
+  var before_record: List[value.Value]? = null
+  var after_record: List[value.Value]? = null
+  if j > 0 and j < n {
+    before_record = interior_record_at(snapshot, number, raw, j - 1, keys)?
+    after_record = interior_record_at(snapshot, number, raw, j, keys)?
+  } else if j >= n and n > 1 {
+    before_record = interior_record_at(snapshot, number, raw, n - 2, keys)?
+    after_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
+  } else if j == 0 and n > 1 {
+    before_record = interior_record_at(snapshot, number, raw, 0, keys)?
+    after_record = interior_record_at(snapshot, number, raw, 1, keys)?
+  }
+  check_page_local(number, keys, values, bounds, n, first_record, last_record, before_record, after_record)?
   if equal {
-    let old = cells[j]
+    let old_cell = fast_page.index_interior_cell(raw, j)?
     var current = snapshot
-    if old.overflow_page != null {
-      current = free_overflow(current, old.overflow_page ?? 0, limits)?
+    if old_cell.overflow_page != null {
+      current = free_overflow(current, old_cell.overflow_page ?? 0, limits)?
     }
     let made = make_payload_cell(current, values, limits)?
     var updated: List[pagecodec.IndexInteriorCell] = []
     for i in range(n) {
       if i == j {
-        updated += [to_interior_cell(old.left_child, made.payload)]
+        updated += [to_interior_cell(old_cell.left_child, made.payload)]
       } else {
-        updated += [cells[i]]
+        updated += [fast_page.index_interior_cell(raw, i)?]
       }
     }
     let written = write_or_split_interior(made.snapshot, number, updated, right, limits)?
@@ -683,13 +795,19 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     }
     return Ok(InsertDone(snapshot: written.snapshot, has_split: true, split_left: number, split_right: written.split_right, promoted: written.promoted))
   }
-  let child = if j < n { cells[j].left_child } else { right }
+  var child = right
+  if j < n {
+    let child_cell = fast_page.index_interior_cell(raw, j)?
+    child = child_cell.left_child
+  }
   var child_bounds = bounds
   if j > 0 {
-    child_bounds = KeyBounds(has_lo: true, lo: records[j - 1], has_hi: child_bounds.has_hi, hi: child_bounds.hi)
+    let prev_record = interior_record_at(snapshot, number, raw, j - 1, keys)?
+    child_bounds = KeyBounds(has_lo: true, lo: prev_record, has_hi: child_bounds.has_hi, hi: child_bounds.hi)
   }
   if j < n {
-    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: records[j])
+    let next_record = interior_record_at(snapshot, number, raw, j, keys)?
+    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: next_record)
   }
   let done = insert_into(snapshot, child, keys, values, child_bounds, depth + 1, limits)?
   if !done.has_split {
@@ -704,14 +822,14 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     for i in range(n) {
       if i == j {
         updated += [to_interior_cell(done.split_left, done.promoted)]
-        updated += [to_interior_cell(done.split_right, interior_payload(cells[j]))]
+        updated += [to_interior_cell(done.split_right, interior_payload(fast_page.index_interior_cell(raw, i)?))]
       } else {
-        updated += [cells[i]]
+        updated += [fast_page.index_interior_cell(raw, i)?]
       }
     }
   } else {
     for i in range(n) {
-      updated += [cells[i]]
+      updated += [fast_page.index_interior_cell(raw, i)?]
     }
     updated += [to_interior_cell(done.split_left, done.promoted)]
     new_right = done.split_right
@@ -727,10 +845,13 @@ proc delete_from(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"index tree depth exceeds {tree.max_depth()}"))
   }
-  let decoded = read_decoded(snapshot, number)?
-  match decoded.kind {
-    pagecodec.LeafIndex => delete_leaf(decoded, snapshot, number, keys, values, is_root, bounds, limits)
-    pagecodec.InteriorIndex => delete_interior(decoded, snapshot, number, keys, values, depth, bounds, limits)
+  let raw = fast_page.read(snapshot, number)?
+  match raw.kind {
+    pagecodec.LeafIndex => delete_leaf_fast(raw, snapshot, number, keys, values, is_root, bounds, limits)
+    pagecodec.InteriorIndex => {
+      let decoded = read_decoded(snapshot, number)?
+      delete_interior(decoded, snapshot, number, keys, values, depth, bounds, limits)
+    },
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not an index b-tree page"))
   }
 }
@@ -751,40 +872,67 @@ pure split_step(snapshot: page.Snapshot, split_right: Int, promoted: Payload) ->
   DeleteStep(snapshot: snapshot, removed: true, kind: Content, has_split: true, split_right: split_right, promoted: promoted)
 }
 
-proc delete_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], is_root: Bool, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let cells = leaf_cells_of(decoded.cells, number)?
-  let records = leaf_records(snapshot, number, cells, keys, bounds)?
+proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], is_root: Bool, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
+  let n = raw.offsets.len()
   var lo = 0
-  var hi = records.len()
+  var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let order = compare_records(records[mid], values, keys, number)?
+    let record = leaf_record_at(snapshot, number, raw, mid, keys)?
+    let order = compare_records(record, values, keys, number)?
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
-  var position = -1
-  if lo < records.len() {
-    if compare_records(records[lo], values, keys, number)? == 0 {
-      position = lo
+  let position = lo
+  var found = false
+  var position_record: List[value.Value] = []
+  if position < n {
+    let record = leaf_record_at(snapshot, number, raw, position, keys)?
+    position_record = record
+    found = compare_records(record, values, keys, number)? == 0
+  }
+  var first_record: List[value.Value]? = null
+  if bounds.has_lo and n > 0 {
+    if position == 0 and position < n { first_record = position_record } else { first_record = leaf_record_at(snapshot, number, raw, 0, keys)? }
+  }
+  var last_record: List[value.Value]? = null
+  if bounds.has_hi and n > 0 {
+    if position == n - 1 and position < n { last_record = position_record } else { last_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+  }
+  var before_record: List[value.Value]? = null
+  var after_record: List[value.Value]? = null
+  if n > 1 {
+    if position > 0 and position < n {
+      before_record = leaf_record_at(snapshot, number, raw, position - 1, keys)?
+      after_record = position_record
+    } else if position >= n {
+      before_record = leaf_record_at(snapshot, number, raw, n - 2, keys)?
+      if n - 1 == position { after_record = position_record } else { after_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+    } else {
+      before_record = position_record
+      after_record = leaf_record_at(snapshot, number, raw, 1, keys)?
     }
   }
-  if position < 0 {
-    return Ok(unchanged_step(snapshot))
-  }
-  let old = cells[position]
+  check_existing_local(number, keys, bounds, n, first_record, last_record, before_record, after_record)?
+  if !found { return Ok(unchanged_step(snapshot)) }
+  let old_cell = fast_page.index_leaf_cell(raw, position)?
   var current = snapshot
-  if old.overflow_page != null {
-    current = free_overflow(current, old.overflow_page ?? 0, limits)?
+  if old_cell.overflow_page != null {
+    current = free_overflow(current, old_cell.overflow_page ?? 0, limits)?
+  }
+  let prefix = fast_page.header_prefix(current, number)?
+  let encoded_opt = fast_page.encode_index_leaf_removed(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position)?
+  if encoded_opt != null {
+    let encoded = encoded_opt ?? b""
+    let written = space.put_page(current, number, encoded, limits)?
+    if n == 1 and !is_root { return Ok(gone_step(written)) }
+    return Ok(content_step(written))
   }
   var remaining: List[pagecodec.IndexLeafCell] = []
-  for i in range(cells.len()) {
-    if i != position {
-      remaining += [cells[i]]
-    }
+  for i in range(n) {
+    if i != position { remaining += [fast_page.index_leaf_cell(raw, i)?] }
   }
   let written = write_page(current, number, leaf_page_content(remaining), limits)?
-  if remaining.len() == 0 and !is_root {
-    return Ok(gone_step(written))
-  }
+  if remaining.len() == 0 and !is_root { return Ok(gone_step(written)) }
   Ok(content_step(written))
 }
 

@@ -1,8 +1,9 @@
-##! Rowid table B-tree reader. scan yields TableRow values (rowid and raw record payload) in rowid order, forward or backward, optionally starting at a rowid; seek finds one exact rowid. Each page is read once along the current path and stopping a scan early stops further reads. Validation rejects wrong page kinds, depth over 20, path cycles, unsorted keys, duplicate rowids and keys outside parent bounds with Corrupt naming the page. The record payload is raw: catalog concerns such as INTEGER PRIMARY KEY stored as NULL, columns omitted from short records and REAL values stored as integers are not interpreted here.
+##! Rowid table B-tree reader. scan yields TableRow values (rowid and raw record payload) in rowid order, forward or backward, optionally starting at a rowid; seek finds one exact rowid. Each page is read once along the current path and stopping a scan early stops further reads. scan validates every page it decodes, rejecting wrong page kinds, depth over 20, path cycles, unsorted keys, duplicate rowids and keys outside parent bounds with Corrupt naming the page; seek binary-searches the visited pages and validates their kind, depth, path cycles and cell rowids. The record payload is raw: catalog concerns such as INTEGER PRIMARY KEY stored as NULL, columns omitted from short records and REAL values stored as integers are not interpreted here.
 
 use src.contracts.failure
 use src.contracts.page as page
 use src.storage.codec.page as pagecodec
+use src.storage.tree.fast_page
 use src.storage.tree.payload
 use src.storage.tree.source
 use src.storage.tree.types as tree
@@ -284,11 +285,10 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
   }
 }
 
-## Returns the row with exactly rowid, or null when absent, reading only the root-to-leaf path.
+## Returns the row with exactly rowid, or null when absent, reading the root-to-leaf path and decoding only the cells its binary search visits.
 export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: Int) -> Result[TableRow?, failure.DbError] {
   var path: List[Int] = []
   var current = root
-  var bounds = Bounds(has_lo: false, lo: 0, has_hi: false, hi: 0)
   loop {
     for seen in path {
       if seen == current {
@@ -299,47 +299,49 @@ export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: In
     if depth > tree.max_depth() {
       return Err(failure.DbError.Corrupt(page: current, message: f"table tree depth {depth} exceeds {tree.max_depth()}"))
     }
-    let image = source.read_page(snapshot, current)?
-    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
-    validate_page(decoded, current, bounds)?
-    match decoded.kind {
+    let raw = fast_page.read(snapshot, current)?
+    let count = raw.offsets.len()
+    match raw.kind {
       pagecodec.LeafTable => {
-        for cell in decoded.cells {
-          match cell {
-            pagecodec.TableLeaf(c) => {
-              if c.rowid == rowid {
-                let record = payload.assemble_payload(snapshot, current, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
-                let found: TableRow? = TableRow(rowid: c.rowid, record: record)
-                return Ok(found)
-              }
-            }
-            else => {}
+        var lo = 0
+        var hi = count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          let candidate = fast_page.table_leaf_rowid(raw, mid)?
+          if candidate < rowid { lo = mid + 1 } else { hi = mid }
+        }
+        if lo < count {
+          let cell = fast_page.table_leaf_cell(raw, lo)?
+          if cell.rowid == rowid {
+            let record = payload.assemble_payload(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+            let found: TableRow? = TableRow(rowid: cell.rowid, record: record)
+            return Ok(found)
           }
         }
         let absent: TableRow? = null
         return Ok(absent)
-      }
+      },
       pagecodec.InteriorTable => {
-        let frame = Frame(page_number: current, data: decoded, next: 0, bounds: bounds)
-        let count = decoded.cells.len()
-        var child_index = count
-        var found_key = false
-        for i in range(count) {
-          let key = table_interior_key(decoded.cells[i], current)?
-          if !found_key and key >= rowid {
-            child_index = i
-            found_key = true
-          }
+        var lo = 0
+        var hi = count
+        while lo < hi {
+          let mid = (lo + hi) / 2
+          let cell = fast_page.table_interior_cell(raw, mid)?
+          if cell.key < rowid { lo = mid + 1 } else { hi = mid }
         }
-        let bounds_next = child_bounds(frame, child_index)?
-        let child = child_page(frame, child_index)?
+        var child = raw.right_child ?? 0
+        if lo < count {
+          let cell = fast_page.table_interior_cell(raw, lo)?
+          child = cell.left_child
+        } else if child <= 0 {
+          return Err(failure.DbError.Corrupt(page: current, message: "interior table page has no right child"))
+        }
         path += [current]
         current = child
-        bounds = bounds_next
-      }
+      },
       else => {
         return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not a table b-tree page"))
-      }
+      },
     }
   }
 }
