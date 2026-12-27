@@ -369,6 +369,12 @@ pure md5_values(values: List[Str]) -> Str {
   bytes.from_text(text).md5().hex()
 }
 
+pure detail_with(details: List[Str], message: Str) -> Str {
+  if details.len() == 0 { return message }
+  let sep = " | "
+  clip(f"{message}; {details.join(sep)}", 8000)
+}
+
 pure clip(text: Str, limit: Int) -> Str {
   if text.byte_len() <= limit { return text }
   text.byte_slice(0, limit) + "..."
@@ -753,19 +759,22 @@ proc run_with_handle(handle: ProcessHandle, row: InvRow, records: List[sqllogict
     if let Ok(value) = now_result { now = value }
     if started > 0 and timeout_ms > 0 and (now - started) >= timeout_ms * 1000000 {
       abort_process(handle)
-      return make_eval("timeout", executed, skipped, passed, unsupported, divergent, f"file time exceeded {timeout_ms} ms")
+      let sep = " | "
+      let joined_so_far = details.join(sep)
+      let timeout_detail = if details.len() > 0 { f"file time exceeded {timeout_ms} ms; {joined_so_far}" } else { f"file time exceeded {timeout_ms} ms" }
+      return make_eval("timeout", executed, skipped, passed, unsupported, divergent, clip(timeout_detail, 8000))
     }
     executed += 1
     let sql_hex = bytes.from_text(record.sql).hex()
     let sent = proto_send(handle, f"exec\tmain\t{sql_hex}")
     if let Err(error) = sent {
       abort_process(handle)
-      return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+      return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, detail_with(details, error_message(error)))
     }
     let response_result = read_exec_response(handle, total, output_limit)
     if let Err(error) = response_result {
       abort_process(handle)
-      return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, error_message(error))
+      return make_eval(error_outcome(error), executed, skipped, passed, unsupported, divergent, detail_with(details, error_message(error)))
     }
     var response = ExecResult(errored: false, message: "", extended: 0, column_counts: [], rows: [], total: total)
     if let Ok(value) = response_result { response = value }
