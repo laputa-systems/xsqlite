@@ -14,12 +14,12 @@ pack:schema_alter_drop	211	211
 pack:schema_create	220	220
 pack:schema_pragma	127	127
 pack:schema_transaction	206	206
-pack:write_conflict	211	214
+pack:write_conflict	214	214
 pack:write_constraints	206	206
-pack:write_foreign_key	225	239
+pack:write_foreign_key	239	239
 pack:write_insert	167	167
-pack:write_trigger	161	167
-pack:write_update_delete	150	165
+pack:write_trigger	167	167
+pack:write_update_delete	165	165
 slt:evidence/in1	214	214
 slt:evidence/in2	53	53
 slt:evidence/slt_lang_aggfunc	80	80
