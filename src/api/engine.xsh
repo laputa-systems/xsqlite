@@ -1173,9 +1173,9 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       if connection.foreign_keys and connection.savepoints.len() > 0 {
         let base = connection.savepoints[0]
         let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
-        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, false)?
+        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, pragma.decode(connection.pragmas).defer_foreign_keys)?
       }
-      var next = connection
+      var next = pragma.reset_defer_foreign_keys(connection)
       next.state = transaction.AutoCommit
       next.savepoints = []
       Ok(empty_execution(next))
@@ -1188,7 +1188,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
         return Err(failure.DbError.Misuse(message: "transaction has no base snapshot"))
       }
       let base = connection.savepoints[0]
-      var next = connection
+      var next = pragma.reset_defer_foreign_keys(connection)
       next.snapshot = base.snapshot
       next.schema = base.schema
       next.attached = base.attached
@@ -1239,9 +1239,9 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       if remaining.len() == 0 and connection.foreign_keys {
         let base = connection.savepoints[0]
         let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
-        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, false)?
+        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, pragma.decode(connection.pragmas).defer_foreign_keys)?
       }
-      var next = connection
+      var next = if remaining.len() == 0 { pragma.reset_defer_foreign_keys(connection) } else { connection }
       next.savepoints = remaining
       if next.savepoints.len() == 0 {
         next.state = transaction.AutoCommit
@@ -1461,6 +1461,11 @@ proc route_query(connection: conn.Connection, select: ast.Select) -> Result[Quer
 
 ## Runs one parsed statement and reports the connection state even when it fails mid-way.
 export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
+  let outcome = step_statement(connection, parsed, parameters)
+  finish_autocommit_defer(connection, parsed, outcome)
+}
+
+proc step_statement(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
   let extension_refusal = load_extension_refusal(parsed.statement)
   if extension_refusal != null {
     let cause = extension_refusal ?? unsupported("load_extension")
@@ -1593,6 +1598,288 @@ proc routed_step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
   match dispatch(routed.connection, routed.parsed, parameters) {
     Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, execution.connection, routed.attached_seq), cursor: execution.cursor)),
     Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.attached_name, routed.attached_seq))),
+  }
+}
+
+
+pure runtime_statement_error(cause: failure.DbError) -> Bool {
+  match cause {
+    failure.DbError.Sql {..} => false,
+    failure.DbError.Unsupported {..} => false,
+    failure.DbError.Misuse {..} => false,
+    else => true,
+  }
+}
+
+pure outcome_executed(outcome: Result[conn.Execution, StatementFailure]) -> Bool {
+  match outcome {
+    Ok(_) => true,
+    Err(failed) => match failed {
+      StatementFailure.Failed {connection: _, cause} => runtime_statement_error(cause),
+    },
+  }
+}
+
+pure schema_has_foreign_keys(loaded: schema.Schema) -> Bool {
+  for {key: ignored, value: table} in loaded.tables {
+    if table.body.foreign_keys.len() > 0 { return true }
+    for column in table.columns {
+      if column.definition.references != null { return true }
+    }
+  }
+  false
+}
+
+proc pragma_clears_defer(connection: conn.Connection, item: ast.Pragma) -> Bool {
+  let name = ascii_fold(item.name)
+  if pragma.pragma_reads_database(name) { return true }
+  if name == "auto_vacuum" {
+    return connection.schema.tables.len() == 0 and connection.schema.views.len() == 0 and connection.schema.triggers.len() == 0
+  }
+  if name == "foreign_key_check" { return schema_has_foreign_keys(connection.schema) }
+  false
+}
+
+pure contains_folded(items: List[Str], name: Str) -> Bool {
+  for item in items {
+    if item == name { return true }
+  }
+  false
+}
+
+pure find_schema_cte(tables: List[ast.Cte], name: Str) -> ast.Cte? {
+  for table in tables {
+    if ascii_fold(table.name) == ascii_fold(name) {
+      let found: ast.Cte? = table
+      return found
+    }
+  }
+  null
+}
+
+pure empty_select_ast() -> ast.Select {
+  let core = ast.SelectCore(distinct: false, columns: [], source: null, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: null, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+pure select_reads_database(select: ast.Select) -> Bool {
+  select_reads_in(select, [], [])
+}
+
+pure select_reads_in(select: ast.Select, ctes_in: List[ast.Cte], visiting: List[Str]) -> Bool {
+  var ctes = ctes_in
+  match select.with_clause {
+    null => {},
+    else => {
+      let clause = select.with_clause ?? ast.WithClause(recursive: false, tables: [])
+      ctes = ctes + clause.tables
+    },
+  }
+  if select_body_reads(select.body, ctes, visiting) { return true }
+  for term in select.order_by {
+    if expr_reads_database(term.expr, ctes, visiting) { return true }
+  }
+  if select.limit != null and expr_reads_database(select.limit ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+  select.offset != null and expr_reads_database(select.offset ?? ast.Literal(value.SqlNull), ctes, visiting)
+}
+
+pure select_body_reads(body: ast.SelectBody, ctes: List[ast.Cte], visiting: List[Str]) -> Bool {
+  match body {
+    ast.Core(core) => {
+      if source_reads_database(core.source, ctes, visiting) { return true }
+      for column in core.columns {
+        match column {
+          ast.Output(out) => {
+            if expr_reads_database(out.expr, ctes, visiting) { return true }
+          },
+          else => {},
+        }
+      }
+      if core.filter != null and expr_reads_database(core.filter ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+      for item in core.group_by {
+        if expr_reads_database(item, ctes, visiting) { return true }
+      }
+      if core.having != null and expr_reads_database(core.having ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+      for window in core.windows {
+        if window_spec_reads_database(window.spec, ctes, visiting) { return true }
+      }
+      false
+    },
+    ast.Values(rows) => {
+      for row in rows {
+        for item in row {
+          if expr_reads_database(item, ctes, visiting) { return true }
+        }
+      }
+      false
+    },
+    ast.Compound(_, left, right) => select_body_reads(left, ctes, visiting) or select_body_reads(right, ctes, visiting),
+  }
+}
+
+pure window_bound_reads(bound: ast.FrameBound, ctes: List[ast.Cte], visiting: List[Str]) -> Bool {
+  match bound {
+    ast.Preceding(inner) => expr_reads_database(inner, ctes, visiting),
+    ast.Following(inner) => expr_reads_database(inner, ctes, visiting),
+    else => false,
+  }
+}
+
+pure window_spec_reads_database(spec: ast.WindowSpec, ctes: List[ast.Cte], visiting: List[Str]) -> Bool {
+  for item in spec.partition_by {
+    if expr_reads_database(item, ctes, visiting) { return true }
+  }
+  for term in spec.order_by {
+    if expr_reads_database(term.expr, ctes, visiting) { return true }
+  }
+  if spec.frame != null {
+    let frame = spec.frame ?? ast.Frame(unit: ast.Rows, start: ast.CurrentRow, end: ast.CurrentRow, exclude: ast.ExcludeNoOthers)
+    if window_bound_reads(frame.start, ctes, visiting) { return true }
+    if window_bound_reads(frame.end, ctes, visiting) { return true }
+  }
+  false
+}
+
+pure source_reads_database(source: ast.Source?, ctes: List[ast.Cte], visiting: List[Str]) -> Bool {
+  if source == null { return false }
+  let actual = source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+  match actual {
+    ast.FromTable(ts) => {
+      if ts.table.schema != null { return true }
+      let found = find_schema_cte(ctes, ts.table.name)
+      match found {
+        null => true,
+        else => {
+          let cte = found ?? ast.Cte(name: ts.table.name, columns: [], materialize: ast.MaterializeDefault, body: ast.CteSelect(empty_select_ast()))
+          let folded = ascii_fold(cte.name)
+          if contains_folded(visiting, folded) { return false }
+          let body_select = match cte.body {
+            ast.CteSelect(inner) => inner,
+          }
+          select_reads_in(body_select, ctes, visiting + [folded])
+        },
+      }
+    },
+    ast.FromSelect(ss) => select_reads_in(ss.select, ctes, visiting),
+    ast.FromFunction(_) => true,
+    ast.FromJoin(join) => {
+      if source_reads_database(join.left, ctes, visiting) { return true }
+      if source_reads_database(join.right, ctes, visiting) { return true }
+      if join.on != null and expr_reads_database(join.on ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+      false
+    },
+  }
+}
+
+pure expr_reads_database(expr: ast.Expr, ctes: List[ast.Cte], visiting: List[Str]) -> Bool {
+  match expr {
+    ast.Literal(_) => false,
+    ast.Boolean(_) => false,
+    ast.Parameter(_) => false,
+    ast.Column(_) => false,
+    ast.Unary(_, inner) => expr_reads_database(inner, ctes, visiting),
+    ast.Binary(_, left, right) => expr_reads_database(left, ctes, visiting) or expr_reads_database(right, ctes, visiting),
+    ast.Pattern(test) => expr_reads_database(test.subject, ctes, visiting) or expr_reads_database(test.pattern, ctes, visiting) or (test.escape != null and expr_reads_database(test.escape ?? ast.Literal(value.SqlNull), ctes, visiting)),
+    ast.Between(range) => expr_reads_database(range.subject, ctes, visiting) or expr_reads_database(range.low, ctes, visiting) or expr_reads_database(range.high, ctes, visiting),
+    ast.In(test) => {
+      if expr_reads_database(test.subject, ctes, visiting) { return true }
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            if expr_reads_database(item, ctes, visiting) { return true }
+          }
+          false
+        },
+        ast.InSelect(sub) => select_reads_in(sub, ctes, visiting),
+        ast.InTable(_) => true,
+      }
+    },
+    ast.Collate(inner, _) => expr_reads_database(inner, ctes, visiting),
+    ast.Cast(inner, _) => expr_reads_database(inner, ctes, visiting),
+    ast.Case(node) => {
+      if node.subject != null and expr_reads_database(node.subject ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+      for arm in node.arms {
+        if expr_reads_database(arm.condition, ctes, visiting) { return true }
+        if expr_reads_database(arm.result, ctes, visiting) { return true }
+      }
+      node.otherwise != null and expr_reads_database(node.otherwise ?? ast.Literal(value.SqlNull), ctes, visiting)
+    },
+    ast.Function(call) => {
+      for arg in call.args {
+        if expr_reads_database(arg, ctes, visiting) { return true }
+      }
+      for term in call.order_by {
+        if expr_reads_database(term.expr, ctes, visiting) { return true }
+      }
+      if call.filter != null and expr_reads_database(call.filter ?? ast.Literal(value.SqlNull), ctes, visiting) { return true }
+      match call.over {
+        null => false,
+        else => {
+          let over = call.over ?? ast.WindowName("")
+          match over {
+            ast.WindowName(_) => false,
+            ast.WindowInline(spec) => window_spec_reads_database(spec, ctes, visiting),
+          }
+        },
+      }
+    },
+    ast.Exists(sub) => select_reads_in(sub, ctes, visiting),
+    ast.Scalar(sub) => select_reads_in(sub, ctes, visiting),
+    ast.RowValue(items) => {
+      for item in items {
+        if expr_reads_database(item, ctes, visiting) { return true }
+      }
+      false
+    },
+    ast.Raise(_, payload) => payload != null and expr_reads_database(payload ?? ast.Literal(value.SqlNull), ctes, visiting),
+  }
+}
+
+proc finish_autocommit_defer(connection: conn.Connection, parsed: ast.Parsed, outcome: Result[conn.Execution, StatementFailure]) -> Result[conn.Execution, StatementFailure] {
+  if connection.state != transaction.AutoCommit { return outcome }
+  if !pragma.decode(connection.pragmas).defer_foreign_keys { return outcome }
+  var clear = false
+  match parsed.statement {
+    ast.Begin(_) => {},
+    ast.Savepoint(_) => {},
+    ast.Commit => { clear = true },
+    ast.RollbackAll => { clear = true },
+    ast.RollbackTo(_) => { clear = true },
+    ast.Release(_) => { clear = true },
+    ast.InsertRows(_) => { clear = outcome_executed(outcome) },
+    ast.UpdateRows(_) => { clear = outcome_executed(outcome) },
+    ast.DeleteRows(_) => { clear = outcome_executed(outcome) },
+    ast.MakeTable(_) => { clear = outcome_executed(outcome) },
+    ast.MakeIndex(_) => { clear = outcome_executed(outcome) },
+    ast.MakeView(_) => { clear = outcome_executed(outcome) },
+    ast.MakeTrigger(_) => { clear = outcome_executed(outcome) },
+    ast.MakeVirtual(_) => { clear = outcome_executed(outcome) },
+    ast.Drop(_) => { clear = outcome_executed(outcome) },
+    ast.Alter(_) => { clear = outcome_executed(outcome) },
+    ast.Reindex(_) => { clear = outcome_executed(outcome) },
+    ast.RunVacuum(_) => { clear = outcome_executed(outcome) },
+    ast.Analyze(_) => { clear = outcome_executed(outcome) },
+    ast.Attach(_) => { clear = outcome_executed(outcome) },
+    ast.Detach(_) => { clear = true },
+    ast.Query(select) => {
+      match outcome {
+        Ok(_) => { clear = select_reads_database(select) },
+        Err(_) => {},
+      }
+    },
+    ast.RunPragma(item) => {
+      match outcome {
+        Ok(_) => { clear = pragma_clears_defer(connection, item) },
+        Err(_) => {},
+      }
+    },
+  }
+  if !clear { return outcome }
+  match outcome {
+    Ok(execution) => Ok(conn.Execution(connection: pragma.reset_defer_foreign_keys(execution.connection), cursor: execution.cursor)),
+    Err(failed) => match failed {
+      StatementFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: pragma.reset_defer_foreign_keys(next), cause: cause)),
+    },
   }
 }
 

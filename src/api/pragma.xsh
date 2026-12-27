@@ -1257,6 +1257,12 @@ export pure reset_defer_foreign_keys(connection: conn.Connection) -> conn.Connec
   next
 }
 
+## True when running the named pragma under SQLite's rules reads the database, so an autocommit statement running it clears defer_foreign_keys.
+export pure pragma_reads_database(name_in: Str) -> Bool {
+  let name = ascii_lower(name_in)
+  name in ["application_id", "data_version", "freelist_count", "incremental_vacuum", "index_list", "integrity_check", "journal_mode", "max_page_count", "optimize", "page_count", "quick_check", "schema_version", "table_info", "table_xinfo", "table_list", "user_version", "wal_checkpoint"]
+}
+
 ## Resolves a pragma table-valued function name and its argument values to typed columns and rows; names SQLite does not know return UnknownFunction, known pragma functions the engine lacks return Unsupported.
 export proc table_function(snapshot: cpage.Snapshot, limits: transaction.Limits, name: Str, args: List[value.Value]) -> Result[TableFunctionOutcome, failure.DbError] {
   let lower = ascii_lower(name)
