@@ -8,66 +8,81 @@ use src.contracts.value
 ## Decodes one complete SQLite record into values, reading a stored NaN as NULL.
 export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
   let total = data.len()
-  var header_value = 0
-  var header_next = 0
-  var parsed = false
-  var i = 0
-  while i < 9 and !parsed {
-    if i >= total {
-      return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
-    }
-    let byte = data.byte_at(i) ?? 0
-    if i == 8 {
-      header_value = header_value.word_shl(8).word_or(byte)
-      header_next = i + 1
-      parsed = true
-    } else {
-      header_value = header_value.word_shl(7).word_or(byte.word_and(127))
-      if byte.word_and(128) == 0 {
-        header_next = i + 1
-        parsed = true
-      }
-    }
-    i += 1
-  }
-  if !parsed {
+  if total < 1 {
     return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
   }
-  let header_size = header_value
-  if header_size < header_next or header_size > total {
+  let first_header = data.byte_at(0) ?? 0
+  var header_size = 0
+  var cursor = 0
+  if first_header < 128 {
+    header_size = first_header
+    cursor = 1
+  } else {
+    var header_value = 0
+    var parsed = false
+    var i = 0
+    while i < 9 and !parsed {
+      if i >= total {
+        return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
+      }
+      let byte = data.byte_at(i) ?? 0
+      if i == 8 {
+        header_value = header_value.word_shl(8).word_or(byte)
+        cursor = i + 1
+        parsed = true
+      } else {
+        header_value = header_value.word_shl(7).word_or(byte.word_and(127))
+        if byte.word_and(128) == 0 {
+          cursor = i + 1
+          parsed = true
+        }
+      }
+      i += 1
+    }
+    if !parsed {
+      return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
+    }
+    header_size = header_value
+  }
+  if header_size < cursor or header_size > total {
     return Err(failure.DbError.Corrupt(page: 0, message: "invalid record header size"))
   }
-  var cursor = header_next
   var body_cursor = header_size
   var values: List[value.Value] = []
   while cursor < header_size {
+    let first_serial = data.byte_at(cursor) ?? 0
     var serial = 0
-    var serial_next = 0
-    var serial_done = false
-    var j = 0
-    while j < 9 and !serial_done {
-      let pos = cursor + j
-      if pos >= header_size {
+    if first_serial < 128 {
+      serial = first_serial
+      cursor += 1
+    } else {
+      var serial_value = 0
+      var serial_done = false
+      var j = 0
+      while j < 9 and !serial_done {
+        let pos = cursor + j
+        if pos >= header_size {
+          return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
+        }
+        let byte = data.byte_at(pos) ?? 0
+        if j == 8 {
+          serial_value = serial_value.word_shl(8).word_or(byte)
+          cursor = pos + 1
+          serial_done = true
+        } else {
+          serial_value = serial_value.word_shl(7).word_or(byte.word_and(127))
+          if byte.word_and(128) == 0 {
+            cursor = pos + 1
+            serial_done = true
+          }
+        }
+        j += 1
+      }
+      if !serial_done {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
       }
-      let byte = data.byte_at(pos) ?? 0
-      if j == 8 {
-        serial = serial.word_shl(8).word_or(byte)
-        serial_next = pos + 1
-        serial_done = true
-      } else {
-        serial = serial.word_shl(7).word_or(byte.word_and(127))
-        if byte.word_and(128) == 0 {
-          serial_next = pos + 1
-          serial_done = true
-        }
-      }
-      j += 1
+      serial = serial_value
     }
-    if !serial_done {
-      return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
-    }
-    cursor = serial_next
     if serial < 0 {
       return Err(failure.DbError.Corrupt(page: 0, message: "negative serial type"))
     }
@@ -81,30 +96,38 @@ export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
       if width > total - body_cursor {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
-      var ival = 0
-      var k = 0
-      while k < width {
-        ival = ival.word_shl(8).word_or(data.byte_at(body_cursor + k) ?? 0)
-        k += 1
-      }
-      if width < 8 {
-        let top = data.byte_at(body_cursor) ?? 0
+      if width == 1 or width == 2 or width == 4 or width == 8 {
+        let decoded = match bytes.unpack_signed(data, body_cursor, width, "big") {
+          Ok(number) => number,
+          Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")) },
+        }
+        body_cursor += width
+        values += [value.SqlInt(decoded)]
+      } else {
+        var ival = 0
+        var k = 0
+        var top = 0
+        while k < width {
+          let byte = data.byte_at(body_cursor + k) ?? 0
+          if k == 0 { top = byte }
+          ival = ival.word_shl(8).word_or(byte)
+          k += 1
+        }
         if top.word_and(128) != 0 {
           ival = ival.word_or((0 - 1).word_shl(width * 8))
         }
+        body_cursor += width
+        values += [value.SqlInt(ival)]
       }
-      body_cursor += width
-      values += [value.SqlInt(ival)]
     } else if serial == 7 {
       if 8 > total - body_cursor {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
-      let body = data[body_cursor..body_cursor + 8]
-      body_cursor += 8
-      match bytes.unpack_float(body, offset: 0, format: "binary64", endian: "big") {
+      match bytes.unpack_float(data, body_cursor, "binary64", "big") {
         Ok(number) => { values += [if number != number { value.SqlNull } else { value.SqlReal(number) }] }
         Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "invalid float bits")) },
       }
+      body_cursor += 8
     } else if serial == 8 {
       values += [value.SqlInt(0)]
     } else if serial == 9 {
