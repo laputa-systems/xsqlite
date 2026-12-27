@@ -285,5 +285,3 @@ proc main() {
   print "TRACTABILITY REFERENCE PASSED"
   exit 0
 }
-
-main()
