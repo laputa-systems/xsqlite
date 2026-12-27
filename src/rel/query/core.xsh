@@ -19,6 +19,7 @@ use src.rel.operators.compound as compound_ops
 use src.rel.operators.sort
 use src.rel.operators.window as window_ops
 use src.rel.query.cte as cte
+use src.rel.query.fast_expr
 use src.rel.query.functions as function_dispatch
 use src.rel.query.group as grouping
 use src.rel.query.join as join_layout
@@ -28,7 +29,9 @@ use src.rel.value.affinity
 use src.rel.value.arithmetic
 use src.rel.value.compare as value_compare
 use src.rel.value.number
+use src.storage.codec.ordering
 use src.storage.codec.record
+use src.storage.tree.index as index_tree
 use src.storage.tree.table as table_tree
 use src.storage.tree.types as tree
 
@@ -58,6 +61,7 @@ enum OrderSource { OrderOutput(Int), OrderExpression(ast.Expr) }
 type OrderKeyPlan = {source: OrderSource, collation: value.Collation, direction: sort.Direction, nulls: sort.NullsOrder}
 type EnvSplit = {scopes: List[relation.Scope], groups: List[List[Int]], identity: Bool}
 type FunctionPlan = {name: Str, args: List[ast.Expr], source_name: Str, correlated: Bool}
+type JoinKeyPlan = {left: fast_expr.FExpr, right: fast_expr.FExpr, affinity: value.Affinity, collation: value.Collation}
 type JoinPlan = {
   kind: ast.JoinKind,
   layout: join_layout.JoinLayout,
@@ -71,7 +75,17 @@ type JoinPlan = {
   using_scope: relation.Scope,
   using_expr: ast.Expr?,
   right_correlated: Bool,
+  keys: List[JoinKeyPlan],
 }
+type IndexBucket = List[Int]
+type JoinChain = {base: SourcePlan, steps: List[JoinPlan]}
+type ChainCandidates = {pos: Int, chain: List[Int]}
+type ReorderOperand = {is_column: Bool, leaf: Int, position: Int, affinity: value.Affinity, collation_name: Str?, literal: Int}
+type ReorderPredicate = {left: ReorderOperand, right: ReorderOperand, leaves: List[Int]}
+type ReorderEdge = {left: ReorderOperand, right: ReorderOperand}
+type ReorderKey = {leaf: fast_expr.FExpr, joined: fast_expr.FExpr, affinity: value.Affinity, collation: value.Collation}
+type ReorderStep = {leaf: Int, keys: List[ReorderKey], filters: List[fast_expr.FExpr]}
+type ReorderPlan = {order: List[Int], steps: List[ReorderStep], leaf_filters: List[List[fast_expr.FExpr]], leaf_sources: List[SourcePlan], leaf_count: Int}
 type FtsBinding = {source: Str, table: Str}
 type FtsCachedSearch = {column: Str, expression: Str, search: fts_read.Search, rowids: Map[Bool]}
 type FtsQuery = {binding: FtsBinding, index: fts_read.Index, searches: List[FtsCachedSearch]}
@@ -84,10 +98,23 @@ type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: Li
 type RecursiveBinding = {name: Str, columns: List[ColumnMeta]}
 type RecursiveCtePlan = {columns: List[ColumnMeta], initial: List[QueryPlan], recursive: List[QueryPlan], distinct: Bool, limit: Int, offset: Int}
 type BufferedRow = {keys: List[value.Value], args: List[value.Value]}
-type Runner = {plan: grouping.AggregatePlan, state: aggregate.AggregateState, seen: List[List[value.Value]], pending: List[BufferedRow], best: value.Value, has_best: Bool}
+type Runner = {plan: grouping.AggregatePlan, state: aggregate.AggregateState, seen: Map[Bool], pending: List[BufferedRow], best: value.Value, has_best: Bool}
 type GroupAccum = {keys: List[value.Value], source_row: List[value.Value], row_count: Int, reg_hit: Bool, runners: List[Runner]}
 type StepResult = {group: GroupAccum, buffered: Int}
-type TableSourcePlan = {table: schema.Table, seek_rowid: Int?}
+type ProbeValue = {fast: fast_expr.FExpr, affinity: value.Affinity, allow_null: Bool}
+type IndexProbePlan = {
+  index: schema.Index,
+  key_parts: List[ordering.KeyPart],
+  equality: List[ProbeValue],
+  in_values: List[ProbeValue],
+  has_range: Bool,
+  lower: ProbeValue?,
+  lower_inclusive: Bool,
+  upper: ProbeValue?,
+  upper_inclusive: Bool,
+}
+type ProbeAtom = {kind: Int, column: Int, fast: fast_expr.FExpr, affinity: value.Affinity, collation: value.Collation, inclusive: Bool, items: List[fast_expr.FExpr]}
+type TableSourcePlan = {table: schema.Table, seek_rowid: Int?, probe: IndexProbePlan?, direction: tree.Direction, start_rowid: Int?, end_rowid: Int?}
 enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanSystemTemp, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan), PlanWorking, PlanCteRecursion(RecursiveCtePlan) }
 enum CompoundMember { CompoundRoot(QueryPlan), CompoundNext(ast.CompoundOp, QueryPlan) }
 type BaseTableData = {table: schema.Table}
@@ -95,8 +122,15 @@ type BaseViewData = {inner: QueryPlan}
 enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseSystemTemp, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan), BaseWorking, BaseCteRecursion(RecursiveCtePlan) }
 type CompiledSource = {scope: relation.Scope, display_names: List[Str], needs_unique: List[Bool], has_right_full: Bool, source_name: Str?, base: SourceBase, star_all: List[join_layout.StarEntry], star_sources: List[join_layout.StarSource], subs: List[SubqueryEntry]}
 enum SubqueryKind { SubqueryScalar, SubqueryExists, SubqueryIn }
-enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan) }
-type SubqueryEntry = {columns: List[ColumnMeta], body: SubqueryBody}
+type CorrelatedEntry = {value: value.Value, row_index: Int}
+type CorrelatedRange = {lo: Int, hi: Int}
+type CorrelatedSorted = {values: List[value.Value], rows: List[Int]}
+type CorrelatedAggregate = {name: Str, argc: Int, column: Int?, fast: fast_expr.FExpr, outer_only: Bool, affinity: value.Affinity, collation: value.Collation?, explicit: Bool}
+type CorrelatedTablePlan = {rows: List[List[value.Value]], filter: fast_expr.FExpr, inner_env: EnvSplit, want_count: Bool, conds: List[fast_expr.InnerComparison]?, sorted0: CorrelatedSorted?, outer_depth: Int, agg: CorrelatedAggregate?}
+enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan), CorrelatedTable(CorrelatedTablePlan) }
+type InLeft = {affinity: value.Affinity, collation: Str?, explicit: Bool}
+type InMembership = {affinity: value.Affinity, collation: value.Collation, keys: Map[Bool], has_null: Bool, row_count: Int}
+type SubqueryEntry = {columns: List[ColumnMeta], body: SubqueryBody, membership: InMembership?}
 type SubqueryCall = {entry: SubqueryEntry}
 type SubqueryCallEnvelope = {subquery_call: SubqueryCall}
 type SubqueryCallEnv = {scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subquery_call: SubqueryCall}
@@ -131,6 +165,7 @@ type QueryPlan = {
   result_has_collation: List[Bool],
   compound_members: List[CompoundMember]?,
   fts: FtsQuery?,
+  dropped_order: Bool,
 }
 type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue], ctes: cte.CteScopeRef, cte_stack: List[Str], recursive_binding: RecursiveBinding?, temp: TempScope}
 type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
@@ -138,27 +173,30 @@ type CompiledWindowPass = {pass: window_support.WindowPassPlan, subs: List[Subqu
 type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
 type LimitsCompiled = {limit: Int, offset: Int}
 type StarPart = {columns: List[ColumnMeta], items: List[OutputItem]}
+enum ProjItem { ProjColumn(Int), ProjFast(fast_expr.FExpr), ProjGeneric(ast.Expr), ProjGroupKey(Int) }
+enum KeyItem { KeyOut(Int), KeyFast(fast_expr.FExpr), KeyGen(ast.Expr) }
 type CollInfo = {kind: value.Collation, explicit: Bool, has: Bool}
 type PeeledOrdinal = {core: ast.Expr, has_collate: Bool, collation: Str?}
 enum ColumnResolution { ColumnFound(Int, Int, Bool), ColumnString, ColumnMissing }
 enum SourceChoice { ChoiceNone, ChoiceTable(schema.Table), ChoiceView(schema.View, Bool), ChoiceSystem, ChoiceSystemTemp }
 
 pure ascii_fold(text: Str) -> Str {
-  var codes: List[Int] = []
-  var index = 0
-  let length = text.byte_len()
-  while index < length {
-    var byte = text.byte_at(index) ?? 0
-    if byte >= 65 and byte <= 90 { byte += 32 }
-    codes += [byte]
-    index += 1
-  }
-  let packed = bytes.from_ints(codes) ?? b""
-  packed.utf8() ?? text
+  bytes.from_text(text).lower().utf8() ?? text
 }
 
 pure ident_eq(left: Str, right: Str) -> Bool {
-  ascii_fold(left) == ascii_fold(right)
+  let length = left.byte_len()
+  if length != right.byte_len() { return false }
+  var index = 0
+  while index < length {
+    var a = left.byte_at(index) ?? 0
+    var b = right.byte_at(index) ?? 0
+    if a >= 65 and a <= 90 { a += 32 }
+    if b >= 65 and b <= 90 { b += 32 }
+    if a != b { return false }
+    index += 1
+  }
+  true
 }
 
 pure is_rowid_name(name: Str) -> Bool {
@@ -872,7 +910,8 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
             let rebuilt = ast.In(ast.InTest(negated: test.negated, subject: subject.expr, source: ast.InSelect(select)))
             return Ok(RewrittenExpr(expr: rebuilt, subs: []))
           }
-          let entry = build_subquery_entry(ctx, select, full, SubqueryIn)?
+          let in_left_opt = in_left_from_expr(subject.expr, full)
+          let entry = build_subquery_entry(ctx, select, full, SubqueryIn, in_left_opt)?
           let expected = compiled_row_width(subject.expr)
           let actual = entry.columns.len()
           if actual != expected {
@@ -895,7 +934,8 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
             let rebuilt = ast.In(ast.InTest(negated: test.negated, subject: subject.expr, source: ast.InTable(table)))
             return Ok(RewrittenExpr(expr: rebuilt, subs: []))
           }
-          let entry = build_subquery_entry(ctx, select_ast, full, SubqueryIn)?
+          let in_left_opt = in_left_from_expr(subject.expr, full)
+          let entry = build_subquery_entry(ctx, select_ast, full, SubqueryIn, in_left_opt)?
           let expected = compiled_row_width(subject.expr)
           let actual = entry.columns.len()
           if actual != expected {
@@ -953,7 +993,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
         let _ = compile_select_with(child_ctx, select)?
         return Ok(RewrittenExpr(expr: expr, subs: []))
       }
-      let entry = build_subquery_entry(ctx, select, full, SubqueryExists)?
+      let entry = build_subquery_entry(ctx, select, full, SubqueryExists, null)?
       let marker = subquery.make_exists_marker(base)
       Ok(RewrittenExpr(expr: marker, subs: [entry]))
     },
@@ -966,7 +1006,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
         let _ = compile_select_with(child_ctx, select)?
         return Ok(RewrittenExpr(expr: expr, subs: []))
       }
-      let entry = build_subquery_entry(ctx, select, full, SubqueryScalar)?
+      let entry = build_subquery_entry(ctx, select, full, SubqueryScalar, null)?
       let width = entry.columns.len()
       if width != 1 and !allow_row {
         return Err(failure.DbError.Sql(message: f"sub-select returns {width} columns - expected 1"))
@@ -1709,6 +1749,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     result_has_collation: has_collation,
     compound_members: null,
     fts: null,
+    dropped_order: false,
   ))
 }
 
@@ -2199,7 +2240,7 @@ proc compile_function_source(ctx: CompileContext, base: Int, fs: ast.FunctionSou
 pure plan_of(base: SourceBase) -> SourcePlan {
   match base {
     BaseNone => PlanNone,
-    BaseTable(info) => PlanTable(TableSourcePlan(table: info.table, seek_rowid: null)),
+    BaseTable(info) => PlanTable(TableSourcePlan(table: info.table, seek_rowid: null, probe: null, direction: tree.Forward, start_rowid: null, end_rowid: null)),
     BaseSystem => PlanSystem,
     BaseSystemTemp => PlanSystemTemp,
     BaseView(info) => PlanView(info.inner),
@@ -2255,7 +2296,11 @@ proc compile_join_source(ctx: CompileContext, base: Int, join: ast.JoinSource, a
   }
   let left_plan = plan_of(left.base)
   let right_plan = plan_of(right.base)
-  let plan = JoinPlan(kind: join.kind, layout: layout, left: left_plan, right: right_plan, left_scope: left.scope, right_scope: right.scope, left_env: make_env_split(left.scope), on_env: make_env_split(layout.scope), on: on_expr, using_scope: using_plan.scope, using_expr: using_plan.expr, right_correlated: right_correlated)
+  var keys: List[JoinKeyPlan] = []
+  if on_expr != null {
+    keys = extract_join_keys(on_expr ?? ast.Literal(value.SqlNull), left.scope, right.scope)
+  }
+  let plan = JoinPlan(kind: join.kind, layout: layout, left: left_plan, right: right_plan, left_scope: left.scope, right_scope: right.scope, left_env: make_env_split(left.scope), on_env: make_env_split(layout.scope), on: on_expr, using_scope: using_plan.scope, using_expr: using_plan.expr, right_correlated: right_correlated, keys: keys)
   let compiled_subs = left.subs + right.subs + on_subs
   Ok(CompiledSource(scope: layout.scope, display_names: layout.display_names, needs_unique: layout.needs_unique, has_right_full: current_right_full or left.has_right_full or right.has_right_full, source_name: null, base: BaseJoin(plan), star_all: layout.star_all, star_sources: layout.star_sources, subs: compiled_subs))
 }
@@ -2374,6 +2419,52 @@ pure seek_from_filter(filter: ast.Expr, table: schema.Table, scope: relation.Sco
     },
     else => null,
   }
+}
+
+pure split_and_conjuncts(expr: ast.Expr) -> List[ast.Expr] {
+  match expr {
+    ast.Binary(ast.LogicalAnd, left, right) => split_and_conjuncts(left) + split_and_conjuncts(right),
+    else => [expr],
+  }
+}
+
+pure join_key_pair(l: ast.Expr, r: ast.Expr, left_scope: relation.Scope, right_scope: relation.Scope) -> JoinKeyPlan? {
+  let lf = fast_expr.compile(l, [left_scope])
+  if lf == null { return null }
+  let cross_left = fast_expr.compile(l, [right_scope])
+  if cross_left != null { return null }
+  let rf = fast_expr.compile(r, [right_scope])
+  if rf == null { return null }
+  let cross_right = fast_expr.compile(r, [left_scope])
+  if cross_right != null { return null }
+  let affinity_kind = fast_expr.compare_affinity_of(lf, rf)
+  match affinity_kind {
+    value.TextAffinity => return null,
+    else => {},
+  }
+  let collation_kind = fast_expr.compare_collation_of(lf, rf)
+  if collation_kind == null { return null }
+  let out: JoinKeyPlan? = JoinKeyPlan(left: lf, right: rf, affinity: affinity_kind, collation: collation_kind ?? value.Binary)
+  out
+}
+
+pure extract_join_keys(on: ast.Expr, left_scope: relation.Scope, right_scope: relation.Scope) -> List[JoinKeyPlan] {
+  var keys: List[JoinKeyPlan] = []
+  for conjunct in split_and_conjuncts(on) {
+    match conjunct {
+      ast.Binary(ast.Equal, l, r) => {
+        var chosen: JoinKeyPlan? = join_key_pair(l, r, left_scope, right_scope)
+        if chosen == null {
+          chosen = join_key_pair(r, l, left_scope, right_scope)
+        }
+        if chosen != null {
+          keys += [chosen]
+        }
+      },
+      else => {},
+    }
+  }
+  keys
 }
 
 pure source_plan_first_aggregate(plan: SourcePlan) -> Str? {
@@ -2615,12 +2706,736 @@ proc compile_window_call(ctx: CompileContext, base_in: Int, source_scope: relati
   Ok(CompiledWindowPass(pass: pass, subs: subs))
 }
 
+type PushLeaf = {id: Int, names: List[Str], table: schema.Table}
+type GatherState = {ok: Bool, leaves: List[PushLeaf], next: Int}
+type RefScan = {ok: Bool, leaves: List[Int], has_column: Bool}
+type PickResult = {next_join: Int, next_leaf: Int, pick: Int, leaves: List[Int]}
+type InjectResult = {source: ast.Source, next_join: Int}
+type PushOutcome = {source: ast.Source?, filter: ast.Expr?}
+
+pure leaf_has_column(table: schema.Table, name: Str) -> Bool {
+  let folded = ascii_fold(name)
+  for column in table.columns {
+    if ascii_fold(column.definition.name) == folded { return true }
+  }
+  is_rowid_name(name) and !table.body.without_rowid
+}
+
+pure gather_source(ctx: CompileContext, source: ast.Source, state_in: GatherState) -> GatherState {
+  if !state_in.ok { return state_in }
+  match source {
+    ast.FromTable(ts) => {
+      let schema_ok = if ts.table.schema != null { ident_eq(ts.table.schema ?? "", "main") } else { true }
+      if !schema_ok { return GatherState(ok: false, leaves: state_in.leaves, next: state_in.next) }
+      match ctx.schema.tables.get(ascii_fold(ts.table.name)) {
+        Ok(table) => {
+          let name = if ts.alias != null { ts.alias ?? table.name } else { table.name }
+          let leaf = PushLeaf(id: state_in.next, names: [ascii_fold(name)], table: table)
+          GatherState(ok: true, leaves: state_in.leaves + [leaf], next: state_in.next + 1)
+        },
+        Err(_) => GatherState(ok: false, leaves: state_in.leaves, next: state_in.next),
+      }
+    },
+    ast.FromJoin(join) => {
+      let inner_kind = match join.kind {
+        ast.InnerJoin => true,
+        ast.CrossJoin => true,
+        else => false,
+      }
+      if !inner_kind or join.natural or join.using_columns.len() > 0 or join.alias != null {
+        return GatherState(ok: false, leaves: state_in.leaves, next: state_in.next)
+      }
+      let after_left = gather_source(ctx, join.left, state_in)
+      gather_source(ctx, join.right, after_left)
+    },
+    else => GatherState(ok: false, leaves: state_in.leaves, next: state_in.next),
+  }
+}
+
+pure find_leaf_by_name(leaves: List[PushLeaf], name: Str) -> Int {
+  let folded = ascii_fold(name)
+  for leaf in leaves {
+    for candidate in leaf.names {
+      if candidate == folded { return leaf.id }
+    }
+  }
+  -1
+}
+
+pure scan_refs(expr: ast.Expr, leaves: List[PushLeaf], state_in: RefScan) -> RefScan {
+  if !state_in.ok { return state_in }
+  match expr {
+    ast.Literal(_) => state_in,
+    ast.Boolean(_) => state_in,
+    ast.Parameter(_) => state_in,
+    ast.Column(reference) => {
+      let schema_ok = if reference.schema != null { ident_eq(reference.schema ?? "", "main") } else { true }
+      if !schema_ok { return RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column) }
+      if reference.table != null {
+        let leaf_id = find_leaf_by_name(leaves, reference.table ?? "")
+        if leaf_id < 0 or leaf_id >= leaves.len() {
+          return RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column)
+        }
+        if !leaf_has_column(leaves[leaf_id].table, reference.name) {
+          return RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column)
+        }
+        return RefScan(ok: true, leaves: state_in.leaves + [leaf_id], has_column: true)
+      }
+      var matched_leaf = -1
+      var matched_count = 0
+      for leaf in leaves {
+        if leaf_has_column(leaf.table, reference.name) {
+          matched_leaf = leaf.id
+          matched_count += 1
+        }
+      }
+      if matched_count == 1 {
+        RefScan(ok: true, leaves: state_in.leaves + [matched_leaf], has_column: true)
+      } else if matched_count == 0 and reference.double_quoted {
+        state_in
+      } else {
+        RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column)
+      }
+    },
+    ast.Unary(_, inner) => scan_refs(inner, leaves, state_in),
+    ast.Binary(op, left, right) => {
+      match op {
+        ast.JsonExtract => return RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column),
+        ast.JsonExtractText => return RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column),
+        else => {},
+      }
+      let after_left = scan_refs(left, leaves, state_in)
+      scan_refs(right, leaves, after_left)
+    },
+    ast.Between(range) => {
+      let after_subject = scan_refs(range.subject, leaves, state_in)
+      let after_low = scan_refs(range.low, leaves, after_subject)
+      scan_refs(range.high, leaves, after_low)
+    },
+    ast.In(test) => match test.source {
+      ast.InList(items) => {
+        var current = scan_refs(test.subject, leaves, state_in)
+        for item in items {
+          current = scan_refs(item, leaves, current)
+        }
+        current
+      },
+      else => RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column),
+    },
+    ast.Collate(inner, _) => scan_refs(inner, leaves, state_in),
+    else => RefScan(ok: false, leaves: state_in.leaves, has_column: state_in.has_column),
+  }
+}
+
+pure count_joins(source: ast.Source) -> Int {
+  match source {
+    ast.FromJoin(join) => 1 + count_joins(join.left) + count_joins(join.right),
+    else => 0,
+  }
+}
+
+pure list_has_int(values: List[Int], item: Int) -> Bool {
+  for existing in values {
+    if existing == item { return true }
+  }
+  false
+}
+
+pure subset_contains(haystack: List[Int], needles: List[Int]) -> Bool {
+  for needle in needles {
+    if !list_has_int(haystack, needle) { return false }
+  }
+  true
+}
+
+pure pick_join(source: ast.Source, targets: List[Int], next_join: Int, next_leaf: Int) -> PickResult {
+  match source {
+    ast.FromTable(_) => PickResult(next_join: next_join, next_leaf: next_leaf + 1, pick: -1, leaves: [next_leaf]),
+    ast.FromJoin(join) => {
+      let left_res = pick_join(join.left, targets, next_join + 1, next_leaf)
+      let right_res = pick_join(join.right, targets, left_res.next_join, left_res.next_leaf)
+      let leaves_all = left_res.leaves + right_res.leaves
+      if left_res.pick >= 0 {
+        PickResult(next_join: right_res.next_join, next_leaf: right_res.next_leaf, pick: left_res.pick, leaves: leaves_all)
+      } else if right_res.pick >= 0 {
+        PickResult(next_join: right_res.next_join, next_leaf: right_res.next_leaf, pick: right_res.pick, leaves: leaves_all)
+      } else if subset_contains(leaves_all, targets) {
+        PickResult(next_join: right_res.next_join, next_leaf: right_res.next_leaf, pick: next_join, leaves: leaves_all)
+      } else {
+        PickResult(next_join: right_res.next_join, next_leaf: right_res.next_leaf, pick: -1, leaves: leaves_all)
+      }
+    },
+    else => PickResult(next_join: next_join, next_leaf: next_leaf, pick: -1, leaves: []),
+  }
+}
+
+pure inject_on(source: ast.Source, additions: List[List[ast.Expr]], join_index: Int) -> InjectResult {
+  match source {
+    ast.FromJoin(join) => {
+      let left_res = inject_on(join.left, additions, join_index + 1)
+      let right_res = inject_on(join.right, additions, left_res.next_join)
+      var new_on = join.on
+      var added: List[ast.Expr] = []
+      if join_index < additions.len() { added = additions[join_index] }
+      for conjunct in added {
+        if new_on == null {
+          new_on = conjunct
+        } else {
+          new_on = ast.Binary(ast.LogicalAnd, new_on ?? conjunct, conjunct)
+        }
+      }
+      let rebuilt = ast.JoinSource(kind: join.kind, natural: join.natural, left: left_res.source, right: right_res.source, on: new_on, using_columns: join.using_columns, alias: join.alias)
+      InjectResult(source: ast.FromJoin(rebuilt), next_join: right_res.next_join)
+    },
+    else => InjectResult(source: source, next_join: join_index),
+  }
+}
+
+proc push_where_conjuncts(ctx: CompileContext, source: ast.Source, filter: ast.Expr) -> PushOutcome {
+  let gather = gather_source(ctx, source, GatherState(ok: true, leaves: [], next: 0))
+  if !gather.ok or gather.leaves.len() < 2 { return PushOutcome(source: source, filter: filter) }
+  let joins = count_joins(source)
+  if joins == 0 { return PushOutcome(source: source, filter: filter) }
+  let conjuncts = split_and_conjuncts(filter)
+  var additions: List[List[ast.Expr]] = []
+  var counter = 0
+  while counter < joins {
+    additions += [[]]
+    counter += 1
+  }
+  var remaining: List[ast.Expr] = []
+  var pushed_any = false
+  for conjunct in conjuncts {
+    let scan = scan_refs(conjunct, gather.leaves, RefScan(ok: true, leaves: [], has_column: false))
+    if scan.ok and scan.has_column and scan.leaves.len() > 0 {
+      let pick = pick_join(source, scan.leaves, 0, 0)
+      if pick.pick >= 0 and pick.pick < additions.len() {
+        var chosen = additions[pick.pick]
+        chosen += [conjunct]
+        additions = additions[..pick.pick] + [chosen] + additions[pick.pick + 1..]
+        pushed_any = true
+      } else {
+        remaining += [conjunct]
+      }
+    } else {
+      remaining += [conjunct]
+    }
+  }
+  if !pushed_any { return PushOutcome(source: source, filter: filter) }
+  let injected = inject_on(source, additions, 0)
+  var remaining_filter: ast.Expr? = null
+  for conjunct in remaining {
+    if remaining_filter == null {
+      remaining_filter = conjunct
+    } else {
+      remaining_filter = ast.Binary(ast.LogicalAnd, remaining_filter ?? conjunct, conjunct)
+    }
+  }
+  PushOutcome(source: injected.source, filter: remaining_filter)
+}
+
+pure split_outer_scopes(scopes: List[relation.Scope]) -> List[relation.Scope] {
+  var out: List[relation.Scope] = []
+  for scope in scopes {
+    let split = make_env_split(scope)
+    for part in split.scopes { out += [part] }
+  }
+  out
+}
+
+pure compare_pair_affinity(left: value.Affinity, right: value.Affinity) -> value.Affinity {
+  let left_known = match left { value.NoAffinity => false, else => true }
+  let right_known = match right { value.NoAffinity => false, else => true }
+  if left_known and right_known {
+    let left_numeric = match left { value.NumericAffinity => true, value.IntegerAffinity => true, value.RealAffinity => true, else => false }
+    let right_numeric = match right { value.NumericAffinity => true, value.IntegerAffinity => true, value.RealAffinity => true, else => false }
+    if left_numeric or right_numeric { value.NumericAffinity } else { value.BlobAffinity }
+  } else if left_known { left } else { right }
+}
+
+pure probe_is_numeric(kind: value.Affinity) -> Bool {
+  match kind { value.NumericAffinity => true, value.IntegerAffinity => true, value.RealAffinity => true, else => false }
+}
+
+pure probe_column(expr: ast.Expr, table: schema.Table, scope: relation.Scope) -> Int? {
+  match expr {
+    ast.Column(reference) => {
+      match resolve_column_ref(reference, [scope]) {
+        Ok(found) => match found {
+          ColumnFound(depth, position, is_rowid) => {
+            if depth != 0 or is_rowid { return null }
+            if position < 0 or position >= table.columns.len() { return null }
+            if table.rowid_alias != null and position == (table.rowid_alias ?? -1) { return null }
+            let out: Int? = position
+            out
+          },
+          else => null,
+        },
+        Err(_) => null,
+      }
+    },
+    else => null,
+  }
+}
+
+proc make_probe_atom(kind: Int, column: Int, rhs: ast.Expr, inclusive: Bool, table: schema.Table, scope: relation.Scope, scopes: List[relation.Scope]) -> ProbeAtom? {
+  if subquery.contains_marker(rhs) { return null }
+  if expr_uses_scope(rhs, scope) { return null }
+  let compiled = fast_expr.compile(rhs, scopes)
+  if compiled == null { return null }
+  let fast = compiled
+  let column_meta = table.columns[column]
+  let rhs_affinity = fast_expr.operand_affinity(fast)
+  let rhs_explicit = fast_expr.operand_explicit(fast)
+  let cmp_affinity = compare_pair_affinity(column_meta.affinity, rhs_affinity)
+  if probe_is_numeric(cmp_affinity) and !probe_is_numeric(column_meta.affinity) { return null }
+  var collation: value.Collation = column_meta.collation
+  if rhs_explicit {
+    match parse_collation(fast_expr.operand_collation(fast) ?? "") {
+      Ok(parsed) => { collation = parsed },
+      Err(_) => { return null },
+    }
+  }
+  let atom: ProbeAtom? = ProbeAtom(kind: kind, column: column, fast: fast, affinity: cmp_affinity, collation: collation, inclusive: inclusive, items: [])
+  atom
+}
+
+proc make_is_null_atom(column: Int, table: schema.Table) -> ProbeAtom? {
+  let literal = ast.Literal(value.SqlNull)
+  let compiled = fast_expr.compile(literal, [])
+  if compiled == null { return null }
+  let fast = compiled
+  let column_meta = table.columns[column]
+  let atom: ProbeAtom? = ProbeAtom(kind: 4, column: column, fast: fast, affinity: column_meta.affinity, collation: column_meta.collation, inclusive: true, items: [])
+  atom
+}
+
+proc make_in_atom(column: Int, items: List[ast.Expr], table: schema.Table, scope: relation.Scope, scopes: List[relation.Scope]) -> ProbeAtom? {
+  var compiled_items: List[fast_expr.FExpr] = []
+  for item in items {
+    if subquery.contains_marker(item) { return null }
+    if expr_uses_scope(item, scope) { return null }
+    let compiled = fast_expr.compile(item, scopes)
+    if compiled == null { return null }
+    compiled_items += [compiled]
+  }
+  let column_meta = table.columns[column]
+  let empty = fast_expr.compile(ast.Literal(value.SqlNull), [])
+  if empty == null { return null }
+  let atom: ProbeAtom? = ProbeAtom(kind: 3, column: column, fast: empty, affinity: column_meta.affinity, collation: column_meta.collation, inclusive: true, items: compiled_items)
+  atom
+}
+
+proc collect_probe_atoms(filter: ast.Expr, table: schema.Table, scope: relation.Scope, scopes: List[relation.Scope]) -> List[ProbeAtom] {
+  var atoms: List[ProbeAtom] = []
+  for conjunct in split_and_conjuncts(filter) {
+    match conjunct {
+      ast.Unary(ast.IsNullTest, inner) => {
+        let col_opt = probe_column(inner, table, scope)
+        if col_opt != null {
+          let atom = make_is_null_atom(col_opt ?? 0, table)
+          if atom != null { atoms += [atom] }
+        }
+      },
+      ast.Binary(op, left, right) => {
+        match op {
+          ast.Equal => {
+            let lcol = probe_column(left, table, scope)
+            if lcol != null {
+              let atom = make_probe_atom(0, lcol ?? 0, right, true, table, scope, scopes)
+              if atom != null { atoms += [atom] }
+            } else {
+              let rcol = probe_column(right, table, scope)
+              if rcol != null {
+                let atom = make_probe_atom(0, rcol ?? 0, left, true, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              }
+            }
+          },
+          ast.Less => {
+            let lcol = probe_column(left, table, scope)
+            if lcol != null {
+              let atom = make_probe_atom(2, lcol ?? 0, right, false, table, scope, scopes)
+              if atom != null { atoms += [atom] }
+            } else {
+              let rcol = probe_column(right, table, scope)
+              if rcol != null {
+                let atom = make_probe_atom(1, rcol ?? 0, left, false, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              }
+            }
+          },
+          ast.LessEqual => {
+            let lcol = probe_column(left, table, scope)
+            if lcol != null {
+              let atom = make_probe_atom(2, lcol ?? 0, right, true, table, scope, scopes)
+              if atom != null { atoms += [atom] }
+            } else {
+              let rcol = probe_column(right, table, scope)
+              if rcol != null {
+                let atom = make_probe_atom(1, rcol ?? 0, left, true, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              }
+            }
+          },
+          ast.Greater => {
+            let lcol = probe_column(left, table, scope)
+            if lcol != null {
+              let atom = make_probe_atom(1, lcol ?? 0, right, false, table, scope, scopes)
+              if atom != null { atoms += [atom] }
+            } else {
+              let rcol = probe_column(right, table, scope)
+              if rcol != null {
+                let atom = make_probe_atom(2, rcol ?? 0, left, false, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              }
+            }
+          },
+          ast.GreaterEqual => {
+            let lcol = probe_column(left, table, scope)
+            if lcol != null {
+              let atom = make_probe_atom(1, lcol ?? 0, right, true, table, scope, scopes)
+              if atom != null { atoms += [atom] }
+            } else {
+              let rcol = probe_column(right, table, scope)
+              if rcol != null {
+                let atom = make_probe_atom(2, rcol ?? 0, left, true, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              }
+            }
+          },
+          ast.Is => {
+            match right {
+              ast.Literal(value.SqlNull) => {
+                let lcol = probe_column(left, table, scope)
+                if lcol != null {
+                  let atom = make_is_null_atom(lcol ?? 0, table)
+                  if atom != null { atoms += [atom] }
+                }
+              },
+              else => {},
+            }
+          },
+          else => {},
+        }
+      },
+      ast.Between(range) => {
+        if !range.negated {
+          let lcol = probe_column(range.subject, table, scope)
+          if lcol != null {
+            let column = lcol ?? 0
+            let low_atom = make_probe_atom(1, column, range.low, true, table, scope, scopes)
+            if low_atom != null { atoms += [low_atom] }
+            let high_atom = make_probe_atom(2, column, range.high, true, table, scope, scopes)
+            if high_atom != null { atoms += [high_atom] }
+          }
+        }
+      },
+      ast.In(test) => {
+        if !test.negated {
+          let lcol = probe_column(test.subject, table, scope)
+          if lcol != null {
+            match test.source {
+              ast.InList(items) => {
+                let atom = make_in_atom(lcol ?? 0, items, table, scope, scopes)
+                if atom != null { atoms += [atom] }
+              },
+              else => {},
+            }
+          }
+        }
+      },
+      else => {},
+    }
+  }
+  atoms
+}
+
+pure index_probe_from_atoms(index: schema.Index, parts: List[ordering.KeyPart], atoms: List[ProbeAtom]) -> IndexProbePlan? {
+  let declared = index.keys.len()
+  if declared == 0 or parts.len() < declared { return null }
+  var equality: List[ProbeValue] = []
+  var in_values: List[ProbeValue] = []
+  var has_range = false
+  var lower: ProbeValue? = null
+  var lower_inclusive = false
+  var upper: ProbeValue? = null
+  var upper_inclusive = false
+  var stop = false
+  var j = 0
+  while !stop and j < declared {
+    let key = index.keys[j]
+    let key_col = key.column
+    if key_col == null {
+      stop = true
+    } else {
+      let col = key_col ?? -1
+      let coll = key.collation
+      var eq_atom: ProbeAtom? = null
+      var null_atom: ProbeAtom? = null
+      var in_atom: ProbeAtom? = null
+      var low_atom: ProbeAtom? = null
+      var high_atom: ProbeAtom? = null
+      for atom in atoms {
+        if atom.column == col and atom.collation == coll {
+          match atom.kind {
+            0 => { if eq_atom == null { eq_atom = atom } },
+            4 => { if null_atom == null { null_atom = atom } },
+            3 => { if in_atom == null { in_atom = atom } },
+            1 => { if low_atom == null { low_atom = atom } },
+            2 => { if high_atom == null { high_atom = atom } },
+            else => {},
+          }
+        }
+      }
+      if in_values.len() == 0 and !has_range {
+        if eq_atom != null {
+          equality += [ProbeValue(fast: eq_atom.fast, affinity: eq_atom.affinity, allow_null: false)]
+          j += 1
+        } else if null_atom != null {
+          equality += [ProbeValue(fast: null_atom.fast, affinity: null_atom.affinity, allow_null: true)]
+          j += 1
+        } else if in_atom != null {
+          for item_fast in in_atom.items {
+            in_values += [ProbeValue(fast: item_fast, affinity: in_atom.affinity, allow_null: false)]
+          }
+          j += 1
+          stop = true
+        } else if key.descending {
+          stop = true
+        } else {
+          if low_atom != null {
+            lower = ProbeValue(fast: low_atom.fast, affinity: low_atom.affinity, allow_null: false)
+            lower_inclusive = low_atom.inclusive
+          }
+          if high_atom != null {
+            upper = ProbeValue(fast: high_atom.fast, affinity: high_atom.affinity, allow_null: false)
+            upper_inclusive = high_atom.inclusive
+          }
+          if lower != null or upper != null {
+            has_range = true
+            j += 1
+          }
+          stop = true
+        }
+      } else {
+        stop = true
+      }
+    }
+  }
+  if equality.len() == 0 and in_values.len() == 0 and !has_range { return null }
+  let plan: IndexProbePlan? = IndexProbePlan(index: index, key_parts: parts, equality: equality, in_values: in_values, has_range: has_range, lower: lower, lower_inclusive: lower_inclusive, upper: upper, upper_inclusive: upper_inclusive)
+  plan
+}
+
+proc choose_index_probe(ctx: CompileContext, table: schema.Table, filter: ast.Expr, scope: relation.Scope) -> IndexProbePlan? {
+  let scopes = split_outer_scopes(ctx.outer_scopes)
+  let atoms = collect_probe_atoms(filter, table, scope, scopes)
+  if atoms.len() == 0 { return null }
+  var best: IndexProbePlan? = null
+  var best_score = 0
+  for index in table.indexes {
+    if index.filter != null or index.automatic { continue }
+    if index.root_page == 0 or index.root_page == table.root_page { continue }
+    var has_expr = false
+    for key in index.keys {
+      if key.column == null { has_expr = true }
+    }
+    if has_expr { continue }
+    match catalog.index_key_parts(table, index) {
+      Ok(parts) => {
+        let built = index_probe_from_atoms(index, parts, atoms)
+        if built != null {
+          var score = built.equality.len() * 4
+          if built.in_values.len() > 0 { score += 3 }
+          if built.has_range { score += 2 }
+          if score > best_score {
+            best_score = score
+            best = built
+          }
+        }
+      },
+      Err(_) => {},
+    }
+  }
+  best
+}
+
+pure merge_sort_ints(values: List[Int]) -> List[Int] {
+  if values.len() <= 1 { return values }
+  let middle = values.len() / 2
+  let left = merge_sort_ints(values[..middle])
+  let right = merge_sort_ints(values[middle..])
+  var merged: List[Int] = []
+  var i = 0
+  var j = 0
+  while i < left.len() and j < right.len() {
+    if left[i] <= right[j] {
+      merged += [left[i]]
+      i += 1
+    } else {
+      merged += [right[j]]
+      j += 1
+    }
+  }
+  while i < left.len() { merged += [left[i]]; i += 1 }
+  while j < right.len() { merged += [right[j]]; j += 1 }
+  merged
+}
+
+pure unique_sorted_ints(values: List[Int]) -> List[Int] {
+  var out: List[Int] = []
+  for item in values {
+    if out.len() == 0 or out[out.len() - 1] != item { out += [item] }
+  }
+  out
+}
+
+pure convert_probe_value(item: value.Value, affinity_kind: value.Affinity) -> value.Value {
+  match affinity_kind {
+    value.NumericAffinity => affinity.comparison_pair(affinity_kind, item, item).left,
+    value.IntegerAffinity => affinity.comparison_pair(affinity_kind, item, item).left,
+    value.RealAffinity => affinity.comparison_pair(affinity_kind, item, item).left,
+    value.TextAffinity => affinity.comparison_pair(affinity_kind, value.SqlText(b""), item).right,
+    else => affinity.comparison_pair(affinity_kind, item, item).left,
+  }
+}
+
+pure probe_is_null(item: value.Value) -> Bool {
+  match item {
+    value.SqlNull => true,
+    value.SqlReal(real_value) => number.real_is_nan(real_value),
+    else => false,
+  }
+}
+
+proc probe_value_now(pv: ProbeValue, runtime: SourceRuntime) -> value.Value {
+  let raw = fast_expr.eval(pv.fast, runtime.outer_rows, runtime.parameters)
+  convert_probe_value(raw, pv.affinity)
+}
+
+proc probe_candidates(probe: IndexProbePlan, runtime: SourceRuntime) -> Result[List[Int], failure.DbError] {
+  var eq_vals: List[value.Value] = []
+  for pv in probe.equality {
+    let target = probe_value_now(pv, runtime)
+    if probe_is_null(target) and !pv.allow_null { return Ok([]) }
+    eq_vals += [target]
+  }
+  var lower_val: value.Value? = null
+  var upper_val: value.Value? = null
+  if probe.has_range {
+    let lower_opt = probe.lower
+    if lower_opt != null {
+      let lv = probe_value_now(lower_opt, runtime)
+      if probe_is_null(lv) { return Ok([]) }
+      lower_val = lv
+    }
+    let upper_opt = probe.upper
+    if upper_opt != null {
+      let uv = probe_value_now(upper_opt, runtime)
+      if probe_is_null(uv) { return Ok([]) }
+      upper_val = uv
+    }
+  }
+  var rowids: List[Int] = []
+  let attempt = try {
+    if probe.in_values.len() > 0 {
+      for pv in probe.in_values {
+        let alt = probe_value_now(pv, runtime)
+        if !probe_is_null(alt) {
+          var targets = eq_vals
+          targets += [alt]
+          let prefix_len = eq_vals.len() + 1
+          for rec in index_tree.seek_scan(runtime.snapshot, probe.index.root_page, probe.key_parts, targets, runtime.max_payload) {
+            var ok = true
+            var pos = 0
+            while pos < prefix_len {
+              if pos >= rec.values.len() or value_compare.compare_values(rec.values[pos], targets[pos], probe.key_parts[pos].collation) != 0 {
+                ok = false
+                break
+              }
+              pos += 1
+            }
+            if !ok { break }
+            if rec.values.len() > 0 {
+              match rec.values[rec.values.len() - 1] {
+                value.SqlInt(r) => { rowids += [r] },
+                else => {},
+              }
+            }
+          }
+        }
+      }
+    } else {
+      let eq_len = eq_vals.len()
+      var targets = eq_vals
+      if probe.has_range {
+        if lower_val != null {
+          let lv = lower_val ?? value.SqlNull
+          targets += [lv]
+        }
+      }
+      let seek_target = targets
+      for rec in index_tree.seek_scan(runtime.snapshot, probe.index.root_page, probe.key_parts, seek_target, runtime.max_payload) {
+        var ok = true
+        var pos = 0
+        while pos < eq_len {
+          if pos >= rec.values.len() or value_compare.compare_values(rec.values[pos], eq_vals[pos], probe.key_parts[pos].collation) != 0 {
+            ok = false
+            break
+          }
+          pos += 1
+        }
+        if !ok { break }
+        if probe.has_range {
+          if rec.values.len() <= eq_len { break }
+          let key_val = rec.values[eq_len]
+          let key_coll = probe.key_parts[eq_len].collation
+          if lower_val != null {
+            let lv = lower_val ?? value.SqlNull
+            let order = value_compare.compare_values(key_val, lv, key_coll)
+            if order < 0 { continue }
+            if order == 0 and !probe.lower_inclusive { continue }
+          }
+          if upper_val != null {
+            let uv = upper_val ?? value.SqlNull
+            let order = value_compare.compare_values(key_val, uv, key_coll)
+            if order > 0 { break }
+            if order == 0 and !probe.upper_inclusive { break }
+          }
+        }
+        if rec.values.len() > 0 {
+          match rec.values[rec.values.len() - 1] {
+            value.SqlInt(r) => { rowids += [r] },
+            else => {},
+          }
+        }
+      }
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => {},
+    Err(error) => { return Err(to_db_error(error)) },
+  }
+  Ok(unique_sorted_ints(merge_sort_ints(rowids)))
+}
+
 proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
   let limits_parameters = ctx.limits.parameters
   let parameter_count = if limits_parameters > ctx.parameters.len() { limits_parameters } else { ctx.parameters.len() }
   let hidden_base = parameter_count + 1
   let prepared = window_support.prepare_select(core.windows, core.columns, select.order_by, hidden_base)?
-  let source = compile_source(ctx, 0, core.source, null)?
+  var source_ast = core.source
+  var filter_ast = core.filter
+  if source_ast != null {
+    if filter_ast != null {
+      let outcome = push_where_conjuncts(ctx, source_ast, filter_ast)
+      source_ast = outcome.source
+      filter_ast = outcome.filter
+    }
+  }
+  let source = compile_source(ctx, 0, source_ast, null)?
   var total_subs = source.subs
   var base = total_subs.len()
   var window_passes: List[window_support.WindowPassPlan] = []
@@ -2664,12 +3479,12 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     having_expr = compiled.expr
   }
   var filter_expr: ast.Expr? = null
-  if core.filter != null {
-    let filter_alias = find_window_alias(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
+  if filter_ast != null {
+    let filter_alias = find_window_alias(filter_ast ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
     if filter_alias != null {
       return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (filter_alias ?? "")))
     }
-    let substituted = substitute_aliases_expr(core.filter ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
+    let substituted = substitute_aliases_expr(filter_ast ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
     let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], sf_aggregate, false)?
     base += compiled.subs.len()
     total_subs = total_subs + compiled.subs
@@ -2900,6 +3715,62 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     window_passes = rewritten_passes
     group_plan = grouping.GroupPlan(keys: group_keys, aggregates: aggregate_plans)
   }
+  var source_direction = tree.Forward
+  var drop_order = false
+  if group_plan == null and window_passes.len() == 0 and !core.distinct and cap < 0 {
+    match source.base {
+      BaseTable(info) => {
+        if !info.table.body.without_rowid and info.table.root_page != 0 and plan_order_keys.len() > 0 {
+          let first_key = plan_order_keys[0]
+          var rowid_key = false
+          match first_key.source {
+            OrderOutput(index) => {
+              if index >= 0 and index < plan_output.len() {
+                match plan_output[index].source {
+                  OutputColumn(position) => {
+                    if position >= 0 and position < source.scope.columns.len() {
+                      let column = source.scope.columns[position]
+                      if column.rowid { rowid_key = true }
+                      if info.table.rowid_alias != null and position == (info.table.rowid_alias ?? -1) { rowid_key = true }
+                    }
+                  },
+                  else => {},
+                }
+              }
+            },
+            OrderExpression(expr) => {
+              match expr {
+                ast.Column(reference) => {
+                  match resolve_column_ref(reference, [source.scope]) {
+                    Ok(found) => match found {
+                      ColumnFound(depth, position, is_rowid) => {
+                        if depth == 0 and position >= 0 and position < source.scope.columns.len() {
+                          let column = source.scope.columns[position]
+                          if column.rowid or is_rowid { rowid_key = true }
+                          if info.table.rowid_alias != null and position == (info.table.rowid_alias ?? -1) { rowid_key = true }
+                        }
+                      },
+                      else => {},
+                    },
+                    Err(_) => {},
+                  }
+                },
+                else => {},
+              }
+            },
+          }
+          if rowid_key and first_key.collation == value.Binary {
+            drop_order = true
+            match first_key.direction {
+              sort.Ascending => { source_direction = tree.Forward },
+              sort.Descending => { source_direction = tree.Backward },
+            }
+          }
+        }
+      },
+      else => {},
+    }
+  }
   let source_plan = match source.base {
     BaseNone => PlanNone,
     BaseTable(info) => {
@@ -2907,7 +3778,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
       if filter_expr != null {
         found_seek = seek_from_filter(filter_expr ?? ast.Literal(value.SqlNull), info.table, source.scope, ctx.parameters)
       }
-      PlanTable(TableSourcePlan(table: info.table, seek_rowid: found_seek))
+      var probe: IndexProbePlan? = null
+      if filter_expr != null and found_seek == null and !info.table.body.without_rowid {
+        probe = choose_index_probe(ctx, info.table, filter_expr ?? ast.Literal(value.SqlNull), source.scope)
+      }
+      PlanTable(TableSourcePlan(table: info.table, seek_rowid: found_seek, probe: probe, direction: source_direction, start_rowid: null, end_rowid: null))
     },
     BaseSystem => PlanSystem,
     BaseSystemTemp => PlanSystemTemp,
@@ -2931,6 +3806,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     },
     else => {},
   }
+  var plan_sort_keys = order.sort_keys
+  if drop_order {
+    plan_order_keys = []
+    plan_sort_keys = []
+  }
   Ok(QueryPlan(
     columns: output.columns,
     output: plan_output,
@@ -2946,7 +3826,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     windows: window_passes,
     distinct: core.distinct,
     order_keys: plan_order_keys,
-    sort_keys: order.sort_keys,
+    sort_keys: plan_sort_keys,
     sort_limit: cap,
     limit: limits.limit,
     offset: limits.offset,
@@ -2961,6 +3841,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     result_has_collation: result_has_collation,
     compound_members: null,
     fts: fts_plan,
+    dropped_order: drop_order,
   ))
 }
 
@@ -3383,6 +4264,7 @@ proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundO
     result_has_collation: merged_has,
     compound_members: members,
     fts: null,
+    dropped_order: false,
   ))
 }
 
@@ -3685,7 +4567,388 @@ proc subquery_rows(entry: SubqueryEntry, mode: Int, environment: relation.Env, r
       Ok(stored_rows)
     },
     Live(_) => invoke_subquery(entry, mode, environment, row_limit),
+    CorrelatedTable(info) => evaluate_correlated_table(info, environment),
   }
+}
+
+pure corr_is_null(item: value.Value) -> Bool {
+  match item {
+    value.SqlNull => true,
+    value.SqlReal(real_value) => number.real_is_nan(real_value),
+    else => false,
+  }
+}
+
+pure affinity_conversion_independent(kind: value.Affinity) -> Bool {
+  match kind {
+    value.TextAffinity => false,
+    else => true,
+  }
+}
+
+pure merge_correlated_entries(left: List[CorrelatedEntry], right: List[CorrelatedEntry], collation: value.Collation) -> List[CorrelatedEntry] {
+  var merged: List[CorrelatedEntry] = []
+  var i = 0
+  var j = 0
+  while i < left.len() and j < right.len() {
+    if value_compare.compare_values(left[i].value, right[j].value, collation) <= 0 {
+      merged += [left[i]]
+      i += 1
+    } else {
+      merged += [right[j]]
+      j += 1
+    }
+  }
+  while i < left.len() { merged += [left[i]]; i += 1 }
+  while j < right.len() { merged += [right[j]]; j += 1 }
+  merged
+}
+
+pure sort_correlated_entries(entries: List[CorrelatedEntry], collation: value.Collation) -> List[CorrelatedEntry] {
+  if entries.len() <= 1 { return entries }
+  let middle = entries.len() / 2
+  merge_correlated_entries(sort_correlated_entries(entries[..middle], collation), sort_correlated_entries(entries[middle..], collation), collation)
+}
+
+pure build_correlated_sorted(rows: List[List[value.Value]], cond: fast_expr.InnerComparison) -> CorrelatedSorted? {
+  match cond.op {
+    ast.NotEqual => return null,
+    else => {},
+  }
+  if !affinity_conversion_independent(cond.affinity) { return null }
+  var entries: List[CorrelatedEntry] = []
+  var index = 0
+  while index < rows.len() {
+    if cond.column < 0 or cond.column >= rows[index].len() { return null }
+    let converted = affinity.comparison_pair(cond.affinity, rows[index][cond.column], rows[index][cond.column]).left
+    if !corr_is_null(converted) {
+      entries += [CorrelatedEntry(value: converted, row_index: index)]
+    }
+    index += 1
+  }
+  let ordered = sort_correlated_entries(entries, cond.collation)
+  var values: List[value.Value] = []
+  var row_indices: List[Int] = []
+  for entry in ordered {
+    values += [entry.value]
+    row_indices += [entry.row_index]
+  }
+  let out: CorrelatedSorted? = CorrelatedSorted(values: values, rows: row_indices)
+  out
+}
+
+pure lower_bound_correlated(values: List[value.Value], key: value.Value, collation: value.Collation) -> Int {
+  var low = 0
+  var high = values.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if value_compare.compare_values(values[middle], key, collation) < 0 { low = middle + 1 } else { high = middle }
+  }
+  low
+}
+
+pure upper_bound_correlated(values: List[value.Value], key: value.Value, collation: value.Collation) -> Int {
+  var low = 0
+  var high = values.len()
+  while low < high {
+    let middle = (low + high) / 2
+    if value_compare.compare_values(values[middle], key, collation) <= 0 { low = middle + 1 } else { high = middle }
+  }
+  low
+}
+
+pure correlated_bounds(op: ast.BinaryOp, values: List[value.Value], key: value.Value, collation: value.Collation) -> CorrelatedRange {
+  let total = values.len()
+  match op {
+    ast.Less => {
+      let bound = lower_bound_correlated(values, key, collation)
+      CorrelatedRange(lo: 0, hi: bound)
+    },
+    ast.LessEqual => {
+      let bound = upper_bound_correlated(values, key, collation)
+      CorrelatedRange(lo: 0, hi: bound)
+    },
+    ast.Greater => {
+      let bound = upper_bound_correlated(values, key, collation)
+      CorrelatedRange(lo: bound, hi: total)
+    },
+    ast.GreaterEqual => {
+      let bound = lower_bound_correlated(values, key, collation)
+      CorrelatedRange(lo: bound, hi: total)
+    },
+    ast.Equal => {
+      let lo = lower_bound_correlated(values, key, collation)
+      let hi = upper_bound_correlated(values, key, collation)
+      CorrelatedRange(lo: lo, hi: hi)
+    },
+    else => CorrelatedRange(lo: 0, hi: 0),
+  }
+}
+
+proc sorted_condition_count(cond: fast_expr.InnerComparison, sorted: CorrelatedSorted, outer_raw: value.Value) -> Int {
+  let converted_outer = affinity.comparison_pair(cond.affinity, outer_raw, outer_raw).right
+  if corr_is_null(converted_outer) { return 0 }
+  match cond.op {
+    ast.NotEqual => {
+      let lo = lower_bound_correlated(sorted.values, converted_outer, cond.collation)
+      let hi = upper_bound_correlated(sorted.values, converted_outer, cond.collation)
+      return sorted.values.len() - (hi - lo)
+    },
+    else => {},
+  }
+  let bounds = correlated_bounds(cond.op, sorted.values, converted_outer, cond.collation)
+  let count = bounds.hi - bounds.lo
+  if count < 0 { 0 } else { count }
+}
+
+proc correlated_agg_begin(agg: CorrelatedAggregate) -> Result[aggregate.AggregateState, failure.DbError] {
+  let started = aggregate.start(agg.name, agg.argc)?
+  let state_opt = started
+  if state_opt == null {
+    return Err(failure.DbError.Mismatch(message: "aggregate lookup returned no state"))
+  }
+  let state_val = state_opt
+  Ok(state_val)
+}
+
+proc correlated_agg_step(state: aggregate.AggregateState, agg: CorrelatedAggregate, arg_value: value.Value) -> Result[aggregate.AggregateState, failure.DbError] {
+  let operand = relation.Operand(value: arg_value, affinity: agg.affinity, collation: agg.collation, explicit: agg.explicit, json: false)
+  aggregate.step(state, [operand])
+}
+
+proc correlated_agg_arg(agg: CorrelatedAggregate, row: List[value.Value], outer_arg: value.Value, environment: relation.Env) -> value.Value {
+  let col_opt = agg.column
+  if col_opt != null {
+    let col = col_opt ?? -1
+    if col >= 0 and col < row.len() { return row[col] }
+    return value.SqlNull
+  }
+  if agg.outer_only { return outer_arg }
+  let eval_rows = [row] + environment.rows
+  fast_expr.eval(agg.fast, eval_rows, environment.parameters)
+}
+
+proc evaluate_correlated_table(info: CorrelatedTablePlan, environment: relation.Env) -> Result[List[List[value.Value]], failure.DbError] {
+  let conds_opt = info.conds
+  if conds_opt != null and environment.rows.len() == info.outer_depth and info.inner_env.identity {
+    let conds = conds_opt ?? []
+    if conds.len() > 0 {
+      let dummy: List[value.Value] = []
+      let eval_rows = [dummy] + environment.rows
+      var outer_values: List[value.Value] = []
+      for cond in conds {
+        outer_values += [fast_expr.eval(cond.outer, eval_rows, environment.parameters)]
+      }
+      let agg_opt = info.agg
+      if agg_opt != null and environment.rows.len() == info.outer_depth {
+        let agg = agg_opt
+        var outer_arg = value.SqlNull
+        if agg.outer_only {
+          outer_arg = fast_expr.eval(agg.fast, eval_rows, environment.parameters)
+        }
+        var state = correlated_agg_begin(agg)?
+        if conds.len() == 1 {
+          let cond = conds[0]
+          let outer_raw = outer_values[0]
+          let sorted_opt = info.sorted0
+          if sorted_opt != null {
+            let sorted = sorted_opt ?? CorrelatedSorted(values: [], rows: [])
+            let converted_outer = affinity.comparison_pair(cond.affinity, outer_raw, outer_raw).right
+            if !corr_is_null(converted_outer) {
+              let bounds = correlated_bounds(cond.op, sorted.values, converted_outer, cond.collation)
+              var position = bounds.lo
+              while position < bounds.hi and position < sorted.rows.len() {
+                let row = info.rows[sorted.rows[position]]
+                let next_state = correlated_agg_step(state, agg, correlated_agg_arg(agg, row, outer_arg, environment))?
+                state = next_state
+                position += 1
+              }
+            }
+          } else {
+            for row in info.rows {
+              let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+              if fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_raw, cond.collation) == value.IsTrue {
+                let next_state = correlated_agg_step(state, agg, correlated_agg_arg(agg, row, outer_arg, environment))?
+                state = next_state
+              }
+            }
+          }
+        } else {
+          let sorted_opt = info.sorted0
+          if sorted_opt != null {
+            let sorted = sorted_opt ?? CorrelatedSorted(values: [], rows: [])
+            let first = conds[0]
+            let converted_outer = affinity.comparison_pair(first.affinity, outer_values[0], outer_values[0]).right
+            if !corr_is_null(converted_outer) {
+              let bounds = correlated_bounds(first.op, sorted.values, converted_outer, first.collation)
+              var position = bounds.lo
+              while position < bounds.hi and position < sorted.rows.len() {
+                let row = info.rows[sorted.rows[position]]
+                var matched = true
+                var cond_index = 1
+                while cond_index < conds.len() {
+                  let cond = conds[cond_index]
+                  let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+                  if fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_values[cond_index], cond.collation) != value.IsTrue {
+                    matched = false
+                    break
+                  }
+                  cond_index += 1
+                }
+                if matched {
+                  let next_state = correlated_agg_step(state, agg, correlated_agg_arg(agg, row, outer_arg, environment))?
+                  state = next_state
+                }
+                position += 1
+              }
+            }
+          } else {
+            for row in info.rows {
+              var matched = true
+              var cond_index = 0
+              while cond_index < conds.len() {
+                let cond = conds[cond_index]
+                let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+                if fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_values[cond_index], cond.collation) != value.IsTrue {
+                  matched = false
+                  break
+                }
+                cond_index += 1
+              }
+              if matched {
+                let next_state = correlated_agg_step(state, agg, correlated_agg_arg(agg, row, outer_arg, environment))?
+                state = next_state
+              }
+            }
+          }
+        }
+        let finished = aggregate.finish(state)?
+        var out: List[List[value.Value]] = []
+        out += [[finished]]
+        return Ok(out)
+      }
+      var count = 0
+      var found = false
+      if conds.len() == 1 {
+        let cond = conds[0]
+        let outer_raw = outer_values[0]
+        let sorted_opt = info.sorted0
+        if sorted_opt != null {
+          let sorted = sorted_opt ?? CorrelatedSorted(values: [], rows: [])
+          count = sorted_condition_count(cond, sorted, outer_raw)
+          if count > 0 { found = true }
+        } else {
+          for row in info.rows {
+            let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+            let truth = fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_raw, cond.collation)
+            if truth == value.IsTrue {
+              if info.want_count { count += 1 } else { found = true; break }
+            }
+          }
+        }
+      } else {
+        let sorted_opt = info.sorted0
+        if sorted_opt != null {
+          let sorted = sorted_opt ?? CorrelatedSorted(values: [], rows: [])
+          let first = conds[0]
+          let converted_outer = affinity.comparison_pair(first.affinity, outer_values[0], outer_values[0]).right
+          if !corr_is_null(converted_outer) {
+            let bounds = correlated_bounds(first.op, sorted.values, converted_outer, first.collation)
+            var position = bounds.lo
+            while position < bounds.hi and position < sorted.rows.len() {
+              let row = info.rows[sorted.rows[position]]
+              var matched = true
+              var cond_index = 1
+              while cond_index < conds.len() {
+                let cond = conds[cond_index]
+                let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+                if fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_values[cond_index], cond.collation) != value.IsTrue {
+                  matched = false
+                  break
+                }
+                cond_index += 1
+              }
+              if matched {
+                if info.want_count { count += 1 } else { found = true; break }
+              }
+              position += 1
+            }
+          }
+        } else {
+          for row in info.rows {
+            var matched = true
+            var cond_index = 0
+            while cond_index < conds.len() {
+              let cond = conds[cond_index]
+              let value_at = if cond.column >= 0 and cond.column < row.len() { row[cond.column] } else { value.SqlNull }
+              if fast_expr.compare_condition(cond.affinity, cond.op, value_at, outer_values[cond_index], cond.collation) != value.IsTrue {
+                matched = false
+                break
+              }
+              cond_index += 1
+            }
+            if matched {
+              if info.want_count { count += 1 } else { found = true; break }
+            }
+          }
+        }
+      }
+      if info.want_count {
+        var out: List[List[value.Value]] = []
+        out += [[value.SqlInt(count)]]
+        return Ok(out)
+      }
+      var out: List[List[value.Value]] = []
+      if found { out += [[]] }
+      return Ok(out)
+    }
+  }
+  var count = 0
+  var found = false
+  let agg_fallback = info.agg
+  if agg_fallback != null and info.inner_env.identity and environment.rows.len() == info.outer_depth {
+    let agg = agg_fallback
+    let dummy: List[value.Value] = []
+    var outer_arg = value.SqlNull
+    if agg.outer_only {
+      let eval_outer_rows = [dummy] + environment.rows
+      outer_arg = fast_expr.eval(agg.fast, eval_outer_rows, environment.parameters)
+    }
+    var state = correlated_agg_begin(agg)?
+    for row in info.rows {
+      let split = env_split_rows(info.inner_env, row)
+      let eval_rows = split + environment.rows
+      if fast_expr.eval_truth(info.filter, eval_rows, environment.parameters) == value.IsTrue {
+        let arg_val = correlated_agg_arg(agg, row, outer_arg, environment)
+        let next_state = correlated_agg_step(state, agg, arg_val)?
+        state = next_state
+      }
+    }
+    let finished = aggregate.finish(state)?
+    var out: List[List[value.Value]] = []
+    out += [[finished]]
+    return Ok(out)
+  }
+  for row in info.rows {
+    let split = env_split_rows(info.inner_env, row)
+    let eval_rows = split + environment.rows
+    if fast_expr.eval_truth(info.filter, eval_rows, environment.parameters) == value.IsTrue {
+      if info.want_count {
+        count += 1
+      } else {
+        found = true
+        break
+      }
+    }
+  }
+  if info.want_count {
+    var out: List[List[value.Value]] = []
+    out += [[value.SqlInt(count)]]
+    return Ok(out)
+  }
+  var out: List[List[value.Value]] = []
+  if found { out += [[]] }
+  Ok(out)
 }
 
 proc run_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
@@ -3724,6 +4987,7 @@ proc run_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Re
         Err(failure.DbError.Mismatch(message: "unknown subquery mode"))
       }
     },
+    CorrelatedTable(info) => evaluate_correlated_table(info, outer),
   }
 }
 
@@ -3791,6 +5055,27 @@ proc evaluate_marker_in(expr: ast.Expr, environment: relation.Env, runtime: Sour
   let info = marker ?? subquery.InMarker(subject: ast.Literal(value.SqlNull), index: 0, negated: false, collation: null)
   let entry = lookup_subquery_entry(runtime.subqueries, info.index)?
   let subject = eval_query_expr(info.subject, environment, runtime)?
+  let membership_opt = entry.membership
+  if membership_opt != null {
+    let membership = membership_opt ?? InMembership(affinity: value.NoAffinity, collation: value.Binary, keys: {}, has_null: false, row_count: 0)
+    let applies = membership_applies(membership, subject, entry.columns)?
+    if applies {
+      let left = subject.fields[0]
+      var base_truth = value.IsFalse
+      let converted = affinity.comparison_pair(membership.affinity, left.value, left.value).left
+      if corr_is_null(converted) {
+        if membership.row_count > 0 { base_truth = value.IsUnknown }
+      } else {
+        let key = sort.value_key(converted, membership.collation)
+        match membership.keys.get(key) {
+          Ok(_) => { base_truth = value.IsTrue },
+          Err(_) => { if membership.has_null { base_truth = value.IsUnknown } },
+        }
+      }
+      let final_truth = if info.negated { arithmetic.not_truth(base_truth) } else { base_truth }
+      return Ok(single_eval(subquery.QField(value: truth_to_value(final_truth), affinity: value.NoAffinity, collation: info.collation, explicit: info.collation != null, json: false)))
+    }
+  }
   let rows = subquery_rows(entry, 2, environment, runtime.limits.sort_rows)?
   let expected = if subject.single { 1 } else { subject.fields.len() }
   var index = 0
@@ -3802,15 +5087,32 @@ proc evaluate_marker_in(expr: ast.Expr, environment: relation.Env, runtime: Sour
   }
   var matched = false
   var saw_unknown = false
-  index = 0
-  while index < rows.len() {
-    let truth = compare_in_row(subject, rows[index], entry.columns, environment)?
-    if truth == value.IsTrue {
-      matched = true
-      break
+  if subject.single and entry.columns.len() == 1 {
+    let left = subject.fields[0]
+    let right_name = subquery.collation_name(entry.columns[0].collation)
+    let affinity_kind = compare_pair_affinity(left.affinity, entry.columns[0].affinity)
+    let collation_kind = in_effective_collation(left.collation, left.explicit, right_name)?
+    index = 0
+    while index < rows.len() {
+      let field_truth = value_compare.compare_truth_with_affinity(affinity_kind, value_compare.Equal, left.value, rows[index][0], collation_kind)
+      if field_truth == value.IsTrue {
+        matched = true
+        break
+      }
+      if field_truth == value.IsUnknown { saw_unknown = true }
+      index += 1
     }
-    if truth == value.IsUnknown { saw_unknown = true }
-    index += 1
+  } else {
+    index = 0
+    while index < rows.len() {
+      let truth = compare_in_row(subject, rows[index], entry.columns, environment)?
+      if truth == value.IsTrue {
+        matched = true
+        break
+      }
+      if truth == value.IsUnknown { saw_unknown = true }
+      index += 1
+    }
   }
   var base_truth = value.IsFalse
   if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
@@ -4406,10 +5708,199 @@ proc compile_nested_plan(ctx: CompileContext, select: ast.Select, outer_scopes: 
   compile_select_with(child, select)
 }
 
-proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes: List[relation.Scope], kind: SubqueryKind) -> Result[SubqueryEntry, failure.DbError] {
+pure plan_table_info(plan: QueryPlan) -> TableSourcePlan? {
+  match plan.source {
+    PlanTable(info) => { let out: TableSourcePlan? = info; out },
+    else => null,
+  }
+}
+
+pure scalar_aggregate_output_ok(plan: QueryPlan) -> Bool {
+  if plan.output.len() != 1 or plan.columns.len() != 1 { return false }
+  match plan.output[0].source {
+    OutputCompute(expr) => match expr {
+      ast.Parameter(index) => index == plan.parameter_base,
+      else => false,
+    },
+    else => false,
+  }
+}
+
+proc try_build_correlated_table(ctx: CompileContext, plan: QueryPlan, outer_scopes: List[relation.Scope], kind: SubqueryKind) -> CorrelatedTablePlan? {
+  if kind == SubqueryIn { return null }
+  if ctx.snapshot.page_count > 32 { return null }
+  if plan.compound_members != null or plan.values_rows != null { return null }
+  if plan.windows.len() > 0 or plan.order_keys.len() > 0 or plan.distinct { return null }
+  if plan.having != null or plan.limit != -1 or plan.offset != 0 { return null }
+  let table_opt = plan_table_info(plan)
+  if table_opt == null { return null }
+  let table_info = table_opt
+  if table_info.direction != tree.Forward or table_info.start_rowid != null or table_info.end_rowid != null { return null }
+  let table = table_info.table
+  if table.root_page == 0 or table.body.without_rowid { return null }
+  let filter_opt = plan.filter
+  if filter_opt == null { return null }
+  let compiled = fast_expr.compile(filter_opt, plan.source_env.scopes + split_outer_scopes(outer_scopes))
+  if compiled == null { return null }
+  var want_count = false
+  var agg_plan: CorrelatedAggregate? = null
+  if kind == SubqueryScalar {
+    let group_opt = plan.group
+    if group_opt == null { return null }
+    let group_plan = group_opt
+    if group_plan.keys.len() != 0 or group_plan.aggregates.len() != 1 { return null }
+    let agg = group_plan.aggregates[0]
+    if !scalar_aggregate_output_ok(plan) { return null }
+    let lower = ascii_fold(agg.call.name)
+    let argc = agg.call.args.len()
+    if lower == "count" and agg.call.star and argc == 0 {
+      if agg.distinct or agg.call.distinct or agg.filter != null or agg.order_by.len() != 0 { return null }
+      want_count = true
+    } else {
+      if agg.distinct or agg.call.distinct or agg.filter != null or agg.order_by.len() != 0 { return null }
+      if agg.call.star or argc != 1 { return null }
+      let is_aggregate = lower == "count" or lower == "sum" or lower == "total" or lower == "avg" or lower == "min" or lower == "max"
+      if !is_aggregate or !plan.source_env.identity { return null }
+      let compiled_arg = fast_expr.compile(agg.call.args[0], plan.source_env.scopes + split_outer_scopes(outer_scopes))
+      if compiled_arg == null { return null }
+      let arg_fast = compiled_arg
+      let arg_col_opt = fast_expr.depth0_column(arg_fast)
+      let coll_name_opt = fast_expr.operand_collation(arg_fast)
+      var coll_opt: value.Collation? = null
+      if coll_name_opt != null {
+        let parsed_coll = match parse_collation(coll_name_opt ?? "") {
+          Ok(kind) => { let found: value.Collation? = kind; found },
+          Err(_) => null,
+        }
+        if parsed_coll == null { return null }
+        coll_opt = parsed_coll
+      }
+      let outer_only = !fast_expr.references_depth(arg_fast, 0)
+      let built_agg = CorrelatedAggregate(name: lower, argc: argc, column: arg_col_opt, fast: arg_fast, outer_only: outer_only, affinity: fast_expr.operand_affinity(arg_fast), collation: coll_opt, explicit: fast_expr.operand_explicit(arg_fast))
+      agg_plan = built_agg
+    }
+  } else {
+    if plan.group != null { return null }
+  }
+  var rows: List[List[value.Value]] = []
+  var too_many = false
+  let attempt = try {
+    for row in catalog.scan_rows(ctx.snapshot, table, ctx.max_payload) {
+      if rows.len() >= 256 {
+        too_many = true
+        break
+      }
+      var source_values = row.values
+      source_values += [value.SqlInt(row.rowid ?? 0)]
+      rows += [source_values]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => {},
+    Err(_) => { return null },
+  }
+  if too_many { return null }
+  var conds_opt: List[fast_expr.InnerComparison]? = null
+  var sorted_opt: CorrelatedSorted? = null
+  let outer_depth = split_outer_scopes(outer_scopes).len()
+  if plan.source_env.identity {
+    let extracted = fast_expr.extract_inner_comparisons(compiled)
+    if extracted != null {
+      let cond_list = extracted
+      if cond_list.len() > 0 {
+        conds_opt = cond_list
+        let first_cond = cond_list[0]
+        sorted_opt = build_correlated_sorted(rows, first_cond)
+      }
+    }
+  }
+  let out: CorrelatedTablePlan? = CorrelatedTablePlan(rows: rows, filter: compiled, inner_env: plan.source_env, want_count: want_count, conds: conds_opt, sorted0: sorted_opt, outer_depth: outer_depth, agg: agg_plan)
+  out
+}
+
+pure parse_in_left_collation(left: InLeft, right_name: Str) -> Result[value.Collation, failure.DbError] {
+  if left.explicit and left.collation != null {
+    return subquery.parse_collation(left.collation ?? "")
+  }
+  if left.collation != null {
+    return subquery.parse_collation(left.collation ?? "")
+  }
+  subquery.parse_collation(right_name)
+}
+
+pure in_effective_collation(left_collation: Str?, left_explicit: Bool, right_collation: Str) -> Result[value.Collation, failure.DbError] {
+  if left_explicit and left_collation != null {
+    return subquery.parse_collation(left_collation ?? "")
+  }
+  if left_collation != null {
+    return subquery.parse_collation(left_collation ?? "")
+  }
+  subquery.parse_collation(right_collation)
+}
+
+proc in_left_from_expr(expr: ast.Expr, scopes: List[relation.Scope]) -> InLeft? {
+  let affinity_opt = match expr_affinity(expr, scopes) {
+    Ok(kind) => { let found: value.Affinity? = kind; found },
+    Err(_) => null,
+  }
+  let info_opt = match expr_collation_info(expr, scopes) {
+    Ok(info) => { let found: CollInfo? = info; found },
+    Err(_) => null,
+  }
+  if affinity_opt == null or info_opt == null { return null }
+  let affinity = affinity_opt ?? value.NoAffinity
+  let info = info_opt ?? CollInfo(kind: value.Binary, explicit: false, has: false)
+  let coll: Str? = if info.has { subquery.collation_name(info.kind) } else { null }
+  let out: InLeft? = InLeft(affinity: affinity, collation: coll, explicit: info.explicit)
+  out
+}
+
+proc build_in_membership(columns: List[ColumnMeta], rows: List[List[value.Value]], in_left: InLeft?) -> InMembership? {
+  let left_opt = in_left
+  if left_opt == null { return null }
+  let left = left_opt ?? InLeft(affinity: value.NoAffinity, collation: null, explicit: false)
+  if columns.len() != 1 { return null }
+  let right_name = subquery.collation_name(columns[0].collation)
+  let affinity_kind = compare_pair_affinity(left.affinity, columns[0].affinity)
+  if !affinity_conversion_independent(affinity_kind) { return null }
+  let collation_opt = match parse_in_left_collation(left, right_name) {
+    Ok(kind) => { let found: value.Collation? = kind; found },
+    Err(_) => null,
+  }
+  if collation_opt == null { return null }
+  let collation_kind = collation_opt ?? value.Binary
+  var keys: Map[Bool] = {}
+  var has_null = false
+  var row_count = 0
+  for row in rows {
+    if row.len() != 1 { return null }
+    row_count += 1
+    let converted = affinity.comparison_pair(affinity_kind, row[0], row[0]).right
+    if corr_is_null(converted) {
+      has_null = true
+    } else {
+      keys[sort.value_key(converted, collation_kind)] = true
+    }
+  }
+  let out: InMembership? = InMembership(affinity: affinity_kind, collation: collation_kind, keys: keys, has_null: has_null, row_count: row_count)
+  out
+}
+
+proc membership_applies(membership: InMembership, subject: subquery.QEval, columns: List[ColumnMeta]) -> Result[Bool, failure.DbError] {
+  if !subject.single or subject.fields.len() != 1 or columns.len() != 1 { return Ok(false) }
+  let left = subject.fields[0]
+  let right_name = subquery.collation_name(columns[0].collation)
+  let affinity_kind = compare_pair_affinity(left.affinity, columns[0].affinity)
+  if affinity_kind != membership.affinity { return Ok(false) }
+  let collation_kind = in_effective_collation(left.collation, left.explicit, right_name)?
+  Ok(collation_kind == membership.collation)
+}
+
+proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes: List[relation.Scope], kind: SubqueryKind, in_left: InLeft?) -> Result[SubqueryEntry, failure.DbError] {
   let plan = compile_nested_plan(ctx, select, outer_scopes)?
   if ctx.probe {
-    return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null)))
+    return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null), membership: null))
   }
   let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
   let probe_ok = match compile_select_with(probe_ctx, select) {
@@ -4417,9 +5908,13 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
     Err(_) => false,
   }
   if !probe_ok {
-    return Ok(SubqueryEntry(columns: plan.columns, body: Live(plan)))
+    let correlated = try_build_correlated_table(ctx, plan, outer_scopes, kind)
+    if correlated != null {
+      return Ok(SubqueryEntry(columns: plan.columns, body: CorrelatedTable(correlated), membership: null))
+    }
+    return Ok(SubqueryEntry(columns: plan.columns, body: Live(plan), membership: null))
   }
-  let live_entry = SubqueryEntry(columns: plan.columns, body: Live(plan))
+  let live_entry = SubqueryEntry(columns: plan.columns, body: Live(plan), membership: null)
   let compile_env = relation.Env(scopes: [], rows: [], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
   let mode = match kind {
     SubqueryScalar => 0,
@@ -4434,9 +5929,13 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
         stored_rows = []
         if rows.len() > 0 { stored_rows += [[]] }
       }
-      Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, stored_rows, null)))
+      var membership_opt: InMembership? = null
+      if kind == SubqueryIn {
+        membership_opt = build_in_membership(plan.columns, stored_rows, in_left)
+      }
+      Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, stored_rows, null), membership: membership_opt))
     },
-    Err(error) => Ok(SubqueryEntry(columns: plan.columns, body: Precompute(false, [], error))),
+    Err(error) => Ok(SubqueryEntry(columns: plan.columns, body: Precompute(false, [], error), membership: null)),
   }
 }
 
@@ -4471,21 +5970,55 @@ pure check_join_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, 
   Ok(())
 }
 
-proc join_candidate_matches(plan: JoinPlan, runtime: SourceRuntime, left_row: List[value.Value], right_row: List[value.Value], combined_row: List[value.Value]) -> Result[Bool, failure.DbError] {
+pure join_row_key(keys: List[JoinKeyPlan], use_left: Bool, row: List[value.Value], parameters: List[value.Value]) -> Str? {
+  var out = ""
+  var index = 0
+  while index < keys.len() {
+    let key = keys[index]
+    let expr = if use_left { key.left } else { key.right }
+    let raw = fast_expr.eval(expr, [row], parameters)
+    let converted = affinity.comparison_pair(key.affinity, raw, raw).left
+    match converted {
+      value.SqlNull => { let absent: Str? = null; return absent },
+      else => {},
+    }
+    if index > 0 { out += "|" }
+    out += sort.value_key(converted, key.collation)
+    index += 1
+  }
+  let present: Str? = out
+  present
+}
+
+proc join_candidate_matches_fast(plan: JoinPlan, runtime: SourceRuntime, left_row: List[value.Value], right_row: List[value.Value], combined_row: List[value.Value], on_fast: fast_expr.FExpr?, using_fast: fast_expr.FExpr?) -> Result[Bool, failure.DbError] {
   if plan.using_expr != null {
     let values = join_layout.using_values(plan.layout, left_row, right_row)
-    let env = plan_env([plan.using_scope], [values], runtime.parameters, runtime)
-    let result = evaluate_expr_scalar(plan.using_expr ?? ast.Literal(value.SqlNull), env, runtime)?
-    if arithmetic.truth_of(result) != value.IsTrue {
-      return Ok(false)
+    if using_fast != null {
+      let eval_rows = [values] + runtime.outer_rows
+      if fast_expr.eval_truth(using_fast, eval_rows, runtime.parameters) != value.IsTrue {
+        return Ok(false)
+      }
+    } else {
+      let env = plan_env([plan.using_scope], [values], runtime.parameters, runtime)
+      let result = evaluate_expr_scalar(plan.using_expr ?? ast.Literal(value.SqlNull), env, runtime)?
+      if arithmetic.truth_of(result) != value.IsTrue {
+        return Ok(false)
+      }
     }
   }
   if plan.on != null {
-    let env_rows = env_split_rows(plan.on_env, combined_row)
-    let env = plan_env(plan.on_env.scopes, env_rows, runtime.parameters, runtime)
-    let result = evaluate_expr_scalar(plan.on ?? ast.Literal(value.SqlNull), env, runtime)?
-    if arithmetic.truth_of(result) != value.IsTrue {
-      return Ok(false)
+    if on_fast != null {
+      let eval_rows = env_split_rows(plan.on_env, combined_row) + runtime.outer_rows
+      if fast_expr.eval_truth(on_fast, eval_rows, runtime.parameters) != value.IsTrue {
+        return Ok(false)
+      }
+    } else {
+      let env_rows = env_split_rows(plan.on_env, combined_row)
+      let env = plan_env(plan.on_env.scopes, env_rows, runtime.parameters, runtime)
+      let result = evaluate_expr_scalar(plan.on ?? ast.Literal(value.SqlNull), env, runtime)?
+      if arithmetic.truth_of(result) != value.IsTrue {
+        return Ok(false)
+      }
     }
   }
   Ok(true)
@@ -4531,101 +6064,6 @@ stream function_rows(info: FunctionPlan, runtime: SourceRuntime, outer_scopes: L
   }
 }
 
-stream join_rows(plan: JoinPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
-  let layout = plan.layout
-  let null_left = null_values(plan.left_scope.columns.len())
-  let null_right = null_values(plan.right_scope.columns.len())
-  let is_right = match plan.kind {
-    ast.RightJoin => true,
-    else => false,
-  }
-  let is_left = match plan.kind {
-    ast.LeftJoin => true,
-    else => false,
-  }
-  let is_full = match plan.kind {
-    ast.FullJoin => true,
-    else => false,
-  }
-  if is_right or is_full {
-    var right_rows: List[List[value.Value]] = []
-    for right_row in source_plan_rows(plan.right, runtime, [], []) {
-      let _ = check_join_capacity(right_rows.len(), runtime.limits)?
-      right_rows += [right_row]
-    }
-    var right_matched: Map[Bool] = {}
-    for left_row in source_plan_rows(plan.left, runtime, [], []) {
-      var left_matched = false
-      var index = 0
-      while index < right_rows.len() {
-        let right_row = right_rows[index]
-        let combined = join_layout.build_row(layout, left_row, right_row)
-        let matched = join_candidate_matches(plan, runtime, left_row, right_row, combined)?
-        if matched {
-          left_matched = true
-          right_matched[f"{index}"] = true
-          yield combined
-        }
-        index += 1
-      }
-      if !left_matched and is_full {
-        let combined = join_layout.build_row(layout, left_row, null_right)
-        yield combined
-      }
-    }
-    var index = 0
-    while index < right_rows.len() {
-      let was_matched = right_matched.get(f"{index}") ?? false
-      if !was_matched {
-        let combined = join_layout.build_row(layout, null_left, right_rows[index])
-        yield combined
-      }
-      index += 1
-    }
-  } else if plan.right_correlated {
-    for left_row in source_plan_rows(plan.left, runtime, [], []) {
-      var matched = false
-      let context_rows = env_split_rows(plan.left_env, left_row)
-      for right_row in source_plan_rows(plan.right, runtime, plan.left_env.scopes, context_rows) {
-        let combined = join_layout.build_row(layout, left_row, right_row)
-        let holds = join_candidate_matches(plan, runtime, left_row, right_row, combined)?
-        if holds {
-          matched = true
-          yield combined
-        }
-      }
-      if !matched and is_left {
-        let combined = join_layout.build_row(layout, left_row, null_right)
-        yield combined
-      }
-    }
-  } else {
-    var right_rows: List[List[value.Value]] = []
-    for right_row in source_plan_rows(plan.right, runtime, [], []) {
-      let _ = check_join_capacity(right_rows.len(), runtime.limits)?
-      right_rows += [right_row]
-    }
-    for left_row in source_plan_rows(plan.left, runtime, [], []) {
-      var matched = false
-      var index = 0
-      while index < right_rows.len() {
-        let right_row = right_rows[index]
-        let combined = join_layout.build_row(layout, left_row, right_row)
-        let holds = join_candidate_matches(plan, runtime, left_row, right_row, combined)?
-        if holds {
-          matched = true
-          yield combined
-        }
-        index += 1
-      }
-      if !matched and is_left {
-        let combined = join_layout.build_row(layout, left_row, null_right)
-        yield combined
-      }
-    }
-  }
-}
-
 pure check_recursive_limit(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
   if held >= limits.compound_terms {
     return Err(failure.DbError.ResourceLimit(limit: "compound_terms", message: f"recursive query would generate {held + 1} rows, exceeding the limit of {limits.compound_terms}"))
@@ -4653,7 +6091,7 @@ stream recursive_cte_rows(info: RecursiveCtePlan, runtime: SourceRuntime) -> Str
         max_total = info.offset + info.limit
       }
     }
-    var seen: List[List[value.Value]] = []
+    var seen: Map[Bool] = {}
     var queue: List[List[value.Value]] = []
     var head = 0
     var generated = 0
@@ -4663,12 +6101,17 @@ stream recursive_cte_rows(info: RecursiveCtePlan, runtime: SourceRuntime) -> Str
       for row in execute_plan(term, runtime.outer_scopes, runtime.outer_rows, null) {
         if stop { break }
         var skip_row = false
+        var row_key = ""
         if info.distinct {
-          if tuple_seen(seen, row, collations) { skip_row = true }
+          row_key = sort.row_key(row, collations)
+          match seen.get(row_key) {
+            Ok(_) => { skip_row = true },
+            Err(_) => {},
+          }
         }
         if !skip_row {
           let _capacity = check_recursive_limit(generated, runtime.limits)?
-          if info.distinct { seen += [row] }
+          if info.distinct { seen[row_key] = true }
           queue += [row]
           if generated >= info.offset { yield row }
           generated += 1
@@ -4684,17 +6127,597 @@ stream recursive_cte_rows(info: RecursiveCtePlan, runtime: SourceRuntime) -> Str
         for row in execute_plan(term, runtime.outer_scopes, runtime.outer_rows, working) {
           if stop { break }
           var skip_row = false
+          var row_key = ""
           if info.distinct {
-            if tuple_seen(seen, row, collations) { skip_row = true }
+            row_key = sort.row_key(row, collations)
+            match seen.get(row_key) {
+              Ok(_) => { skip_row = true },
+              Err(_) => {},
+            }
           }
           if !skip_row {
             let _capacity = check_recursive_limit(generated, runtime.limits)?
-            if info.distinct { seen += [row] }
+            if info.distinct { seen[row_key] = true }
             queue += [row]
             if generated >= info.offset { yield row }
             generated += 1
             if has_limit and generated >= max_total { stop = true }
           }
+        }
+      }
+    }
+  }
+}
+
+pure join_step_flattenable(plan: JoinPlan) -> Bool {
+  let kind_ok = match plan.kind {
+    ast.InnerJoin => true,
+    ast.CrossJoin => true,
+    else => false,
+  }
+  if !kind_ok { return false }
+  if plan.using_expr != null or plan.using_scope.columns.len() != 0 { return false }
+  if plan.right_correlated { return false }
+  let left_count = plan.left_scope.columns.len()
+  let right_count = plan.right_scope.columns.len()
+  if plan.layout.slots.len() != left_count + right_count { return false }
+  var left_index = 0
+  while left_index < left_count {
+    let left_ok = match plan.layout.slots[left_index] {
+      join_layout.JoinLeft(index) => index == left_index,
+      else => false,
+    }
+    if !left_ok { return false }
+    left_index += 1
+  }
+  var right_index = 0
+  while right_index < right_count {
+    let right_ok = match plan.layout.slots[left_count + right_index] {
+      join_layout.JoinRight(index) => index == right_index,
+      else => false,
+    }
+    if !right_ok { return false }
+    right_index += 1
+  }
+  true
+}
+
+proc build_join_chain(plan: JoinPlan) -> JoinChain? {
+  if !join_step_flattenable(plan) { return null }
+  var top_down: List[JoinPlan] = []
+  var base: SourcePlan = PlanNone
+  var cursor = plan
+  loop {
+    top_down += [cursor]
+    match cursor.left {
+      PlanJoin(left_join) => {
+        if join_step_flattenable(left_join) {
+          cursor = left_join
+        } else {
+          base = PlanJoin(left_join)
+          break
+        }
+      },
+      other => {
+        base = other
+        break
+      },
+    }
+  }
+  var steps: List[JoinPlan] = []
+  var index = top_down.len()
+  while index > 0 {
+    index -= 1
+    steps += [top_down[index]]
+  }
+  let out: JoinChain? = JoinChain(base: base, steps: steps)
+  out
+}
+
+pure chain_start(has_keys: Bool, keys: List[JoinKeyPlan], buckets: Map[IndexBucket], left_row: List[value.Value], parameters: List[value.Value]) -> ChainCandidates {
+  if has_keys {
+    let left_key = join_row_key(keys, true, left_row, parameters)
+    if left_key == null { return ChainCandidates(pos: -1, chain: []) }
+    match buckets.get(left_key ?? "") {
+      Ok(found) => {
+        let chosen = ChainCandidates(pos: found.len() - 1, chain: found)
+        chosen
+      },
+      Err(_) => ChainCandidates(pos: -1, chain: []),
+    }
+  } else {
+    ChainCandidates(pos: 0, chain: [])
+  }
+}
+
+pure parse_reorder_operand(expr: ast.Expr, leaf_scopes: List[relation.Scope]) -> ReorderOperand? {
+  match expr {
+    ast.Literal(value.SqlInt(integer)) => {
+      let out: ReorderOperand? = ReorderOperand(is_column: false, leaf: -1, position: -1, affinity: value.NoAffinity, collation_name: null, literal: integer)
+      out
+    },
+    ast.Column(reference) => {
+      var found_leaf = -1
+      var found_position = -1
+      var found_affinity = value.NoAffinity
+      var found_collation: Str? = null
+      var count = 0
+      var depth = 0
+      while depth < leaf_scopes.len() {
+        let scope = leaf_scopes[depth]
+        match resolve_column_ref(reference, [scope]) {
+          Ok(found) => match found {
+            ColumnFound(_, position, _) => {
+              count += 1
+              found_leaf = depth
+              found_position = position
+              let column = scope.columns[position]
+              found_affinity = column.affinity
+              if column.rowid { found_collation = null } else { found_collation = subquery.collation_name(column.collation) }
+            },
+            else => {},
+          },
+          Err(_) => {},
+        }
+        depth += 1
+      }
+      if count == 1 {
+        let out: ReorderOperand? = ReorderOperand(is_column: true, leaf: found_leaf, position: found_position, affinity: found_affinity, collation_name: found_collation, literal: 0)
+        out
+      } else {
+        null
+      }
+    },
+    else => null,
+  }
+}
+
+pure parse_reorder_predicate(expr: ast.Expr, leaf_scopes: List[relation.Scope]) -> ReorderPredicate? {
+  match expr {
+    ast.Binary(ast.Equal, left, right) => {
+      let left_parsed = parse_reorder_operand(left, leaf_scopes)
+      if left_parsed == null { return null }
+      let right_parsed = parse_reorder_operand(right, leaf_scopes)
+      if right_parsed == null { return null }
+      let lo = left_parsed ?? ReorderOperand(is_column: false, leaf: -1, position: -1, affinity: value.NoAffinity, collation_name: null, literal: 0)
+      let ro = right_parsed ?? ReorderOperand(is_column: false, leaf: -1, position: -1, affinity: value.NoAffinity, collation_name: null, literal: 0)
+      if !lo.is_column and !ro.is_column { return null }
+      var leaves: List[Int] = []
+      if lo.is_column { leaves += [lo.leaf] }
+      if ro.is_column and !list_has_int(leaves, ro.leaf) { leaves += [ro.leaf] }
+      let out: ReorderPredicate? = ReorderPredicate(left: lo, right: ro, leaves: leaves)
+      out
+    },
+    else => null,
+  }
+}
+
+proc collect_reorder_predicates(chain: JoinChain, leaf_scopes: List[relation.Scope]) -> List[ReorderPredicate]? {
+  var preds: List[ReorderPredicate] = []
+  var step_index = 0
+  while step_index < chain.steps.len() {
+    let step = chain.steps[step_index]
+    if step.on != null {
+      for conjunct in split_and_conjuncts(step.on ?? ast.Literal(value.SqlNull)) {
+        let parsed = parse_reorder_predicate(conjunct, leaf_scopes)
+        if parsed == null { return null }
+        preds += [parsed ?? ReorderPredicate(left: ReorderOperand(is_column: false, leaf: -1, position: -1, affinity: value.NoAffinity, collation_name: null, literal: 0), right: ReorderOperand(is_column: false, leaf: -1, position: -1, affinity: value.NoAffinity, collation_name: null, literal: 0), leaves: [])]
+      }
+    }
+    step_index += 1
+  }
+  preds
+}
+
+pure reorder_operand_fexpr(op: ReorderOperand, offset: Int) -> fast_expr.FExpr {
+  if op.is_column {
+    fast_expr.FColumn(0, offset + op.position, op.affinity, op.collation_name)
+  } else {
+    fast_expr.FLiteral(value.SqlInt(op.literal))
+  }
+}
+
+proc reorder_predicate_fexpr(pred: ReorderPredicate, offsets: List[Int], use_offsets: Bool) -> fast_expr.FExpr? {
+  var left_offset = 0
+  if pred.left.is_column and use_offsets { left_offset = offsets[pred.left.leaf] }
+  var right_offset = 0
+  if pred.right.is_column and use_offsets { right_offset = offsets[pred.right.leaf] }
+  let left_fast = reorder_operand_fexpr(pred.left, left_offset)
+  let right_fast = reorder_operand_fexpr(pred.right, right_offset)
+  let affinity_kind = fast_expr.compare_affinity_of(left_fast, right_fast)
+  let coll_opt = fast_expr.compare_collation_of(left_fast, right_fast)
+  if coll_opt == null { return null }
+  let out: fast_expr.FExpr? = fast_expr.FCompare(ast.Equal, left_fast, right_fast, affinity_kind, coll_opt ?? value.Binary, null, false)
+  out
+}
+
+proc try_build_reorder(chain: JoinChain) -> ReorderPlan? {
+  let step_count = chain.steps.len()
+  if step_count < 4 { return null }
+  var all_connected = true
+  var check_index = 0
+  while check_index < step_count {
+    if chain.steps[check_index].keys.len() == 0 { all_connected = false }
+    check_index += 1
+  }
+  if all_connected { return null }
+  let leaf_count = step_count + 1
+  var leaf_sources: List[SourcePlan] = [chain.base]
+  var leaf_scopes: List[relation.Scope] = [chain.steps[0].left_scope]
+  var li = 0
+  while li < step_count {
+    leaf_sources += [chain.steps[li].right]
+    leaf_scopes += [chain.steps[li].right_scope]
+    li += 1
+  }
+  let preds_opt = collect_reorder_predicates(chain, leaf_scopes)
+  if preds_opt == null { return null }
+  let preds = preds_opt ?? []
+  if preds.len() == 0 { return null }
+  var edges: List[ReorderEdge] = []
+  for pred in preds {
+    if pred.left.is_column and pred.right.is_column and pred.left.leaf != pred.right.leaf {
+      edges += [ReorderEdge(left: pred.left, right: pred.right)]
+    }
+  }
+  if edges.len() < leaf_count - 1 { return null }
+  var seen: List[Bool] = []
+  var seeder = 0
+  while seeder < leaf_count { seen += [false]; seeder += 1 }
+  var queue: List[Int] = [0]
+  seen[0] = true
+  var head = 0
+  var reached = 1
+  while head < queue.len() {
+    let node = queue[head]
+    head += 1
+    for edge in edges {
+      var other = -1
+      if edge.left.leaf == node { other = edge.right.leaf } else if edge.right.leaf == node { other = edge.left.leaf }
+      if other >= 0 and other < leaf_count and !seen[other] {
+        seen[other] = true
+        reached += 1
+        queue += [other]
+      }
+    }
+  }
+  if reached != leaf_count { return null }
+  var degree: List[Int] = []
+  var di = 0
+  while di < leaf_count { degree += [0]; di += 1 }
+  for edge in edges {
+    degree[edge.left.leaf] = degree[edge.left.leaf] + 1
+    degree[edge.right.leaf] = degree[edge.right.leaf] + 1
+  }
+  var seed = 0
+  var si = 1
+  while si < leaf_count {
+    if degree[si] > degree[seed] { seed = si }
+    si += 1
+  }
+  var order: List[Int] = [seed]
+  var joined_flags: List[Bool] = []
+  var fi = 0
+  while fi < leaf_count { joined_flags += [false]; fi += 1 }
+  joined_flags[seed] = true
+  while order.len() < leaf_count {
+    var best = -1
+    var best_edges = -1
+    var candidate = 0
+    while candidate < leaf_count {
+      if !joined_flags[candidate] {
+        var links = 0
+        for edge in edges {
+          if edge.left.leaf == candidate and joined_flags[edge.right.leaf] { links += 1 }
+          if edge.right.leaf == candidate and joined_flags[edge.left.leaf] { links += 1 }
+        }
+        if links > best_edges {
+          best_edges = links
+          best = candidate
+        }
+      }
+      candidate += 1
+    }
+    if best < 0 { return null }
+    order += [best]
+    joined_flags[best] = true
+  }
+  var order_pos: List[Int] = []
+  var order_offset: List[Int] = []
+  var pi = 0
+  while pi < leaf_count {
+    order_pos += [-1]
+    order_offset += [0]
+    pi += 1
+  }
+  var running_offset = 0
+  var oi = 0
+  while oi < order.len() {
+    let leaf = order[oi]
+    order_pos[leaf] = oi
+    order_offset[leaf] = running_offset
+    running_offset += leaf_scopes[leaf].columns.len()
+    oi += 1
+  }
+  var leaf_filter_preds: List[List[ReorderPredicate]] = []
+  var empty_filters = 0
+  while empty_filters < leaf_count {
+    leaf_filter_preds += [[]]
+    empty_filters += 1
+  }
+  var step_filter_preds: List[List[ReorderPredicate]] = []
+  var empty_steps = 0
+  while empty_steps < leaf_count {
+    step_filter_preds += [[]]
+    empty_steps += 1
+  }
+  for pred in preds {
+    if pred.leaves.len() == 1 {
+      let leaf = pred.leaves[0]
+      var chosen = leaf_filter_preds[leaf]
+      chosen += [pred]
+      leaf_filter_preds = leaf_filter_preds[..leaf] + [chosen] + leaf_filter_preds[leaf + 1..]
+    } else {
+      let p0 = order_pos[pred.leaves[0]]
+      let p1 = order_pos[pred.leaves[1]]
+      let attach = if p0 > p1 { p0 } else { p1 }
+      var chosen = step_filter_preds[attach]
+      chosen += [pred]
+      step_filter_preds = step_filter_preds[..attach] + [chosen] + step_filter_preds[attach + 1..]
+    }
+  }
+  var leaf_filters: List[List[fast_expr.FExpr]] = []
+  var lf = 0
+  while lf < leaf_count {
+    var compiled_filters: List[fast_expr.FExpr] = []
+    for pred in leaf_filter_preds[lf] {
+      let compiled = reorder_predicate_fexpr(pred, order_offset, false)
+      if compiled == null { return null }
+      compiled_filters += [compiled ?? fast_expr.FLiteral(value.SqlNull)]
+    }
+    leaf_filters += [compiled_filters]
+    lf += 1
+  }
+  var steps: List[ReorderStep] = [ReorderStep(leaf: order[0], keys: [], filters: [])]
+  var depth_index = 1
+  while depth_index < leaf_count {
+    let new_leaf = order[depth_index]
+    var keys: List[ReorderKey] = []
+    for edge in edges {
+      var relevant = false
+      var new_is_left = false
+      if edge.left.leaf == new_leaf and order_pos[edge.right.leaf] < depth_index {
+        relevant = true
+        new_is_left = true
+      } else if edge.right.leaf == new_leaf and order_pos[edge.left.leaf] < depth_index {
+        relevant = true
+        new_is_left = false
+      }
+      if relevant {
+        let orig_left = reorder_operand_fexpr(edge.left, 0)
+        let orig_right = reorder_operand_fexpr(edge.right, 0)
+        let affinity_kind = fast_expr.compare_affinity_of(orig_left, orig_right)
+        var skip_key = false
+        match affinity_kind {
+          value.TextAffinity => { skip_key = true },
+          else => {},
+        }
+        if !skip_key {
+          let coll_opt = fast_expr.compare_collation_of(orig_left, orig_right)
+          if coll_opt == null { return null }
+          let collation_kind = coll_opt ?? value.Binary
+          if new_is_left {
+            let leaf_fast = reorder_operand_fexpr(edge.left, 0)
+            let joined_fast = reorder_operand_fexpr(edge.right, order_offset[edge.right.leaf])
+            keys += [ReorderKey(leaf: leaf_fast, joined: joined_fast, affinity: affinity_kind, collation: collation_kind)]
+          } else {
+            let leaf_fast = reorder_operand_fexpr(edge.right, 0)
+            let joined_fast = reorder_operand_fexpr(edge.left, order_offset[edge.left.leaf])
+            keys += [ReorderKey(leaf: leaf_fast, joined: joined_fast, affinity: affinity_kind, collation: collation_kind)]
+          }
+        }
+      }
+    }
+    if keys.len() == 0 { return null }
+    var compiled_filters: List[fast_expr.FExpr] = []
+    for pred in step_filter_preds[depth_index] {
+      let compiled = reorder_predicate_fexpr(pred, order_offset, true)
+      if compiled == null { return null }
+      compiled_filters += [compiled ?? fast_expr.FLiteral(value.SqlNull)]
+    }
+    steps += [ReorderStep(leaf: new_leaf, keys: keys, filters: compiled_filters)]
+    depth_index += 1
+  }
+  let out: ReorderPlan? = ReorderPlan(order: order, steps: steps, leaf_filters: leaf_filters, leaf_sources: leaf_sources, leaf_count: leaf_count)
+  out
+}
+
+pure reorder_filters_pass(filters: List[fast_expr.FExpr], row: List[value.Value], parameters: List[value.Value]) -> Bool {
+  for filter in filters {
+    if fast_expr.eval_truth(filter, [row], parameters) != value.IsTrue { return false }
+  }
+  true
+}
+
+pure convert_reorder_key(raw: value.Value, affinity_kind: value.Affinity) -> value.Value? {
+  let converted = affinity.comparison_pair(affinity_kind, raw, raw).left
+  if corr_is_null(converted) { return null }
+  let out: value.Value? = converted
+  out
+}
+
+pure leaf_hashed_key(keys: List[ReorderKey], row: List[value.Value], parameters: List[value.Value]) -> Str? {
+  var out = ""
+  var index = 0
+  while index < keys.len() {
+    let key = keys[index]
+    let raw = fast_expr.eval(key.leaf, [row], parameters)
+    let converted = convert_reorder_key(raw, key.affinity)
+    if converted == null { return null }
+    if index > 0 { out += "|" }
+    out += sort.value_key(converted ?? value.SqlNull, key.collation)
+    index += 1
+  }
+  let present: Str? = out
+  present
+}
+
+pure joined_hashed_key(keys: List[ReorderKey], row: List[value.Value], parameters: List[value.Value]) -> Str? {
+  var out = ""
+  var index = 0
+  while index < keys.len() {
+    let key = keys[index]
+    let raw = fast_expr.eval(key.joined, [row], parameters)
+    let converted = convert_reorder_key(raw, key.affinity)
+    if converted == null { return null }
+    if index > 0 { out += "|" }
+    out += sort.value_key(converted ?? value.SqlNull, key.collation)
+    index += 1
+  }
+  let present: Str? = out
+  present
+}
+
+pure reorder_probe(step: ReorderStep, rows: List[List[value.Value]], buckets: Map[IndexBucket], joined_row: List[value.Value], parameters: List[value.Value]) -> ChainCandidates {
+  if step.keys.len() > 0 {
+    let key = joined_hashed_key(step.keys, joined_row, parameters)
+    if key == null { return ChainCandidates(pos: -1, chain: []) }
+    match buckets.get(key ?? "") {
+      Ok(found) => ChainCandidates(pos: found.len() - 1, chain: found),
+      Err(_) => ChainCandidates(pos: -1, chain: []),
+    }
+  } else {
+    ChainCandidates(pos: 0, chain: [])
+  }
+}
+
+stream reordered_chain_rows(plan: ReorderPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let leaf_count = plan.leaf_count
+  var step_rows: List[List[List[value.Value]]] = []
+  var step_buckets: List[Map[IndexBucket]] = []
+  var init = 0
+  while init < leaf_count {
+    step_rows += [[]]
+    step_buckets += [{}]
+    init += 1
+  }
+  var materialize = 1
+  while materialize < leaf_count {
+    let step = plan.steps[materialize]
+    let filters = plan.leaf_filters[step.leaf]
+    var rows: List[List[value.Value]] = []
+    var raw_count = 0
+    for raw_row in source_plan_rows(plan.leaf_sources[step.leaf], runtime, [], []) {
+      let _ = check_join_capacity(raw_count, runtime.limits)?
+      raw_count += 1
+      if reorder_filters_pass(filters, raw_row, runtime.parameters) {
+        rows += [raw_row]
+      }
+    }
+    step_rows[materialize] = rows
+    if step.keys.len() > 0 {
+      var buckets: Map[IndexBucket] = {}
+      var row_index = 0
+      while row_index < rows.len() {
+        let hashed = leaf_hashed_key(step.keys, rows[row_index], runtime.parameters)
+        if hashed != null {
+          let key_text = hashed ?? ""
+          match buckets.get(key_text) {
+            Ok(existing) => { buckets[key_text] = [row_index] + existing },
+            Err(_) => { buckets[key_text] = [row_index] },
+          }
+        }
+        row_index += 1
+      }
+      step_buckets[materialize] = buckets
+    }
+    materialize += 1
+  }
+  let seed = plan.steps[0].leaf
+  let seed_filters = plan.leaf_filters[seed]
+  var level_left: List[List[value.Value]] = []
+  var level_pos: List[Int] = []
+  var level_chain: List[List[Int]] = []
+  var leaf_rows: List[List[value.Value]] = []
+  var fill = 0
+  while fill < leaf_count {
+    level_left += [[]]
+    level_pos += [0]
+    level_chain += [[]]
+    leaf_rows += [[]]
+    fill += 1
+  }
+  for seed_row in source_plan_rows(plan.leaf_sources[seed], runtime, [], []) {
+    if !reorder_filters_pass(seed_filters, seed_row, runtime.parameters) { continue }
+    leaf_rows[seed] = seed_row
+    level_left[0] = seed_row
+    let first = reorder_probe(plan.steps[1], step_rows[1], step_buckets[1], seed_row, runtime.parameters)
+    level_pos[1] = first.pos
+    level_chain[1] = first.chain
+    if plan.steps[1].keys.len() > 0 {
+      if first.pos < 0 { continue }
+    } else if step_rows[1].len() == 0 {
+      continue
+    }
+    var depth = 1
+    while depth >= 1 {
+      let step = plan.steps[depth]
+      var found = false
+      var matched: List[value.Value] = []
+      var new_row: List[value.Value] = []
+      while !found {
+        var has_candidate = false
+        var right_index = 0
+        if step.keys.len() > 0 {
+          let pos = level_pos[depth]
+          if pos >= 0 {
+            has_candidate = true
+            right_index = level_chain[depth][pos]
+            level_pos[depth] = pos - 1
+          }
+        } else {
+          let pos = level_pos[depth]
+          if pos < step_rows[depth].len() {
+            has_candidate = true
+            right_index = pos
+            level_pos[depth] = pos + 1
+          }
+        }
+        if !has_candidate { break }
+        let right_row = step_rows[depth][right_index]
+        let combined = level_left[depth - 1] + right_row
+        if reorder_filters_pass(step.filters, combined, runtime.parameters) {
+          found = true
+          matched = combined
+          new_row = right_row
+        }
+      }
+      if !found {
+        depth -= 1
+      } else {
+        level_left[depth] = matched
+        leaf_rows[step.leaf] = new_row
+        if depth == leaf_count - 1 {
+          var out: List[value.Value] = []
+          var out_index = 0
+          while out_index < leaf_count {
+            out += leaf_rows[out_index]
+            out_index += 1
+          }
+          yield out
+        } else {
+          let next_depth = depth + 1
+          let next_step = plan.steps[next_depth]
+          let next_probe = reorder_probe(next_step, step_rows[next_depth], step_buckets[next_depth], matched, runtime.parameters)
+          level_pos[next_depth] = next_probe.pos
+          level_chain[next_depth] = next_probe.chain
+          var can_descend = true
+          if next_step.keys.len() > 0 {
+            if next_probe.pos < 0 { can_descend = false }
+          } else if step_rows[next_depth].len() == 0 {
+            can_descend = false
+          }
+          if can_descend { depth = next_depth }
         }
       }
     }
@@ -4708,6 +6731,7 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
       yield empty
     },
     PlanTable(info) => {
+      let probe_opt = info.probe
       if info.table.root_page == 0 {
         let items = fts_write.content_rows(runtime.snapshot, info.table.name, runtime.limits)?
         for item in items {
@@ -4729,15 +6753,60 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
           }
           yield source_values
         }
-      } else {
+      } else if probe_opt != null {
+        let candidates = probe_candidates(probe_opt, runtime)?
+        match info.direction {
+          tree.Forward => {
+            for rowid in candidates {
+              let found = table_tree.seek(runtime.snapshot, info.table.root_page, rowid, runtime.max_payload)?
+              if found != null {
+                let item = found ?? table_tree.TableRow(rowid: rowid, record: b"")
+                let raw = decode_table_record(item.record, info.table.root_page)?
+                let mapped = map_table_row(info.table, raw, item.rowid)?
+                var source_values = mapped
+                source_values += [value.SqlInt(item.rowid)]
+                yield source_values
+              }
+            }
+          },
+          else => {
+            var position = candidates.len()
+            while position > 0 {
+              position -= 1
+              let rowid = candidates[position]
+              let found = table_tree.seek(runtime.snapshot, info.table.root_page, rowid, runtime.max_payload)?
+              if found != null {
+                let item = found ?? table_tree.TableRow(rowid: rowid, record: b"")
+                let raw = decode_table_record(item.record, info.table.root_page)?
+                let mapped = map_table_row(info.table, raw, item.rowid)?
+                var source_values = mapped
+                source_values += [value.SqlInt(item.rowid)]
+                yield source_values
+              }
+            }
+          },
+        }
+      } else if info.table.body.without_rowid {
         for row in catalog.scan_rows(runtime.snapshot, info.table, runtime.max_payload) {
-          if info.table.body.without_rowid {
-            yield row.values
-          } else {
-            var source_values = row.values
-            source_values += [value.SqlInt(row.rowid ?? 0)]
-            yield source_values
+          yield row.values
+        }
+      } else {
+        let direction = info.direction
+        for item in table_tree.scan(runtime.snapshot, info.table.root_page, direction, info.start_rowid, runtime.max_payload) {
+          let end_opt = info.end_rowid
+          if end_opt != null {
+            let end_value = end_opt ?? 0
+            let past = match direction {
+              tree.Forward => item.rowid > end_value,
+              else => item.rowid < end_value,
+            }
+            if past { break }
           }
+          let raw = decode_table_record(item.record, info.table.root_page)?
+          let mapped = map_table_row(info.table, raw, item.rowid)?
+          var source_values = mapped
+          source_values += [value.SqlInt(item.rowid)]
+          yield source_values
         }
       }
     },
@@ -4804,8 +6873,322 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
       }
     },
     PlanJoin(info) => {
-      for row in join_rows(info, runtime) {
-        yield row
+      let chain_opt = build_join_chain(info)
+      if chain_opt == null {
+        let plan = info
+        let layout = plan.layout
+        let null_left = null_values(plan.left_scope.columns.len())
+        let null_right = null_values(plan.right_scope.columns.len())
+        let is_right = match plan.kind {
+          ast.RightJoin => true,
+          else => false,
+        }
+        let is_left = match plan.kind {
+          ast.LeftJoin => true,
+          else => false,
+        }
+        let is_full = match plan.kind {
+          ast.FullJoin => true,
+          else => false,
+        }
+        var on_fast: fast_expr.FExpr? = null
+        if plan.on != null {
+          on_fast = fast_expr.compile(plan.on ?? ast.Literal(value.SqlNull), plan.on_env.scopes + runtime.outer_scopes)
+        }
+        var using_fast: fast_expr.FExpr? = null
+        if plan.using_expr != null {
+          using_fast = fast_expr.compile(plan.using_expr ?? ast.Literal(value.SqlNull), [plan.using_scope] + runtime.outer_scopes)
+        }
+        if is_right or is_full {
+          var right_rows: List[List[value.Value]] = []
+          for right_row in source_plan_rows(plan.right, runtime, [], []) {
+            let _ = check_join_capacity(right_rows.len(), runtime.limits)?
+            right_rows += [right_row]
+          }
+          var buckets: Map[IndexBucket] = {}
+          if plan.keys.len() > 0 {
+            var right_index = 0
+            while right_index < right_rows.len() {
+              let right_key = join_row_key(plan.keys, false, right_rows[right_index], runtime.parameters)
+              if right_key != null {
+                let key_text = right_key ?? ""
+                match buckets.get(key_text) {
+                  Ok(existing) => { buckets[key_text] = [right_index] + existing },
+                  Err(_) => { buckets[key_text] = [right_index] },
+                }
+              }
+              right_index += 1
+            }
+          }
+          var right_matched: Map[Bool] = {}
+          for left_row in source_plan_rows(plan.left, runtime, [], []) {
+            var left_matched = false
+            var index = 0
+            if plan.keys.len() > 0 {
+              let left_key = join_row_key(plan.keys, true, left_row, runtime.parameters)
+              if left_key != null {
+                match buckets.get(left_key ?? "") {
+                  Ok(chain) => {
+                    var pos = chain.len() - 1
+                    while pos >= 0 {
+                      let right_index = chain[pos]
+                      let right_row = right_rows[right_index]
+                      let combined = join_layout.build_row(layout, left_row, right_row)
+                      let matched = join_candidate_matches_fast(plan, runtime, left_row, right_row, combined, on_fast, using_fast)?
+                      if matched {
+                        left_matched = true
+                        right_matched[f"{right_index}"] = true
+                        yield combined
+                      }
+                      pos -= 1
+                    }
+                  },
+                  Err(_) => {},
+                }
+              }
+            } else {
+              while index < right_rows.len() {
+                let right_row = right_rows[index]
+                let combined = join_layout.build_row(layout, left_row, right_row)
+                let matched = join_candidate_matches_fast(plan, runtime, left_row, right_row, combined, on_fast, using_fast)?
+                if matched {
+                  left_matched = true
+                  right_matched[f"{index}"] = true
+                  yield combined
+                }
+                index += 1
+              }
+            }
+            if !left_matched and is_full {
+              let combined = join_layout.build_row(layout, left_row, null_right)
+              yield combined
+            }
+          }
+          var index = 0
+          while index < right_rows.len() {
+            let was_matched = right_matched.get(f"{index}") ?? false
+            if !was_matched {
+              let combined = join_layout.build_row(layout, null_left, right_rows[index])
+              yield combined
+            }
+            index += 1
+          }
+        } else if plan.right_correlated {
+          for left_row in source_plan_rows(plan.left, runtime, [], []) {
+            var matched = false
+            let context_rows = env_split_rows(plan.left_env, left_row)
+            for right_row in source_plan_rows(plan.right, runtime, plan.left_env.scopes, context_rows) {
+              let combined = join_layout.build_row(layout, left_row, right_row)
+              let holds = join_candidate_matches_fast(plan, runtime, left_row, right_row, combined, on_fast, using_fast)?
+              if holds {
+                matched = true
+                yield combined
+              }
+            }
+            if !matched and is_left {
+              let combined = join_layout.build_row(layout, left_row, null_right)
+              yield combined
+            }
+          }
+        } else {
+          var right_rows: List[List[value.Value]] = []
+          for right_row in source_plan_rows(plan.right, runtime, [], []) {
+            let _ = check_join_capacity(right_rows.len(), runtime.limits)?
+            right_rows += [right_row]
+          }
+          if plan.keys.len() > 0 {
+            var buckets: Map[IndexBucket] = {}
+            var right_index = 0
+            while right_index < right_rows.len() {
+              let right_key = join_row_key(plan.keys, false, right_rows[right_index], runtime.parameters)
+              if right_key != null {
+                let key_text = right_key ?? ""
+                match buckets.get(key_text) {
+                  Ok(existing) => { buckets[key_text] = [right_index] + existing },
+                  Err(_) => { buckets[key_text] = [right_index] },
+                }
+              }
+              right_index += 1
+            }
+            for left_row in source_plan_rows(plan.left, runtime, [], []) {
+              var matched = false
+              let left_key = join_row_key(plan.keys, true, left_row, runtime.parameters)
+              if left_key != null {
+                match buckets.get(left_key ?? "") {
+                  Ok(chain) => {
+                    var pos = chain.len() - 1
+                    while pos >= 0 {
+                      let right_row = right_rows[chain[pos]]
+                      let combined = join_layout.build_row(layout, left_row, right_row)
+                      let holds = join_candidate_matches_fast(plan, runtime, left_row, right_row, combined, on_fast, using_fast)?
+                      if holds {
+                        matched = true
+                        yield combined
+                      }
+                      pos -= 1
+                    }
+                  },
+                  Err(_) => {},
+                }
+              }
+              if !matched and is_left {
+                let combined = join_layout.build_row(layout, left_row, null_right)
+                yield combined
+              }
+            }
+          } else {
+            for left_row in source_plan_rows(plan.left, runtime, [], []) {
+              var matched = false
+              var index = 0
+              while index < right_rows.len() {
+                let right_row = right_rows[index]
+                let combined = join_layout.build_row(layout, left_row, right_row)
+                let holds = join_candidate_matches_fast(plan, runtime, left_row, right_row, combined, on_fast, using_fast)?
+                if holds {
+                  matched = true
+                  yield combined
+                }
+                index += 1
+              }
+              if !matched and is_left {
+                let combined = join_layout.build_row(layout, left_row, null_right)
+                yield combined
+              }
+            }
+          }
+        }
+      } else {
+        let chain = chain_opt
+        let reorder_opt = try_build_reorder(chain)
+        if reorder_opt != null {
+          let reorder_plan = reorder_opt ?? ReorderPlan(order: [], steps: [], leaf_filters: [], leaf_sources: [], leaf_count: 0)
+          for row in reordered_chain_rows(reorder_plan, runtime) {
+            yield row
+          }
+        } else {
+        let steps = chain.steps
+        let step_count = steps.len()
+        var right_rows_all: List[List[List[value.Value]]] = []
+        var buckets_all: List[Map[IndexBucket]] = []
+        var has_keys_all: List[Bool] = []
+        var keys_all: List[List[JoinKeyPlan]] = []
+        var on_all: List[fast_expr.FExpr?] = []
+        var fill = 0
+        while fill < step_count {
+          right_rows_all += [[]]
+          buckets_all += [{}]
+          has_keys_all += [false]
+          keys_all += [[]]
+          on_all += [null]
+          fill += 1
+        }
+        var rev = step_count - 1
+        while rev >= 0 {
+          let step = steps[rev]
+          var right_rows: List[List[value.Value]] = []
+          for right_row in source_plan_rows(step.right, runtime, [], []) {
+            let _ = check_join_capacity(right_rows.len(), runtime.limits)?
+            right_rows += [right_row]
+          }
+          right_rows_all[rev] = right_rows
+          keys_all[rev] = step.keys
+          if step.keys.len() > 0 {
+            has_keys_all[rev] = true
+            var buckets: Map[IndexBucket] = {}
+            var right_index = 0
+            while right_index < right_rows.len() {
+              let right_key = join_row_key(step.keys, false, right_rows[right_index], runtime.parameters)
+              if right_key != null {
+                let key_text = right_key ?? ""
+                match buckets.get(key_text) {
+                  Ok(existing) => { buckets[key_text] = [right_index] + existing },
+                  Err(_) => { buckets[key_text] = [right_index] },
+                }
+              }
+              right_index += 1
+            }
+            buckets_all[rev] = buckets
+          }
+          if step.on != null {
+            on_all[rev] = fast_expr.compile(step.on ?? ast.Literal(value.SqlNull), step.on_env.scopes + runtime.outer_scopes)
+          }
+          rev -= 1
+        }
+        var step_pos: List[Int] = []
+        var step_chain: List[List[Int]] = []
+        var step_left: List[List[value.Value]] = []
+        var init_count = 0
+        while init_count < step_count {
+          step_pos += [0]
+          step_chain += [[]]
+          step_left += [[]]
+          init_count += 1
+        }
+        for base_row in source_plan_rows(chain.base, runtime, [], []) {
+          step_left[0] = base_row
+          let first = chain_start(has_keys_all[0], keys_all[0], buckets_all[0], base_row, runtime.parameters)
+          step_pos[0] = first.pos
+          step_chain[0] = first.chain
+          if has_keys_all[0] and first.pos < 0 { continue }
+          var depth = 1
+          while depth > 0 {
+            let level = depth - 1
+            var found = false
+            var matched_row: List[value.Value] = []
+            while !found {
+              var has_candidate = false
+              var right_index = 0
+              if has_keys_all[level] {
+                let pos = step_pos[level]
+                if pos >= 0 {
+                  has_candidate = true
+                  right_index = step_chain[level][pos]
+                  step_pos[level] = pos - 1
+                }
+              } else {
+                let pos = step_pos[level]
+                if pos < right_rows_all[level].len() {
+                  has_candidate = true
+                  right_index = pos
+                  step_pos[level] = pos + 1
+                }
+              }
+              if !has_candidate { break }
+              let right_row = right_rows_all[level][right_index]
+              let combined = step_left[level] + right_row
+              var holds = true
+              let fast_on_opt = on_all[level]
+              if fast_on_opt != null {
+                let fast_on = fast_on_opt ?? fast_expr.FLiteral(value.SqlNull)
+                if fast_expr.eval_truth(fast_on, [combined] + runtime.outer_rows, runtime.parameters) != value.IsTrue {
+                  holds = false
+                }
+              } else if steps[level].on != null {
+                let generic_holds = join_candidate_matches_fast(steps[level], runtime, step_left[level], right_row, combined, null, null)?
+                holds = generic_holds
+              }
+              if holds {
+                found = true
+                matched_row = combined
+              }
+            }
+            if !found {
+              depth -= 1
+            } else if depth == step_count {
+              yield matched_row
+            } else {
+              let next_level = depth
+              let next_start = chain_start(has_keys_all[next_level], keys_all[next_level], buckets_all[next_level], matched_row, runtime.parameters)
+              step_pos[next_level] = next_start.pos
+              step_chain[next_level] = next_start.chain
+              step_left[next_level] = matched_row
+              if !has_keys_all[next_level] or next_start.pos >= 0 {
+                depth += 1
+              }
+            }
+          }
+        }
+        }
       }
     },
   }
@@ -4824,12 +7207,23 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
     }
   } else {
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
-    for row in rows {
-      let split_rows = env_split_rows(plan.source_env, row)
-      let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
-      let result = evaluate_expr_scalar(filter_expr, env, runtime)?
-      if arithmetic.truth_of(result) == value.IsTrue {
-        yield row
+    let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes)
+    if compiled != null {
+      for row in rows {
+        let split_rows = env_split_rows(plan.source_env, row)
+        let eval_rows = split_rows + runtime.outer_rows
+        if fast_expr.eval_truth(compiled, eval_rows, plan.parameters) == value.IsTrue {
+          yield row
+        }
+      }
+    } else {
+      for row in rows {
+        let split_rows = env_split_rows(plan.source_env, row)
+        let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+        let result = evaluate_expr_scalar(filter_expr, env, runtime)?
+        if arithmetic.truth_of(result) == value.IsTrue {
+          yield row
+        }
       }
     }
   }
@@ -4847,13 +7241,87 @@ proc evaluate_output(item: OutputItem, source_row: List[value.Value], plan: Quer
   }
 }
 
-stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
-  for row in rows {
-    var output: List[value.Value] = []
-    for item in plan.output {
-      output += [evaluate_output(item, row, plan, runtime)?]
+pure compile_proj(plan: QueryPlan, runtime: SourceRuntime) -> List[ProjItem] {
+  let scopes = plan.source_env.scopes + runtime.outer_scopes
+  var items: List[ProjItem] = []
+  for item in plan.output {
+    match item.source {
+      OutputColumn(index) => items += [ProjColumn(index)],
+      OutputCompute(expr) => {
+        let compiled = fast_expr.compile(expr, scopes)
+        if compiled != null {
+          items += [ProjFast(compiled)]
+        } else {
+          items += [ProjGeneric(expr)]
+        }
+      },
+      OutputGroupKey(index) => items += [ProjGroupKey(index)],
     }
-    yield output
+  }
+  items
+}
+
+
+pure proj_has_group_key(items: List[ProjItem]) -> Bool {
+  for item in items {
+    match item {
+      ProjGroupKey(_) => return true,
+      else => {},
+    }
+  }
+  false
+}
+
+pure proj_has_generic(items: List[ProjItem]) -> Bool {
+  for item in items {
+    match item {
+      ProjGeneric(_) => return true,
+      else => {},
+    }
+  }
+  false
+}
+
+stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let items = compile_proj(plan, runtime)
+  if proj_has_group_key(items) {
+    for row in rows {
+      var output: List[value.Value] = []
+      for item in plan.output {
+        output += [evaluate_output(item, row, plan, runtime)?]
+      }
+      yield output
+    }
+  } else if proj_has_generic(items) {
+    for row in rows {
+      let split_rows = env_split_rows(plan.source_env, row)
+      let eval_rows = split_rows + runtime.outer_rows
+      let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+      var output: List[value.Value] = []
+      for item in items {
+        match item {
+          ProjColumn(index) => output += [row[index]],
+          ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          ProjGeneric(expr) => output += [evaluate_expr_scalar(expr, env, runtime)?],
+          else => {},
+        }
+      }
+      yield output
+    }
+  } else {
+    for row in rows {
+      let split_rows = env_split_rows(plan.source_env, row)
+      let eval_rows = split_rows + runtime.outer_rows
+      var output: List[value.Value] = []
+      for item in items {
+        match item {
+          ProjColumn(index) => output += [row[index]],
+          ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          else => {},
+        }
+      }
+      yield output
+    }
   }
 }
 
@@ -4868,29 +7336,98 @@ proc evaluate_order_key(key: OrderKeyPlan, output: List[value.Value], source_row
   }
 }
 
-stream extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
-  for row in rows {
-    var output: List[value.Value] = []
-    for item in plan.output {
-      output += [evaluate_output(item, row, plan, runtime)?]
+pure compile_keys(plan: QueryPlan, runtime: SourceRuntime) -> List[KeyItem] {
+  let scopes = plan.source_env.scopes + runtime.outer_scopes
+  var keys: List[KeyItem] = []
+  for key in plan.order_keys {
+    match key.source {
+      OrderOutput(index) => keys += [KeyOut(index)],
+      OrderExpression(expr) => {
+        let compiled = fast_expr.compile(expr, scopes)
+        if compiled != null {
+          keys += [KeyFast(compiled)]
+        } else {
+          keys += [KeyGen(expr)]
+        }
+      },
     }
-    var extended = output
-    for key in plan.order_keys {
-      extended += [evaluate_order_key(key, output, row, plan, runtime)?]
-    }
-    yield extended
   }
+  keys
 }
 
-pure output_prefix_equal(left: List[value.Value], right: List[value.Value], collations: List[value.Collation]) -> Bool {
-  var index = 0
-  while index < collations.len() {
-    if value_compare.compare_values(left[index], right[index], collations[index]) != 0 {
-      return false
+
+pure key_list_has_generic(keys: List[KeyItem]) -> Bool {
+  for key in keys {
+    match key {
+      KeyGen(_) => return true,
+      else => {},
     }
-    index += 1
   }
-  true
+  false
+}
+
+stream extended_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let items = compile_proj(plan, runtime)
+  let keys = compile_keys(plan, runtime)
+  if proj_has_group_key(items) {
+    for row in rows {
+      var output: List[value.Value] = []
+      for item in plan.output {
+        output += [evaluate_output(item, row, plan, runtime)?]
+      }
+      var extended = output
+      for key in plan.order_keys {
+        extended += [evaluate_order_key(key, output, row, plan, runtime)?]
+      }
+      yield extended
+    }
+  } else if proj_has_generic(items) or key_list_has_generic(keys) {
+    for row in rows {
+      let split_rows = env_split_rows(plan.source_env, row)
+      let eval_rows = split_rows + runtime.outer_rows
+      let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+      var output: List[value.Value] = []
+      for item in items {
+        match item {
+          ProjColumn(index) => output += [row[index]],
+          ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          ProjGeneric(expr) => output += [evaluate_expr_scalar(expr, env, runtime)?],
+          else => {},
+        }
+      }
+      var extended = output
+      for key in keys {
+        match key {
+          KeyOut(index) => extended += [output[index]],
+          KeyFast(expr) => extended += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          KeyGen(expr) => extended += [evaluate_expr_scalar(expr, env, runtime)?],
+        }
+      }
+      yield extended
+    }
+  } else {
+    for row in rows {
+      let split_rows = env_split_rows(plan.source_env, row)
+      let eval_rows = split_rows + runtime.outer_rows
+      var output: List[value.Value] = []
+      for item in items {
+        match item {
+          ProjColumn(index) => output += [row[index]],
+          ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          else => {},
+        }
+      }
+      var extended = output
+      for key in keys {
+        match key {
+          KeyOut(index) => extended += [output[index]],
+          KeyFast(expr) => extended += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+          else => {},
+        }
+      }
+      yield extended
+    }
+  }
 }
 
 pure check_distinct_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
@@ -4901,20 +7438,19 @@ pure check_distinct_capacity(held: Int, limits: transaction.Limits) -> Result[Un
 }
 
 stream distinct_extended_rows(rows: Stream[List[value.Value]], width: Int, collations: List[value.Collation], limits: transaction.Limits) -> Stream[List[value.Value]] {
-  var seen: List[List[value.Value]] = []
+  var seen: Map[Bool] = {}
+  var held = 0
   for row in rows {
     let prefix = row[..width]
-    var duplicate = false
-    for previous in seen {
-      if output_prefix_equal(previous, prefix, collations) {
-        duplicate = true
-        break
-      }
-    }
-    if !duplicate {
-      let _ = check_distinct_capacity(seen.len(), limits)?
-      seen += [prefix]
-      yield row
+    let key = sort.row_key(prefix, collations)
+    match seen.get(key) {
+      Ok(_) => {},
+      Err(_) => {
+        let _ = check_distinct_capacity(held, limits)?
+        seen[key] = true
+        held += 1
+        yield row
+      },
     }
   }
 }
@@ -5303,31 +7839,16 @@ stream window_extended_rows(records: List[List[value.Value]], window_values: Lis
   }
 }
 
-pure keys_equal(left: List[value.Value], right: List[value.Value], keys: List[grouping.GroupKeyPlan]) -> Bool {
+pure group_key_key(values: List[value.Value], keys: List[grouping.GroupKeyPlan]) -> Str {
+  var out = ""
   var index = 0
   while index < keys.len() {
-    if value_compare.compare_values(left[index], right[index], keys[index].collation) != 0 { return false }
+    if index > 0 { out += "|" }
+    let value_item = if index < values.len() { values[index] } else { value.SqlNull }
+    out += sort.value_key(value_item, keys[index].collation)
     index += 1
   }
-  true
-}
-
-pure tuple_seen(seen: List[List[value.Value]], values: List[value.Value], collations: List[value.Collation]) -> Bool {
-  for previous in seen {
-    if previous.len() == values.len() {
-      var equal = true
-      var index = 0
-      while index < values.len() {
-        let collation = if index < collations.len() { collations[index] } else { value.Binary }
-        if value_compare.compare_values(previous[index], values[index], collation) != 0 {
-          equal = false
-        }
-        index += 1
-      }
-      if equal { return true }
-    }
-  }
-  false
+  out
 }
 
 pure is_null_item(item: value.Value) -> Bool {
@@ -5430,7 +7951,7 @@ proc start_runners(plan: grouping.GroupPlan) -> Result[List[Runner], failure.DbE
       Err(error_value) => return Err(error_value),
       Ok(state_value) => {
         if state_value != null {
-          runners += [Runner(plan: ap, state: state_value, seen: [], pending: [], best: value.SqlNull, has_best: false)]
+          runners += [Runner(plan: ap, state: state_value, seen: {}, pending: [], best: value.SqlNull, has_best: false)]
         } else {
           return Err(failure.DbError.Mismatch(message: "aggregate lookup returned no state"))
         }
@@ -5478,12 +7999,14 @@ proc step_group_row(group_in: GroupAccum, source_row: List[value.Value], environ
         arg_values += [operand.value]
       }
       if ap.distinct {
-        if tuple_seen(seen, arg_values, ap.distinct_collations) {
-          should_step = false
-        } else {
-          let _ = check_buffer_capacity(buffered, runtime.limits)?
-          buffered += 1
-          seen = seen + [arg_values]
+        let distinct_key = sort.row_key(arg_values, ap.distinct_collations)
+        match seen.get(distinct_key) {
+          Ok(_) => { should_step = false },
+          Err(_) => {
+            let _ = check_buffer_capacity(buffered, runtime.limits)?
+            buffered += 1
+            seen[distinct_key] = true
+          },
         }
       }
       if should_step {
@@ -5601,7 +8124,8 @@ pure split_row(shape: grouping.EnvShape, row: List[value.Value]) -> List[List[va
 }
 
 stream group_rows(rows: Stream[List[value.Value]], plan: grouping.GroupPlan, shape: grouping.EnvShape, runtime: SourceRuntime) -> Stream[grouping.GroupResult] {
-  var group_list: List[GroupAccum] = []
+  var groups: Map[GroupAccum] = {}
+  var order: List[Str] = []
   var buffered = 0
   let source_width = shape_width(shape)
   let use_first_row_flag = if plan.keys.len() > 0 { true } else { !plan_has_unfiltered_minmax(plan) }
@@ -5618,37 +8142,37 @@ stream group_rows(rows: Stream[List[value.Value]], plan: grouping.GroupPlan, sha
         },
       }
     }
-    var found = -1
-    if plan.keys.len() == 0 {
-      if group_list.len() > 0 { found = 0 }
-    } else {
-      var group_index = 0
-      while group_index < group_list.len() and found < 0 {
-        if keys_equal(group_list[group_index].keys, key_values, plan.keys) { found = group_index }
-        group_index += 1
-      }
-    }
-    if found < 0 {
-      let _ = check_group_capacity(group_list.len(), runtime.limits)?
-      let started = start_runners(plan)?
-      let fresh = GroupAccum(keys: key_values, source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)
-      let stepped = step_group_row(fresh, row, environment, use_first_row_flag, plan, runtime, buffered)?
-      group_list += [stepped.group]
-      buffered = stepped.buffered
-    } else {
-      let current = group_list[found]
-      let stepped = step_group_row(current, row, environment, use_first_row_flag, plan, runtime, buffered)?
-      group_list = group_list[..found] + [stepped.group] + group_list[found+1..]
-      buffered = stepped.buffered
+    let key_string = group_key_key(key_values, plan.keys)
+    match groups.get(key_string) {
+      Ok(current) => {
+        let stepped = step_group_row(current, row, environment, use_first_row_flag, plan, runtime, buffered)?
+        buffered = stepped.buffered
+        groups[key_string] = stepped.group
+      },
+      Err(_) => {
+        let _ = check_group_capacity(order.len(), runtime.limits)?
+        let started = start_runners(plan)?
+        let fresh = GroupAccum(keys: key_values, source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)
+        let stepped = step_group_row(fresh, row, environment, use_first_row_flag, plan, runtime, buffered)?
+        buffered = stepped.buffered
+        groups[key_string] = stepped.group
+        order += [key_string]
+      },
     }
   }
-  if group_list.len() == 0 and plan.keys.len() == 0 {
+  if order.len() == 0 and plan.keys.len() == 0 {
     let started = start_runners(plan)?
-    group_list += [GroupAccum(keys: [], source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)]
+    groups[""] = GroupAccum(keys: [], source_row: null_values(source_width), row_count: 0, reg_hit: false, runners: started)
+    order += [""]
   }
-  for group in group_list {
-    let finished = finalize_group(group, plan, runtime.limits)?
-    yield finished
+  for key_string in order {
+    match groups.get(key_string) {
+      Ok(group) => {
+        let finished = finalize_group(group, plan, runtime.limits)?
+        yield finished
+      },
+      Err(_) => {},
+    }
   }
 }
 
@@ -5987,7 +8511,12 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
         yield @take_rows(unique, plan.offset, plan.limit)
       } else {
         let projected = project_rows(filtered, plan, runtime)
-        yield @take_rows(projected, plan.offset, plan.limit)
+        if plan.dropped_order {
+          let gated = sort.order_capacity(projected, plan.sort_limit, plan.limits)
+          yield @take_rows(gated, plan.offset, plan.limit)
+        } else {
+          yield @take_rows(projected, plan.offset, plan.limit)
+        }
       }
     } else {
       let extended = extended_rows(filtered, plan, runtime)

@@ -183,15 +183,73 @@ export stream sort_limit(rows: Stream[List[value.Value]], keys: List[SortKey], l
   }
 }
 
-pure row_equal(left: List[value.Value], right: List[value.Value], collations: List[value.Collation]) -> Bool {
+pure text_key(data: Bytes, collation: value.Collation) -> Str {
+  match collation {
+    value.Binary => "t" + f"{data.len()}:" + data.hex(),
+    value.RTrim => {
+      var end = data.len()
+      while end > 0 and (data.byte_at(end - 1) ?? 0) == 32 { end -= 1 }
+      let trimmed = data[..end]
+      "t" + f"{trimmed.len()}:" + trimmed.hex()
+    },
+    value.NoCase => {
+      var end = 0
+      var has_zero = false
+      let total = data.len()
+      while end < total {
+        let byte = data.byte_at(end) ?? 0
+        if byte == 0 {
+          has_zero = true
+          break
+        }
+        end += 1
+      }
+      var codes: List[Int] = []
+      var index = 0
+      while index < end {
+        var byte = data.byte_at(index) ?? 0
+        if byte >= 65 and byte <= 90 { byte += 32 }
+        codes += [byte]
+        index += 1
+      }
+      let prefix = bytes.from_ints(codes) ?? b""
+      if has_zero {
+        "c" + f"{prefix.len()}:" + prefix.hex() + "z" + f"{total}"
+      } else {
+        "c" + f"{prefix.len()}:" + prefix.hex() + "f"
+      }
+    },
+  }
+}
+
+## Encodes one value as a string whose equality matches compare_values equality under collation.
+export pure value_key(item: value.Value, collation: value.Collation) -> Str {
+  match item {
+    value.SqlNull => "n",
+    value.SqlInt(integer) => "d" + f"{integer}",
+    value.SqlReal(real_value) => {
+      if number.real_is_nan(real_value) { return "n" }
+      if real_value >= -9223372036854775808.0 and real_value < 9223372036854775808.0 {
+        let candidate = number.real_to_integer(real_value)
+        if number.real_same_as_integer(real_value, candidate) { return "d" + f"{candidate}" }
+      }
+      "r" + (bytes.pack_float(real_value, "binary64", "big") ?? b"").hex()
+    },
+    value.SqlText(data) => text_key(data, collation),
+    value.SqlBlob(data) => "b" + f"{data.len()}:" + data.hex(),
+  }
+}
+
+## Encodes a row as a string whose equality matches element-wise compare_values equality.
+export pure row_key(values: List[value.Value], collations: List[value.Collation]) -> Str {
+  var out = ""
   var index = 0
-  while index < collations.len() {
-    if value_order.compare_values(left[index], right[index], collations[index]) != 0 {
-      return false
-    }
+  while index < values.len() and index < collations.len() {
+    if index > 0 { out += "|" }
+    out += value_key(values[index], collations[index])
     index += 1
   }
-  true
+  out
 }
 
 pure check_distinct_row(row: List[value.Value], collations: List[value.Collation]) -> Result[Unit, failure.DbError] {
@@ -210,19 +268,39 @@ pure check_distinct_capacity(held: Int, limits: transaction.Limits) -> Result[Un
 
 ## Yields each row whose values are not all equal under collations to an earlier yielded row, in first-occurrence order. NULL equals NULL and numbers compare numerically across integer and real.
 export stream distinct(rows: Stream[List[value.Value]], collations: List[value.Collation], limits: transaction.Limits) -> Stream[List[value.Value]] {
-  var seen: List[List[value.Value]] = []
+  var seen: Map[Bool] = {}
+  var held = 0
   for row in rows {
     let _width = check_distinct_row(row, collations)?
-    var duplicate = false
-    for previous in seen {
-      if row_equal(previous, row, collations) {
-        duplicate = true
-        break
-      }
+    let key = row_key(row, collations)
+    match seen.get(key) {
+      Ok(_) => {},
+      Err(_) => {
+        let _capacity = check_distinct_capacity(held, limits)?
+        seen[key] = true
+        held += 1
+        yield row
+      },
     }
-    if !duplicate {
-      let _capacity = check_distinct_capacity(seen.len(), limits)?
-      seen += [row]
+  }
+}
+
+## Passes rows through while enforcing the same sort_rows capacity failure sort would apply to the same input, without holding rows.
+export stream order_capacity(rows: Stream[List[value.Value]], limit: Int, limits: transaction.Limits) -> Stream[List[value.Value]] {
+  if limit < 0 {
+    var held = 0
+    for row in rows {
+      let _capacity = check_sort_capacity(held, limits)?
+      held += 1
+      yield row
+    }
+  } else {
+    var held = 0
+    for row in rows {
+      if held < limit {
+        let _capacity = check_top_capacity(held, limit, limits)?
+        held += 1
+      }
       yield row
     }
   }

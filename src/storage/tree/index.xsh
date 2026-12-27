@@ -206,6 +206,126 @@ proc descend_leftmost(snapshot: page.Snapshot, root: Int, bounds: KeyBounds, key
   }
 }
 
+proc descend_forward_target(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart], target: List[value.Value], max_payload: Int, stack_prefix: List[Frame], remaining_in: Int) -> Result[Descent, failure.DbError] {
+  var stack = stack_prefix
+  var current = root
+  var current_bounds = root_bounds()
+  var remaining = remaining_in
+  loop {
+    for frame in stack {
+      if frame.page_number == current {
+        return Err(failure.DbError.Corrupt(page: current, message: f"index tree path revisits page {current}"))
+      }
+    }
+    let depth = stack.len() + 1
+    if depth > tree.max_depth() {
+      return Err(failure.DbError.Corrupt(page: current, message: f"index tree depth {depth} exceeds {tree.max_depth()}"))
+    }
+    if remaining <= 0 {
+      return Err(failure.DbError.Corrupt(page: current, message: "index page visits exceed the snapshot page count"))
+    }
+    remaining -= 1
+    let image = source.read_page(snapshot, current)?
+    let decoded = pagecodec.decode(image, current, snapshot.format.usable_size)?
+    let records = decode_page_records(snapshot, decoded, current, keys, current_bounds, max_payload)?
+    match decoded.kind {
+      pagecodec.LeafIndex => {
+        var chosen = records.len()
+        var index = 0
+        while index < records.len() {
+          let order = compare_prefix(records[index], target, keys, current)?
+          if order >= 0 {
+            chosen = index
+            break
+          }
+          index += 1
+        }
+        stack += [Frame(page_number: current, data: decoded, records: records, next: chosen, bounds: current_bounds)]
+        return Ok(Descent(stack: stack, remaining: remaining))
+      },
+      pagecodec.InteriorIndex => {
+        let frame = Frame(page_number: current, data: decoded, records: records, next: 0, bounds: current_bounds)
+        let count = records.len()
+        var chosen = count
+        var index = 0
+        while index < count {
+          let order = compare_prefix(records[index], target, keys, current)?
+          if order >= 0 {
+            chosen = index
+            break
+          }
+          index += 1
+        }
+        let bounds_next = child_bounds(frame, chosen)
+        let child = child_page(frame, chosen)?
+        let advanced = Frame(page_number: current, data: decoded, records: records, next: 2 * chosen + 1, bounds: current_bounds)
+        stack += [advanced]
+        current = child
+        current_bounds = bounds_next
+      },
+      else => {
+        return Err(failure.DbError.Corrupt(page: current, message: f"page {current} is not an index b-tree page"))
+      },
+    }
+  }
+}
+
+pure check_seek_target(target: List[value.Value], keys: List[ordering.KeyPart]) -> Result[Unit, failure.DbError] {
+  if target.len() > keys.len() {
+    return Err(failure.DbError.Mismatch(message: f"key prefix length {target.len()} exceeds {keys.len()} key parts"))
+  }
+  Ok(())
+}
+
+## Yields decoded index records in index order starting at the first entry whose prefix compares at or after target, continuing to the end.
+export stream seek_scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart], target: List[value.Value], max_payload: Int) -> Stream[KeyRecord] {
+  let _ = check_seek_target(target, keys)?
+  let first = descend_forward_target(snapshot, root, keys, target, max_payload, [], snapshot.page_count)?
+  var stack = first.stack
+  var remaining = first.remaining
+  while stack.len() > 0 {
+    let top = stack[stack.len() - 1]
+    let leaf = match top.data.kind {
+      pagecodec.LeafIndex => true,
+      else => false,
+    }
+    if leaf {
+      let count = top.records.len()
+      if top.next >= count {
+        stack = stack[..stack.len() - 1]
+      } else {
+        let record = top.records[top.next]
+        let next_index = top.next + 1
+        stack = stack[..stack.len() - 1]
+        stack += [Frame(page_number: top.page_number, data: top.data, records: top.records, next: next_index, bounds: top.bounds)]
+        yield KeyRecord(values: record)
+      }
+    } else {
+      let count = top.records.len()
+      let phase = top.next
+      if phase > 2 * count {
+        stack = stack[..stack.len() - 1]
+      } else if phase % 2 == 1 {
+        let key_index = (phase - 1) / 2
+        let record = top.records[key_index]
+        stack = stack[..stack.len() - 1]
+        stack += [Frame(page_number: top.page_number, data: top.data, records: top.records, next: phase + 1, bounds: top.bounds)]
+        yield KeyRecord(values: record)
+      } else {
+        let child_index = phase / 2
+        let bounds_next = child_bounds(top, child_index)
+        let child = child_page(top, child_index)?
+        let advanced = Frame(page_number: top.page_number, data: top.data, records: top.records, next: phase + 1, bounds: top.bounds)
+        var prefix = stack[..stack.len() - 1]
+        prefix += [advanced]
+        let descended = descend_leftmost(snapshot, child, bounds_next, keys, tree.Forward, max_payload, prefix, remaining)?
+        stack = descended.stack
+        remaining = descended.remaining
+      }
+    }
+  }
+}
+
 ## Yields decoded index records in index order, forward or backward, including keys stored in interior cells; each page is decoded and validated when first reached.
 export stream scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart], direction: tree.Direction, max_payload: Int) -> Stream[KeyRecord] {
   let first = descend_leftmost(snapshot, root, root_bounds(), keys, direction, max_payload, [], snapshot.page_count)?
