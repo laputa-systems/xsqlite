@@ -110,8 +110,44 @@ test parser_attach_detach {
 test parser_unsupported_statements {
   assert unsupported_feature("EXPLAIN SELECT 1") == "EXPLAIN", "explain unsupported"
   assert unsupported_feature("EXPLAIN QUERY PLAN SELECT 1") == "EXPLAIN", "explain query plan"
-  assert unsupported_feature("REINDEX main.t") == "REINDEX", "reindex unsupported"
   assert sql_error("EXPLAIN") == "incomplete input", "explain needs a statement"
+}
+
+test parser_reindex {
+  let bare = one("REINDEX")
+  match bare.statement {
+    ast.Reindex(target) => {
+      assert target.schema == null and target.name == null, "bare reindex rebuilds every database"
+    },
+    else => assert false, "bare reindex statement",
+  }
+  let named = one("REINDEX t1i1")
+  match named.statement {
+    ast.Reindex(target) => {
+      assert target.schema == null, "unqualified reindex has no schema qualifier"
+      assert str_opt(target.name) == "t1i1", "reindex object name"
+    },
+    else => assert false, "named reindex statement",
+  }
+  let qualified = one("REINDEX main.t")
+  match qualified.statement {
+    ast.Reindex(target) => {
+      assert str_opt(target.schema) == "main", "reindex schema qualifier"
+      assert str_opt(target.name) == "t", "qualified reindex name"
+    },
+    else => assert false, "qualified reindex statement",
+  }
+  let quoted = one("REINDEX \"my table\"")
+  match quoted.statement {
+    ast.Reindex(target) => {
+      assert target.schema == null, "quoted reindex has no schema qualifier"
+      assert str_opt(target.name) == "my table", "quoted reindex name"
+    },
+    else => assert false, "quoted reindex statement",
+  }
+  assert sql_error("REINDEX table") == "near \"table\": syntax error", "reindex rejects a reserved word"
+  assert sql_error("REINDEX a.b.c") == "near \".\": syntax error", "reindex takes at most two name parts"
+  assert sql_error("REINDEX t extra") == "near \"extra\": syntax error", "reindex rejects extra tokens"
 }
 
 test parser_analyze {
