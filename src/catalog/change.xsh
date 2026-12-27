@@ -4,9 +4,11 @@ use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.failure
 use src.contracts.page as cpage
+use src.contracts.relation
 use src.contracts.schema
 use src.contracts.transaction
 use src.contracts.value
+use src.rel.dml.foreign_key
 use src.rel.value.affinity
 use src.sql.token
 use src.storage.codec.ordering
@@ -43,6 +45,39 @@ pure ascii_lower(text: Str) -> Str {
 
 pure ascii_equal(left: Str, right: Str) -> Bool {
   ascii_lower(left) == ascii_lower(right)
+}
+
+pure table_is_referenced(cat: catalog.Catalog, name: Str) -> Bool {
+  for {key: ignored, value: child} in cat.schema.tables {
+    for column in child.columns {
+      if column.definition.references != null {
+        let ref = column.definition.references ?? ast.ForeignKey(columns: [], table: "", parent_columns: [], on_delete: ast.NoAction, on_update: ast.NoAction, deferred: false)
+        if ascii_equal(ref.table, name) { return true }
+      }
+    }
+    for fk in child.body.foreign_keys {
+      if ascii_equal(fk.table, name) { return true }
+    }
+  }
+  false
+}
+
+pure empty_facts() -> relation.Facts {
+  relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
+}
+
+proc collect_table_rows_for_delete(snapshot: cpage.Snapshot, table: schema.Table, cap: Int) -> Result[List[schema.Row], failure.DbError] {
+  var out: List[schema.Row] = []
+  let attempt = try {
+    for row in catalog.scan_rows(snapshot, table, cap) {
+      out += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => Ok(out),
+    Err(error) => Err(to_db_error(error)),
+  }
 }
 
 pure max_payload(limits: transaction.Limits) -> Int {
@@ -238,7 +273,7 @@ proc scan_sequence_rowids(snapshot: cpage.Snapshot, root: Int, name: Str, cap: I
   Ok(ids)
 }
 
-proc drop_table(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transaction.Limits) -> Result[ChangeResult, failure.DbError] {
+proc drop_table(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transaction.Limits, foreign_keys: Bool, facts: relation.Facts, parameters: List[value.Value], explicit_transaction: Bool) -> Result[ChangeResult, failure.DbError] {
   let display = split_name(stmt.name.schema, stmt.name.name)
   let writable = space.open(snapshot)?
   let before = catalog.load_catalog(writable, limits)?
@@ -289,7 +324,33 @@ proc drop_table(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transact
       trigger_rows += [item]
     }
   }
-  var current = writable
+  var effective = writable
+  if foreign_keys and table_is_referenced(before, entry.name) {
+    let cap = max_payload(limits)
+    let doomed_rows = collect_table_rows_for_delete(writable, table, cap)?
+    var changes: List[foreign_key.RowChange] = []
+    for item in doomed_rows {
+      changes += [foreign_key.deleted_change(table.name, item)]
+    }
+    var cleared = writable
+    for row in index_rows {
+      cleared = index_write.clear(cleared, row.root, limits)?
+    }
+    if table.body.without_rowid {
+      cleared = index_write.clear(cleared, table.root_page, limits)?
+    } else {
+      cleared = table_write.clear(cleared, table.root_page, limits)?
+    }
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: changes.len() > 1)
+    let enforced = match foreign_key.enforce_statement(writable, cleared, before, touch, changes, facts, parameters, limits, false, explicit_transaction) {
+      Ok(found) => found,
+      Err(error) => match error {
+        foreign_key.FkEnforcementError.Rejected {cause, deferred_commit: ignored} => { return Err(cause) },
+      },
+    }
+    effective = enforced.snapshot
+  }
+  var current = effective
   for row in index_rows {
     current = index_write.clear(current, row.root, limits)?
     current = space.free(current, row.root, limits)?
@@ -407,9 +468,9 @@ proc drop_trigger(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transa
   finish_change(current, limits)
 }
 
-proc run_drop(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transaction.Limits) -> Result[ChangeResult, failure.DbError] {
+proc run_drop(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transaction.Limits, foreign_keys: Bool, facts: relation.Facts, parameters: List[value.Value], explicit_transaction: Bool) -> Result[ChangeResult, failure.DbError] {
   match stmt.kind {
-    ast.TableObject => drop_table(snapshot, stmt, limits),
+    ast.TableObject => drop_table(snapshot, stmt, limits, foreign_keys, facts, parameters, explicit_transaction),
     ast.IndexObject => drop_index(snapshot, stmt, limits),
     ast.ViewObject => drop_view(snapshot, stmt, limits),
     ast.TriggerObject => drop_trigger(snapshot, stmt, limits),
@@ -418,8 +479,13 @@ proc run_drop(snapshot: cpage.Snapshot, stmt: ast.DropObject, limits: transactio
 
 ## Applies one parsed DROP or ALTER statement to a snapshot and returns the next snapshot and the loaded schema. Temporary objects, virtual tables and unsupported schema objects fail with Unsupported before any change.
 export proc change(snapshot: cpage.Snapshot, parsed: ast.Parsed, limits: transaction.Limits) -> Result[ChangeResult, failure.DbError] {
+  change_checked(snapshot, parsed, limits, false, empty_facts(), [], false)
+}
+
+## Applies one parsed DROP or ALTER statement with the connection's foreign key setting, facts and parameters so DROP TABLE runs SQLite's foreign key deletes and actions.
+export proc change_checked(snapshot: cpage.Snapshot, parsed: ast.Parsed, limits: transaction.Limits, foreign_keys: Bool, facts: relation.Facts, parameters: List[value.Value], explicit_transaction: Bool) -> Result[ChangeResult, failure.DbError] {
   match parsed.statement {
-    ast.Drop(stmt) => run_drop(snapshot, stmt, limits),
+    ast.Drop(stmt) => run_drop(snapshot, stmt, limits, foreign_keys, facts, parameters, explicit_transaction),
     ast.Alter(stmt) => alter_table(snapshot, parsed, stmt, limits),
     else => Err(failure.DbError.Misuse(message: "change expects a DROP or ALTER statement")),
   }

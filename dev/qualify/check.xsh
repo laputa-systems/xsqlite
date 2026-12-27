@@ -93,10 +93,14 @@ proc base_fields(host: Str, commit: Str, packs: List[Str]) -> Map[Str] {
     f[key] = "pass 1 s"
   }
   f["corpus_files"] = "622"
-  f["corpus_pass"] = "622"
+  f["corpus_pass"] = "621"
   for name in CLASSES {
     f["corpus_" + name] = "0"
   }
+  f["corpus_zero_record"] = "1"
+  f["corpus_zero_record_id"] = "slt:index/view/10/slt_good_0"
+  f["corpus_zero_record_sha256"] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  f["corpus_zero_record_verified"] = "yes"
   f["corpus_records_passed"] = "5939879"
   f["corpus_records_total"] = "5939879"
   f["packs_total"] = "22"
@@ -180,6 +184,8 @@ proc summary_row(host: Str, f: Map[Str]) -> Str {
   let commit = f.get("commit") ?? ""
   let result = f.get("result") ?? ""
   let corpus_pass = f.get("corpus_pass") ?? ""
+  let corpus_zero = f.get("corpus_zero_record") ?? "0"
+  let corpus_accepted = (corpus_pass.trim().parse_int() ?? 0) + (corpus_zero.trim().parse_int() ?? 0)
   let corpus_files = f.get("corpus_files") ?? ""
   let records_passed = f.get("corpus_records_passed") ?? ""
   let records_total = f.get("corpus_records_total") ?? ""
@@ -188,7 +194,7 @@ proc summary_row(host: Str, f: Map[Str]) -> Str {
   let campaigns = if check_ok(f, "check_crash_campaign") and check_ok(f, "check_wal_campaign") { "pass" } else { "fail" }
   let replays = if check_ok(f, "check_replays") { "pass" } else { "fail" }
   let freeze = if check_ok(f, "check_freeze") { "pass" } else { "fail" }
-  f"{host}\t{commit}\t{result}\t{corpus_pass}/{corpus_files}\t{records_passed}/{records_total}\t{packs_pass}/{packs_total}\t{campaigns}\t{replays}\t{freeze}\tsynthetic"
+  f"{host}\t{commit}\t{result}\t{corpus_accepted}/{corpus_files}\t{records_passed}/{records_total}\t{packs_pass}/{packs_total}\t{campaigns}\t{replays}\t{freeze}\tsynthetic zero_record={corpus_zero}"
 }
 
 proc write_receipts(dir: Path, set: ReceiptSet) {
@@ -309,6 +315,76 @@ proc main() {
     expect_reject(f"corpus {cls}", run_gate(dir, commit_trim), f"corpus {cls}")
     controls += 1
   }
+
+  let zero_missing = ReceiptSet(
+    macos: with_changes(base.macos, [], "corpus_zero_record"),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_missing)
+  write_summary(summary, zero_missing, "")
+  expect_reject("zero-record count missing", run_gate(dir, commit_trim), "corpus_zero_record")
+  controls += 1
+
+  let zero_two = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_pass", value: "620"), Entry(name: "corpus_zero_record", value: "2")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_two)
+  write_summary(summary, zero_two, "")
+  expect_reject("zero-record count two", run_gate(dir, commit_trim), "zero-record exception count")
+  controls += 1
+
+  let zero_none = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_pass", value: "622"), Entry(name: "corpus_zero_record", value: "0")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_none)
+  write_summary(summary, zero_none, "")
+  expect_reject("zero-record count zero", run_gate(dir, commit_trim), "zero-record exception count")
+  controls += 1
+
+  let zero_id = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_zero_record_id", value: "slt:other/file")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_id)
+  write_summary(summary, zero_id, "")
+  expect_reject("zero-record wrong id", run_gate(dir, commit_trim), "zero-record exception must name")
+  controls += 1
+
+  let zero_sha = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_zero_record_sha256", value: "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_sha)
+  write_summary(summary, zero_sha, "")
+  expect_reject("zero-record wrong sha", run_gate(dir, commit_trim), "zero-record exception sha256")
+  controls += 1
+
+  let zero_unverified = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_zero_record_verified", value: "no")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, zero_unverified)
+  write_summary(summary, zero_unverified, "")
+  expect_reject("zero-record unverified", run_gate(dir, commit_trim), "not verified")
+  controls += 1
+
+  let other_unexecuted = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "corpus_pass", value: "620"), Entry(name: "corpus_unsupported", value: "1")], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, other_unexecuted)
+  write_summary(summary, other_unexecuted, "")
+  expect_reject("other unexecuted file", run_gate(dir, commit_trim), "corpus unsupported files 1")
+  controls += 1
 
   for cls in CLASSES {
     let changed = ReceiptSet(

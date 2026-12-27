@@ -382,13 +382,30 @@ measure_corpus() {
         awk -F '\t' '$0 !~ /^#/ && NF >= 12' "$part" >> "$base/reports.tsv"
     done
     awk -f dev/conformance/account.awk "$base/manifest.tsv" "$base/reports.tsv" > "$base/score.tsv" 2> "$base/account.log" || true
-    awk -F '\t' -v out="$TMPF" '
+    # Frozen zero-record exception: slt:index/view/10/slt_good_0 is the empty file
+    # in the pinned sqllogictest corpus (sha256 of no bytes) and the pinned oracle
+    # baseline also reports it unsupported with no applicable records. It keeps its
+    # place in the fixed 622-file denominator and is accounted explicitly; every
+    # other unexecuted or nonpassing required case still fails the corpus check.
+    frozen_id=slt:index/view/10/slt_good_0
+    frozen_sha=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+    zero_verified=no
+    if [ "$(awk -F '\t' -v id="$frozen_id" '$0 !~ /^#/ && $1 == id { print $2; exit }' "$base/manifest.tsv")" = "0" ] \
+        && [ -f .work/src/sqllogictest/test/index/view/10/slt_good_0.test ] \
+        && [ "$(sha256_file .work/src/sqllogictest/test/index/view/10/slt_good_0.test)" = "$frozen_sha" ] \
+        && [ "$(awk -F '\t' -v id="$frozen_id" '$0 !~ /^#/ && $1 == id && $3 + 0 == 0 { print 1; exit }' "$base/score.tsv")" = "1" ] \
+        && awk -F '\t' -v id="$frozen_id" '$0 !~ /^#/ && $1 == id && $6 == "unsupported" { ok = 1 } END { exit !ok }' conformance/reference-baseline.tsv; then
+        zero_verified=yes
+    fi
+    awk -F '\t' -v out="$TMPF" -v frozen="$frozen_id" -v zero="$zero_verified" '
         BEGIN {
             split("pass partial divergent unsupported limited timeout crashed missing", names, " ")
             for (i in names) cls[names[i]] = 0
+            zero_record = 0
         }
         $0 !~ /^#/ {
             n++
+            if (zero == "yes" && $1 == frozen && $3 + 0 == 0) { zero_record = 1; next }
             cls[$4]++
             passed += $2
             total += $3
@@ -403,20 +420,26 @@ measure_corpus() {
             printf "corpus_timeout\t%d\n", cls["timeout"] >> out
             printf "corpus_crashed\t%d\n", cls["crashed"] >> out
             printf "corpus_missing\t%d\n", cls["missing"] >> out
+            printf "corpus_zero_record\t%d\n", zero_record >> out
+            printf "corpus_zero_record_id\t%s\n", frozen >> out
+            printf "corpus_zero_record_sha256\t%s\n", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" >> out
+            printf "corpus_zero_record_verified\t%s\n", zero >> out
             printf "corpus_records_passed\t%d\n", passed >> out
             printf "corpus_records_total\t%d\n", total >> out
         }
     ' "$base/score.tsv"
-    awk -F '\t' '$0 !~ /^#/ && $4 != "pass"' "$base/score.tsv" > "$base/debt.tsv" || true
+    awk -F '\t' -v frozen="$frozen_id" -v zero="$zero_verified" '$0 !~ /^#/ && $4 != "pass" && !(zero == "yes" && $1 == frozen && $3 + 0 == 0)' "$base/score.tsv" > "$base/debt.tsv" || true
     st=0
-    awk -F '\t' '
+    awk -F '\t' -v frozen="$frozen_id" -v zero="$zero_verified" '
+        BEGIN { zero_record = 0 }
         $0 !~ /^#/ {
             n++
+            if (zero == "yes" && $1 == frozen && $3 + 0 == 0) { zero_record = 1; next }
             if ($4 == "pass") ok++
             p += $2
             t += $3
         }
-        END { exit !(n == 622 && ok == 622 && p == t && t > 0) }
+        END { exit !(n == 622 && ok == 621 && zero_record == 1 && p == t && t > 0) }
     ' "$base/score.tsv" || st=$?
     if [ "$st" -eq 0 ]; then
         record_check corpus pass "$start"

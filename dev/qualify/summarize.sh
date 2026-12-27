@@ -34,13 +34,13 @@ for host in $HOSTS; do
                 }
             }
             if (failed == "") failed = "none"
-            corpus_files = value("corpus_pass") "/" value("corpus_files")
+            corpus_files = (value("corpus_pass") + 0 + value("corpus_zero_record") + 0) "/" value("corpus_files")
             corpus_records = value("corpus_records_passed") "/" value("corpus_records_total")
             packs = value("packs_pass") "/" value("packs_total")
             campaigns = (ok("check_crash_campaign") && ok("check_wal_campaign")) ? "pass" : "fail"
             replays = ok("check_replays") ? "pass" : "fail"
             freeze = ok("check_freeze") ? "pass" : "fail"
-            note = "failed_checks=" failed " corpus_files=" corpus_files " corpus_records=" corpus_records " packs=" packs
+            note = "failed_checks=" failed " corpus_files=" corpus_files " corpus_records=" corpus_records " packs=" packs " zero_record=" value("corpus_zero_record")
             result = value("result")
             if (result == "") result = "fail"
             printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", host, value("commit"), result, corpus_files, corpus_records, packs, campaigns, replays, freeze, note

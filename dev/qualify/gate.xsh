@@ -25,6 +25,8 @@ const REQUIRED_CHECKS = [
   "check_freeze",
 ]
 const CORPUS_FILES = 622
+const FROZEN_ZERO_RECORD_ID = "slt:index/view/10/slt_good_0"
+const FROZEN_ZERO_RECORD_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 const PACKS_TOTAL = 22
 const SCOPE_COVERED = 255
 const SCOPE_BLOCKERS = 0
@@ -41,6 +43,7 @@ const CORPUS_COUNT_FIELDS = [
   "corpus_missing",
   "corpus_records_passed",
   "corpus_records_total",
+  "corpus_zero_record",
 ]
 const PACK_COUNT_FIELDS = [
   "packs_total",
@@ -225,13 +228,26 @@ proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[St
   if corpus_fields_present {
     let files = get_int(fields, "corpus_files")
     let passed = get_int(fields, "corpus_pass")
+    let zero_record = get_int(fields, "corpus_zero_record")
     if files != CORPUS_FILES {
       out += [f"host {host}: corpus files total {files} != fixed denominator {CORPUS_FILES}"]
     }
-    if passed != CORPUS_FILES {
-      out += [f"host {host}: corpus pass files {passed} != {CORPUS_FILES}"]
+    if get_str(fields, "corpus_zero_record_id") != FROZEN_ZERO_RECORD_ID {
+      out += [f"host {host}: corpus zero-record exception must name the frozen file {FROZEN_ZERO_RECORD_ID} (got {get_str(fields, "corpus_zero_record_id")})"]
     }
-    var sum = passed
+    if get_str(fields, "corpus_zero_record_sha256") != FROZEN_ZERO_RECORD_SHA256 {
+      out += [f"host {host}: corpus zero-record exception sha256 does not match the empty pinned file"]
+    }
+    if get_str(fields, "corpus_zero_record_verified") != "yes" {
+      out += [f"host {host}: corpus zero-record exception is not verified against the pinned corpus"]
+    }
+    if zero_record != 1 {
+      out += [f"host {host}: corpus zero-record exception count {zero_record} != 1"]
+    }
+    if passed + zero_record != CORPUS_FILES {
+      out += [f"host {host}: corpus pass files {passed} plus verified zero-record exception {zero_record} != {CORPUS_FILES}"]
+    }
+    var sum = passed + zero_record
     for name in CLASSES {
       let value = get_int(fields, "corpus_" + name)
       if value != 0 {
@@ -452,7 +468,8 @@ proc evaluate_summary(summary: Path, commit: Str, receipts_dir: Path) -> List[St
     let fields = parse_fields(receipt_path.read_text() ?? "")
     let expected_commit = get_str(fields, "commit")
     let expected_result = get_str(fields, "result")
-    let expected_corpus_files = f"{get_str(fields, "corpus_pass")}/{get_str(fields, "corpus_files")}"
+    let corpus_accepted = (get_int(fields, "corpus_pass") + get_int(fields, "corpus_zero_record"))
+    let expected_corpus_files = f"{corpus_accepted}/{get_str(fields, "corpus_files")}"
     let expected_corpus_records = f"{get_str(fields, "corpus_records_passed")}/{get_str(fields, "corpus_records_total")}"
     let expected_packs = f"{get_str(fields, "packs_pass")}/{get_str(fields, "packs_total")}"
     let expected_campaigns = pass_fail(check_ok(fields, "check_crash_campaign") and check_ok(fields, "check_wal_campaign"))

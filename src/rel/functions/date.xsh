@@ -24,7 +24,7 @@ type DateTime = {
 }
 
 enum OutputKind { OutputDate, OutputTime, OutputDateTime, OutputJulianDay, OutputUnixEpoch }
-enum FunctionKind { FunctionUnknown, FunctionStrftime, FunctionSimple(OutputKind) }
+enum FunctionKind { FunctionUnknown, FunctionStrftime, FunctionTimediff, FunctionSimple(OutputKind) }
 
 type ParseOutcome = {ok: Bool, state: DateTime}
 type TzOutcome = {ok: Bool, tz: Int}
@@ -1150,6 +1150,108 @@ pure strftime_function(values: List[value.Value], now_ms: Int) -> Result[value.V
   Ok(value.SqlText(bytes.from_ints(out) ?? b""))
 }
 
+pure timediff_function(values: List[value.Value], now_ms: Int) -> Result[value.Value?, failure.DbError] {
+  if values.len() != 2 {
+    return Err(failure.DbError.Sql(message: "wrong number of arguments to function timediff()"))
+  }
+  let first_opt = prepare_is_date([values[0]], now_ms)?
+  if first_opt == null { return Ok(value.SqlNull) }
+  let second_opt = prepare_is_date([values[1]], now_ms)?
+  if second_opt == null { return Ok(value.SqlNull) }
+  var d1 = compute_ymd_hms(first_opt ?? empty_date())
+  var d2 = compute_ymd_hms(second_opt ?? empty_date())
+  var sign = "+"
+  var years = 0
+  var months = 0
+  if d1.i_jd >= d2.i_jd {
+    years = d1.year - d2.year
+    if years != 0 {
+      d2.year = d1.year
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    months = d1.month - d2.month
+    if months < 0 {
+      years -= 1
+      months += 12
+    }
+    if months != 0 {
+      d2.month = d1.month
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    while d1.i_jd < d2.i_jd {
+      months -= 1
+      if months < 0 {
+        months = 11
+        years -= 1
+      }
+      d2.month -= 1
+      if d2.month < 1 {
+        d2.month = 12
+        d2.year -= 1
+      }
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    d1.i_jd -= d2.i_jd
+    d1.i_jd += 148699540800000
+  } else {
+    sign = "-"
+    years = d2.year - d1.year
+    if years != 0 {
+      d2.year = d1.year
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    months = d2.month - d1.month
+    if months < 0 {
+      years -= 1
+      months += 12
+    }
+    if months != 0 {
+      d2.month = d1.month
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    while d1.i_jd > d2.i_jd {
+      months -= 1
+      if months < 0 {
+        months = 11
+        years -= 1
+      }
+      d2.month += 1
+      if d2.month > 12 {
+        d2.month = 1
+        d2.year += 1
+      }
+      d2.valid_jd = false
+      d2 = compute_jd(d2)
+    }
+    d1.i_jd = d2.i_jd - d1.i_jd
+    d1.i_jd += 148699540800000
+  }
+  d1 = compute_ymd_hms(clear_ymd_hms_tz(d1))
+  let day_ms = (d1.i_jd + 43200000) % 86400000
+  let minute_ms = day_ms % 60000
+  var out: List[Int] = []
+  out = append_str(out, sign)
+  out = append_int_width(out, years, 4, 48)
+  out = append_byte(out, 45)
+  out = append_int_width(out, months, 2, 48)
+  out = append_byte(out, 45)
+  out = append_int_width(out, d1.day - 1, 2, 48)
+  out = append_byte(out, 32)
+  out = append_int_width(out, d1.hour, 2, 48)
+  out = append_byte(out, 58)
+  out = append_int_width(out, d1.minute, 2, 48)
+  out = append_byte(out, 58)
+  out = append_int_width(out, minute_ms / 1000, 2, 48)
+  out = append_byte(out, 46)
+  out = append_int_width(out, minute_ms % 1000, 3, 48)
+  Ok(value.SqlText(bytes.from_ints(out) ?? b""))
+}
+
 pure parse_function(name: Str) -> FunctionKind {
   if name == "date" { return FunctionSimple(OutputDate) }
   if name == "time" { return FunctionSimple(OutputTime) }
@@ -1157,6 +1259,7 @@ pure parse_function(name: Str) -> FunctionKind {
   if name == "julianday" { return FunctionSimple(OutputJulianDay) }
   if name == "unixepoch" { return FunctionSimple(OutputUnixEpoch) }
   if name == "strftime" { return FunctionStrftime }
+  if name == "timediff" { return FunctionTimediff }
   FunctionUnknown
 }
 
@@ -1166,9 +1269,15 @@ export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts)
   for operand in args {
     values += [operand.value]
   }
-  match parse_function(name) {
+  let kind = parse_function(name)
+  if kind == FunctionUnknown { return Ok(null) }
+  if values.len() > 1000 {
+    return Err(failure.DbError.Sql(message: "too many arguments on function " + name))
+  }
+  match kind {
     FunctionUnknown => Ok(null),
     FunctionStrftime => strftime_function(values, facts.now_ms),
-    FunctionSimple(kind) => simple_function(kind, values, facts.now_ms)
+    FunctionTimediff => timediff_function(values, facts.now_ms),
+    FunctionSimple(simple_kind) => simple_function(simple_kind, values, facts.now_ms)
   }
 }

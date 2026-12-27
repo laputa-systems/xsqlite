@@ -316,6 +316,97 @@ proc run_oracle_cases(db, name: Str, cases: List[Case], report_limit: Int) -> Re
   Ok(Counts(name: name, comparisons: comparisons, mismatches: mismatches))
 }
 
+pure native_error_message(error_value: failure.DbError) -> Str {
+  match error_value {
+    failure.DbError.Sql {message} => message
+    failure.DbError.TooBig {message} => message
+    failure.DbError.ResourceLimit {message} => message
+    else => "unclassified"
+  }
+}
+
+pure oracle_error_code(raw: Str) -> Int {
+  let at = raw.find("Error code ")
+  if at == null { return -1 }
+  var i = (at ?? 0) + 11
+  var value = 0
+  var going = true
+  while going and i < raw.byte_len() {
+    let b = raw.byte_at(i) ?? 0
+    if b >= 48 and b <= 57 {
+      value = value * 10 + (b - 48)
+      i += 1
+    } else {
+      going = false
+    }
+  }
+  value
+}
+
+pure oracle_error_message(raw: Str) -> Str {
+  var start = 0
+  var search_from = 0
+  var going = true
+  while going {
+    let found = raw.find(": ", search_from)
+    if found == null {
+      going = false
+    } else {
+      let at = found ?? 0
+      start = at + 2
+      search_from = start
+    }
+  }
+  raw.byte_slice(start, raw.byte_len() - start)
+}
+
+proc run_error_cases(db, name: Str, cases: List[Case], report_limit: Int) -> Result[Counts] {
+  var comparisons = 0
+  var mismatches = 0
+  var reported = 0
+  for current in cases {
+    let built = call_expr(current.oracle_name, oracle_args_for(current))
+    let sql = f"SELECT {built.expr}"
+    let oracle_result = db.query(sql, built.params)
+    let native_result = native_value(current)
+    comparisons += 1
+    match oracle_result {
+      Ok(_) => {
+        mismatches += 1
+        if reported < report_limit {
+          reported += 1
+          print f"ERROR CASE {name} {current.label} {current.name}: oracle succeeded"
+        }
+      },
+      Err(raw) => {
+        let oracle_message = oracle_error_message(raw.message)
+        let oracle_code = oracle_error_code(raw.message)
+        match native_result {
+          Ok(_) => {
+            mismatches += 1
+            if reported < report_limit {
+              reported += 1
+              print f"ERROR CASE {name} {current.label} {current.name}: native succeeded oracle={oracle_message}"
+            }
+          },
+          Err(error_value) => {
+            let native_message = native_error_message(error_value)
+            let native_code = failure.result_code(error_value).primary
+            if native_message != oracle_message or native_code != oracle_code {
+              mismatches += 1
+              if reported < report_limit {
+                reported += 1
+                print f"ERROR CASE {name} {current.label} {current.name}: native={native_message} code={native_code} oracle={oracle_message} code={oracle_code}"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  Ok(Counts(name: name, comparisons: comparisons, mismatches: mismatches))
+}
+
 pure pad3(value_in: Int) -> Str {
   let raw = f"{value_in}"
   if raw.byte_len() == 1 { return "00" + raw }
@@ -380,6 +471,193 @@ pure modifier_unit(index: Int) -> Str {
 
 pure make_unsupported_case(label: Str, name: Str, args: List[value.Value]) -> Case {
   Case(label: label, name: name, args: args, now_ms: BASE_NOW, oracle_name: name, oracle_args: args)
+}
+
+pure timediff_oracle_arg(item: value.Value) -> value.Value {
+  match item {
+    value.SqlText(data) => {
+      let head = c_string_bytes(data)
+      if equals_ci_bytes(head, "now") { return text(timestamp_text(BASE_NOW)) }
+      item
+    },
+    value.SqlBlob(data) => {
+      let head = c_string_bytes(data)
+      if equals_ci_bytes(head, "now") { return text(timestamp_text(BASE_NOW)) }
+      item
+    },
+    else => item,
+  }
+}
+
+pure timediff_case(label: Str, first: value.Value, second: value.Value) -> Case {
+  let oracle_first = timediff_oracle_arg(first)
+  let oracle_second = timediff_oracle_arg(second)
+  Case(label: label, name: "timediff", args: [first, second], now_ms: BASE_NOW, oracle_name: "timediff", oracle_args: [oracle_first, oracle_second])
+}
+
+pure timediff_cases_for(timestamps: List[value.Value]) -> List[Case] {
+  var cases: List[Case] = []
+  let fixed_pairs: List[List[value.Value]] = [
+    [text("2024-01-02"), text("2024-01-01")],
+    [text("2024-01-01"), text("2024-01-02")],
+    [text("2024-01-01"), text("2024-01-01")],
+    [text("2024-02-29"), text("2024-01-31")],
+    [text("2024-01-31"), text("2024-02-29")],
+    [text("2024-01-01"), text("2023-01-01")],
+    [text("2025-01-01"), text("2024-12-31")],
+    [text("9999-12-31"), text("0000-01-01")],
+    [text("2024-01-01"), text("9999-12-31")],
+    [text("2024-01-01 12:00:00.500"), text("2024-01-01 12:00:00")],
+    [text("2024-01-01 12:00:00"), text("2024-01-01 12:00:00.250")],
+    [text("2024-02-29 12:34:56"), text("2024-01-31 11:33:55.250")],
+    [text("2024-01-01 12:00:00.001"), text("2024-01-01")],
+    [text("2024-01-01 12:00:00.999"), text("2024-01-01")],
+    [text("2024-01-01 12:00:00.123"), text("2024-01-01")],
+    [text("2024-03-01"), text("2024-03-15")],
+    [text("2024-03-15"), text("2024-03-01")],
+    [text("2024-05-10"), text("2024-04-20")],
+    [text("2024-01-05"), text("2023-12-20")],
+    [text("2024-01-01 12:00:00+05:30"), text("2024-01-01 06:30:00")],
+    [text("-4713-11-25"), text("9999-12-31 23:59:59.999")],
+    [text("9999-12-31 23:59:59.999"), text("-4713-11-25")],
+    [text("-4713-11-25 00:00:00"), text("-4713-11-25 00:00:00")],
+    [text("2020-01-01T12:34:56Z"), text("2020-01-01T12:34:56")],
+    [text("2020-01-01 12:34"), text("2020-01-01 12:00")],
+    [value.SqlInt(0), text("1970-01-01")],
+    [text("1970-01-01"), value.SqlInt(0)],
+    [value.SqlReal(2440587.5), text("1970-01-01")],
+    [value.SqlReal(5373484.5), text("1970-01-01")],
+    [value.SqlReal(-1.0), text("1970-01-01")],
+    [value.SqlInt(2451545), value.SqlReal(2451544.25)],
+    [value.SqlNull, text("2024-01-01")],
+    [text("2024-01-01"), value.SqlNull],
+    [text("bad"), text("2024-01-01")],
+    [text("2024-01-01"), text("bad")],
+    [text("2024-01-01é"), text("2024-01-01")],
+    [blob_value("2024-01-02"), text("2024-01-01")],
+    [text("2024-01-01"), text("2024-01-01 24:00:00")],
+    [text("2024-01-01"), text("2024-01-01 24:00:00.001")],
+    [text("2024-02-31"), text("2024-03-01")],
+    [text("2024-01-01 00:00:00"), text("2023-12-31 23:59:59.999")],
+  ]
+  var index = 0
+  for pair in fixed_pairs {
+    cases += [make_case(f"timediff_{index}", "timediff", pair)]
+    index += 1
+  }
+  let now_text = timestamp_text(BASE_NOW)
+  let now_first_args: List[value.Value] = [text("now"), text("2024-01-01")]
+  let now_first_oracle: List[value.Value] = [text(now_text), text("2024-01-01")]
+  cases += [Case(label: "timediff_now_first", name: "timediff", args: now_first_args, now_ms: BASE_NOW, oracle_name: "timediff", oracle_args: now_first_oracle)]
+  let now_second_args: List[value.Value] = [text("2024-01-01"), text("now")]
+  let now_second_oracle: List[value.Value] = [text("2024-01-01"), text(now_text)]
+  cases += [Case(label: "timediff_now_second", name: "timediff", args: now_second_args, now_ms: BASE_NOW, oracle_name: "timediff", oracle_args: now_second_oracle)]
+  let subsec_args: List[value.Value] = [text("subsec"), text("2024-01-01")]
+  let subsec_oracle: List[value.Value] = [text(now_text), text("2024-01-01")]
+  cases += [Case(label: "timediff_subsec_first", name: "timediff", args: subsec_args, now_ms: BASE_NOW, oracle_name: "timediff", oracle_args: subsec_oracle)]
+  var seed = 20261226
+  var random_index = 0
+  while random_index < 1200 {
+    let y1 = draw_below(seed, 10000)
+    seed = y1.state
+    let m1 = draw_below(seed, 12)
+    seed = m1.state
+    let d1 = draw_below(seed, 28)
+    seed = d1.state
+    let h1 = draw_below(seed, 24)
+    seed = h1.state
+    let mi1 = draw_below(seed, 60)
+    seed = mi1.state
+    let s1 = draw_below(seed, 60)
+    seed = s1.state
+    let ms1 = draw_below(seed, 1000)
+    seed = ms1.state
+    let y2 = draw_below(seed, 10000)
+    seed = y2.state
+    let m2 = draw_below(seed, 12)
+    seed = m2.state
+    let d2 = draw_below(seed, 28)
+    seed = d2.state
+    let h2 = draw_below(seed, 24)
+    seed = h2.state
+    let mi2 = draw_below(seed, 60)
+    seed = mi2.state
+    let s2 = draw_below(seed, 60)
+    seed = s2.state
+    let ms2 = draw_below(seed, 1000)
+    seed = ms2.state
+    let first = text(f"{pad4(y1.value)}-{pad2(m1.value + 1)}-{pad2(d1.value + 1)} {pad2(h1.value)}:{pad2(mi1.value)}:{pad2(s1.value)}.{pad3(ms1.value)}")
+    let second = text(f"{pad4(y2.value)}-{pad2(m2.value + 1)}-{pad2(d2.value + 1)} {pad2(h2.value)}:{pad2(mi2.value)}:{pad2(s2.value)}.{pad3(ms2.value)}")
+    cases += [make_case(f"timediff_random_{random_index}", "timediff", [first, second])]
+    random_index += 1
+  }
+  var mixed_index = 0
+  while mixed_index < 300 {
+    let i1 = draw_below(seed, timestamps.len())
+    seed = i1.state
+    let i2 = draw_below(seed, timestamps.len())
+    seed = i2.state
+    cases += [timediff_case(f"timediff_mixed_{mixed_index}", timestamps[i1.value], timestamps[i2.value])]
+    mixed_index += 1
+  }
+  cases
+}
+
+pure limit_cases() -> List[Case] {
+  var cases: List[Case] = []
+  var mods: List[value.Value] = [text("2024-01-01")]
+  var plus_mods: List[value.Value] = [text("2024-01-01")]
+  var index = 0
+  while index < 999 {
+    mods += [text("auto")]
+    plus_mods += [text("+0 day")]
+    index += 1
+  }
+  cases += [make_case("date_1000_args", "date", mods)]
+  cases += [make_case("datetime_1000_args", "datetime", plus_mods)]
+  var fmt_args: List[value.Value] = [text("%Y-%m-%d"), text("2024-01-01")]
+  var fmt_index = 0
+  while fmt_index < 998 {
+    fmt_args += [text("+0 day")]
+    fmt_index += 1
+  }
+  cases += [make_case("strftime_1000_args", "strftime", fmt_args)]
+  cases
+}
+
+pure date_error_cases() -> List[Case] {
+  var cases: List[Case] = [
+    make_case("timediff_err_0", "timediff", []),
+    make_case("timediff_err_1", "timediff", [text("2024-01-01")]),
+    make_case("timediff_err_3", "timediff", [text("2024-01-01"), text("2024-01-02"), text("subsec")]),
+  ]
+  var date_args: List[value.Value] = [text("2024-01-01")]
+  var index = 0
+  while index < 1000 {
+    date_args += [text("auto")]
+    index += 1
+  }
+  cases += [make_case("date_err_1001", "date", date_args)]
+  cases += [make_case("time_err_1001", "time", date_args)]
+  cases += [make_case("datetime_err_1001", "datetime", date_args)]
+  cases += [make_case("julianday_err_1001", "julianday", date_args)]
+  cases += [make_case("unixepoch_err_1001", "unixepoch", date_args)]
+  var strf_args: List[value.Value] = [text("%Y"), text("2024-01-01")]
+  var strf_index = 0
+  while strf_index < 999 {
+    strf_args += [text("auto")]
+    strf_index += 1
+  }
+  cases += [make_case("strftime_err_1001", "strftime", strf_args)]
+  var long_datetime: List[value.Value] = [text("2024-01-01")]
+  var long_index = 0
+  while long_index < 1285 {
+    long_datetime += [text("+0 day")]
+    long_index += 1
+  }
+  cases += [make_case("datetime_err_1286", "datetime", long_datetime)]
+  cases += [make_case("timediff_err_1001", "timediff", date_args)]
+  cases
 }
 
 proc main() {
@@ -1097,8 +1375,10 @@ proc main() {
   }
 
   var totals = Counts(name: "total", comparisons: 0, mismatches: 0)
-  let category_names = ["fixed", "formats", "modifiers", "chains", "now", "random"]
-  let categories: List[List[Case]] = [fixed_cases, format_cases, modifier_cases, chain_cases, now_cases, random_cases]
+  let timediff_list = timediff_cases_for(timestamps)
+  let limit_list = limit_cases()
+  let category_names = ["fixed", "formats", "modifiers", "chains", "now", "random", "timediff", "limits"]
+  let categories: List[List[Case]] = [fixed_cases, format_cases, modifier_cases, chain_cases, now_cases, random_cases, timediff_list, limit_list]
   var category_index = 0
   while category_index < categories.len() {
     let counts = run_oracle_cases(db, category_names[category_index], categories[category_index], 8)?
@@ -1107,6 +1387,10 @@ proc main() {
     totals.mismatches += counts.mismatches
     category_index += 1
   }
+  let date_errs = run_error_cases(db, "errors", date_error_cases(), 12)?
+  print f"{date_errs.name}: comparisons={date_errs.comparisons} mismatches={date_errs.mismatches}"
+  totals.comparisons += date_errs.comparisons
+  totals.mismatches += date_errs.mismatches
 
   var unsupported_checks = 0
   var unsupported_failures = 0
