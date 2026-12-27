@@ -34,17 +34,7 @@ type ExtractState = {calls: List[WindowCallDef], next: Int}
 type ExtractedExpr = {state: ExtractState, expr: ast.Expr}
 
 pure ascii_fold(text: Str) -> Str {
-  var codes: List[Int] = []
-  var index = 0
-  let length = text.byte_len()
-  while index < length {
-    var byte = text.byte_at(index) ?? 0
-    if byte >= 65 and byte <= 90 { byte += 32 }
-    codes += [byte]
-    index += 1
-  }
-  let packed = bytes.from_ints(codes) ?? b""
-  packed.utf8() ?? text
+  bytes.from_text(text).lower().utf8() ?? text
 }
 
 pure empty_spec() -> ast.WindowSpec {

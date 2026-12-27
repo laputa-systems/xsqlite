@@ -7,17 +7,7 @@ use src.rel.operators.sort
 use src.rel.query.functions as function_dispatch
 
 pure ascii_fold(text: Str) -> Str {
-  var codes: List[Int] = []
-  var index = 0
-  let length = text.byte_len()
-  while index < length {
-    var byte = text.byte_at(index) ?? 0
-    if byte >= 65 and byte <= 90 { byte += 32 }
-    codes += [byte]
-    index += 1
-  }
-  let packed = bytes.from_ints(codes) ?? b""
-  packed.utf8() ?? text
+  bytes.from_text(text).lower().utf8() ?? text
 }
 
 ## One ORDER BY term inside an aggregate call.

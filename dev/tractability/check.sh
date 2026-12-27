@@ -1,0 +1,76 @@
+#!/bin/sh
+# Runs the tractability profile scenarios and the affected correctness suites.
+set -eu
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$ROOT"
+XSH=.work/tools/xsh
+XSHT=.work/tools/xsht
+PATH="$(pwd)/.work/tools:$PATH"
+export PATH
+LOGS=.work/tmp/tractability-check
+rm -rf "$LOGS"
+mkdir -p "$LOGS"
+status=0
+
+if ! (
+    $XSHT check dev/tractability
+    $XSH dev/tractability/profile.xsh
+    $XSH tests/rel/query/tractability_reference.xsh
+) > "$LOGS/profile.log" 2>&1; then
+    echo "tractability check: profile FAILED" >&2
+    tail -40 "$LOGS/profile.log" >&2 || true
+    status=1
+fi
+
+(
+    $XSH tests/rel/query/core_reference.xsh
+    $XSH tests/rel/query/join_reference.xsh
+) > "$LOGS/core-join.log" 2>&1 &
+pid_core_join=$!
+
+(
+    $XSH tests/rel/query/group_reference.xsh
+    $XSH tests/rel/query/subquery_reference.xsh
+) > "$LOGS/group-subquery.log" 2>&1 &
+pid_group_subquery=$!
+
+(
+    $XSH tests/rel/query/compound_reference.xsh
+    $XSH tests/rel/query/cte_reference.xsh
+    $XSH tests/rel/query/window_reference.xsh
+    $XSH tests/rel/operators/sort_reference.xsh
+) > "$LOGS/compound-cte-window-sort.log" 2>&1 &
+pid_operators=$!
+
+(
+    $XSH tests/rel/differential.xsh
+    $XSH dev/replay/run.xsh --strict
+) > "$LOGS/differential-replay.log" 2>&1 &
+pid_differential_replay=$!
+
+(
+    sh dev/conformance/pack.sh both query_aggregate query_compound query_cte query_join query_select query_subquery query_window
+) > "$LOGS/packs.log" 2>&1 &
+pid_packs=$!
+
+report() {
+    name=$1
+    pid=$2
+    if ! wait "$pid"; then
+        echo "tractability check: $name FAILED" >&2
+        tail -40 "$LOGS/$name.log" >&2 || true
+        status=1
+    fi
+}
+
+report core-join "$pid_core_join"
+report group-subquery "$pid_group_subquery"
+report compound-cte-window-sort "$pid_operators"
+report differential-replay "$pid_differential_replay"
+report packs "$pid_packs"
+
+if [ "$status" -eq 0 ]; then
+    grep -E '^(scenario|profile) ' "$LOGS/profile.log" || true
+    echo "tractability check: PASS"
+fi
+exit "$status"

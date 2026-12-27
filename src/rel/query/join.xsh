@@ -37,21 +37,22 @@ type VisibleEntry = {column: relation.ScopeColumn, slot: JoinSlot, star_name: St
 type HiddenEntry = {column: relation.ScopeColumn, slot: JoinSlot, display_name: Str}
 
 pure ascii_fold(text: Str) -> Str {
-  var codes: List[Int] = []
-  var index = 0
-  let length = text.byte_len()
-  while index < length {
-    var byte = text.byte_at(index) ?? 0
-    if byte >= 65 and byte <= 90 { byte += 32 }
-    codes += [byte]
-    index += 1
-  }
-  let packed = bytes.from_ints(codes) ?? b""
-  packed.utf8() ?? text
+  bytes.from_text(text).lower().utf8() ?? text
 }
 
 pure ident_eq(left: Str, right: Str) -> Bool {
-  ascii_fold(left) == ascii_fold(right)
+  let length = left.byte_len()
+  if length != right.byte_len() { return false }
+  var index = 0
+  while index < length {
+    var a = left.byte_at(index) ?? 0
+    var b = right.byte_at(index) ?? 0
+    if a >= 65 and a <= 90 { a += 32 }
+    if b >= 65 and b <= 90 { b += 32 }
+    if a != b { return false }
+    index += 1
+  }
+  true
 }
 
 pure name_in(names: List[Str], target: Str) -> Bool {
