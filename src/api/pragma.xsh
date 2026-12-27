@@ -44,6 +44,8 @@ export type Settings = {
   ignore_check_constraints: Bool,
   legacy_alter_table: Bool,
   locking_mode: Bool,
+  defer_foreign_keys: Bool,
+  recursive_triggers: Bool,
   max_page_count: Int,
   trusted_schema: Bool,
   query_only: Bool,
@@ -1143,6 +1145,8 @@ export pure defaults(durability: conn.DurabilityProfile = conn.Durable) -> Setti
     ignore_check_constraints: false,
     legacy_alter_table: false,
     locking_mode: false,
+    defer_foreign_keys: false,
+    recursive_triggers: false,
     max_page_count: 4294967294,
     trusted_schema: true,
     query_only: false,
@@ -1176,6 +1180,8 @@ export pure encode(settings: Settings) -> Str {
     "ic=" + encode_bool(settings.ignore_check_constraints),
     "la=" + encode_bool(settings.legacy_alter_table),
     "lm=" + encode_bool(settings.locking_mode),
+    "df=" + encode_bool(settings.defer_foreign_keys),
+    "rt=" + encode_bool(settings.recursive_triggers),
     "mp=" + f"{settings.max_page_count}",
     "ts=" + encode_bool(settings.trusted_schema),
     "qo=" + encode_bool(settings.query_only),
@@ -1212,6 +1218,10 @@ export pure decode(text: Str) -> Settings {
       settings.legacy_alter_table = value == "1"
     } else if key == "lm" {
       settings.locking_mode = value == "1"
+    } else if key == "df" {
+      settings.defer_foreign_keys = value == "1"
+    } else if key == "rt" {
+      settings.recursive_triggers = value == "1"
     } else if key == "mp" {
       settings.max_page_count = value.parse_int() ?? settings.max_page_count
     } else if key == "ts" {
@@ -1233,6 +1243,24 @@ export pure decode(text: Str) -> Settings {
     }
   }
   settings
+}
+
+## Returns the connection with the flags SQLite clears when a transaction ends or an autocommit statement reaches the database: defer_foreign_keys. recursive_triggers is a persistent connection setting and survives.
+export pure reset_defer_foreign_keys(connection: conn.Connection) -> conn.Connection {
+  if connection.pragmas == "" { return connection }
+  let settings = decode(connection.pragmas)
+  if !settings.defer_foreign_keys { return connection }
+  var cleared = settings
+  cleared.defer_foreign_keys = false
+  var next = connection
+  next.pragmas = encode(cleared)
+  next
+}
+
+## True when running the named pragma under SQLite's rules reads the database, so an autocommit statement running it clears defer_foreign_keys.
+export pure pragma_reads_database(name_in: Str) -> Bool {
+  let name = ascii_lower(name_in)
+  name in ["application_id", "data_version", "freelist_count", "incremental_vacuum", "index_list", "integrity_check", "journal_mode", "max_page_count", "optimize", "page_count", "quick_check", "schema_version", "table_info", "table_xinfo", "table_list", "user_version", "wal_checkpoint"]
 }
 
 ## Resolves a pragma table-valued function name and its argument values to typed columns and rows; names SQLite does not know return UnknownFunction, known pragma functions the engine lacks return Unsupported.
@@ -1476,6 +1504,30 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
           let text = arg_text(argument)?
           var next_settings = settings
           next_settings.ignore_check_constraints = parse_bool(text)
+          return Ok(done(connection, next_settings, [], []))
+      }
+    },
+    "defer_foreign_keys" => {
+      if pragma.argument == null {
+          let value = if settings.defer_foreign_keys { 1 } else { 0 }
+          return Ok(done(connection, settings, ["defer_foreign_keys"], [[value.SqlInt(value)]]))
+      } else {
+        let argument = pragma.argument ?? ast.Literal(value.SqlNull)
+          let text = arg_text(argument)?
+          var next_settings = settings
+          next_settings.defer_foreign_keys = parse_bool(text)
+          return Ok(done(connection, next_settings, [], []))
+      }
+    },
+    "recursive_triggers" => {
+      if pragma.argument == null {
+          let value = if settings.recursive_triggers { 1 } else { 0 }
+          return Ok(done(connection, settings, ["recursive_triggers"], [[value.SqlInt(value)]]))
+      } else {
+        let argument = pragma.argument ?? ast.Literal(value.SqlNull)
+          let text = arg_text(argument)?
+          var next_settings = settings
+          next_settings.recursive_triggers = parse_bool(text)
           return Ok(done(connection, next_settings, [], []))
       }
     },

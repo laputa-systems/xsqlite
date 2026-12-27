@@ -1,5 +1,6 @@
-##! Trigger programs for BEFORE, AFTER and INSTEAD OF triggers: matches triggers by target, time, event, UPDATE OF columns and reverse schema order, evaluates WHEN and NEW/OLD expressions, executes body statements through caller callbacks, applies RAISE actions, enforces limits.trigger_depth and keeps recursive triggers off.
+##! Trigger programs for BEFORE, AFTER and INSTEAD OF triggers: matches triggers by target, time, event, UPDATE OF columns and reverse schema order, evaluates WHEN and NEW/OLD expressions, executes body statements through caller callbacks, applies RAISE actions, enforces limits.trigger_depth, skips triggers already active on the call stack unless PRAGMA recursive_triggers is on.
 
+use src.api.pragma as pragma
 use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -1191,12 +1192,13 @@ proc run_one(host: TriggerHost, connection: conn.Connection, trigger: schema.Tri
   Ok(TriggerRun(connection: restore_exit(local, entry_last_rowid, entry_changes), skip: false))
 }
 
-## Runs a trigger sequence in order, skipping triggers already active on the call stack (recursive triggers stay off) and stopping on RAISE(IGNORE).
+## Runs a trigger sequence in order, skipping triggers already active on the call stack unless PRAGMA recursive_triggers is on, and stopping on RAISE(IGNORE).
 export proc run_triggers(host: TriggerHost, connection: conn.Connection, triggers: List[schema.Trigger], frame: TriggerFrame, context: TriggerContext, limits: transaction.Limits) -> Result[TriggerRun, DmlStop] {
   var current = connection
+  let recursive = pragma.decode(connection.pragmas).recursive_triggers
   for trigger in triggers {
     let folded = ascii_fold(trigger.name)
-    if contains_str(context.active, folded) { continue }
+    if !recursive and contains_str(context.active, folded) { continue }
     let result = run_one(host, current, trigger, frame, context, limits)?
     current = result.connection
     if result.skip {

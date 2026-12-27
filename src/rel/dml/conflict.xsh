@@ -1,4 +1,4 @@
-##! Conflict resolution for INSERT, UPDATE and DELETE over a snapshot: statement and constraint ON CONFLICT algorithms (ROLLBACK, ABORT, FAIL, IGNORE, REPLACE), REPLACE row selection and deletion, NOT NULL replacement by default values, upsert targets, DO NOTHING and DO UPDATE with WHERE and excluded, and BEFORE, AFTER and INSTEAD OF trigger programs with WHEN, NEW, OLD, RAISE, changes and last rowid scoping, recursive triggers off and limits.trigger_depth. A failed statement fails with the connection it leaves behind so FAIL partial changes and ROLLBACK transaction rollback stay readable; validation failures and unsupported features fail before any change.
+##! Conflict resolution for INSERT, UPDATE and DELETE over a snapshot: statement and constraint ON CONFLICT algorithms (ROLLBACK, ABORT, FAIL, IGNORE, REPLACE), REPLACE row selection and deletion, NOT NULL replacement by default values, upsert targets, DO NOTHING and DO UPDATE with WHERE and excluded, and BEFORE, AFTER and INSTEAD OF trigger programs with WHEN, NEW, OLD, RAISE, changes and last rowid scoping, recursive triggers per PRAGMA recursive_triggers and limits.trigger_depth. A failed statement fails with the connection it leaves behind so FAIL partial changes and ROLLBACK transaction rollback stay readable; validation failures and unsupported features fail before any change.
 
 use src.api.pragma as pragma
 use src.catalog.catalog
@@ -15,6 +15,8 @@ use src.rel.dml.foreign_key as foreign_key
 use src.rel.dml.trigger as trig
 use src.rel.expr as rel_expr
 use src.rel.query.core as query
+use src.rel.query.cte as cte
+use src.rel.query.group as grouping
 use src.rel.row_expr as row_expr
 use src.rel.query.functions as function_dispatch
 use src.rel.value.affinity
@@ -439,20 +441,14 @@ pure with_snapshot(connection: conn.Connection, snapshot: cpage.Snapshot) -> con
   next
 }
 
-proc eval_returning(connection: conn.Connection, plan: ReturnPlan, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits) -> Result[List[value.Value], failure.DbError> {
+proc eval_returning(connection: conn.Connection, plan: ReturnPlan, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, with_clause: ast.WithClause?) -> Result[List[value.Value], failure.DbError> {
   var out: List[value.Value] = []
-  let env = relation.Env(scopes: [scope], rows: [row], parameters: parameters, facts: facts, limits: limits)
   for item in plan.items {
     match item.source {
       ReturnColumn(position) => { out += [row[position]] },
       ReturnExpr(expr) => {
-        if rel_expr.contains_subquery(expr) {
-          let values = query.evaluate_over_rows(connection, expr, [scope], [rows_of(row)], parameters)?
-          out += [if values.len() > 0 { values[0] } else { value.SqlNull }]
-        } else {
-          let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
-          out += [operand.value]
-        }
+        let computed = evaluate_expr_value(connection, expr, [scope], rows_of(row), parameters, facts, limits, with_clause)?
+        out += [computed]
       },
     }
   }
@@ -462,6 +458,102 @@ proc eval_returning(connection: conn.Connection, plan: ReturnPlan, scope: relati
 pure rows_of(row: List[value.Value]) -> List[List[value.Value]] {
   let single: List[List[value.Value]] = [row]
   single
+}
+
+proc single_column_select(expr: ast.Expr, with_clause: ast.WithClause?) -> ast.Select {
+  let columns: List[ast.OutputColumn] = [ast.Output(ast.OutputExpr(expr: expr, alias: null, source_text: ""))]
+  let core = ast.SelectCore(distinct: false, columns: columns, source: null, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: with_clause, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+proc subquery_wrapper_select(inner: ast.Select, with_clause: ast.WithClause?) -> ast.Select {
+  let columns: List[ast.OutputColumn] = [ast.AllColumns]
+  let source: ast.Source = ast.FromSelect(ast.SelectSource(select: inner, alias: null))
+  let core = ast.SelectCore(distinct: false, columns: columns, source: source, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: with_clause, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+proc cte_wrapper_select(name: Str, with_clause: ast.WithClause?) -> ast.Select {
+  let columns: List[ast.OutputColumn] = [ast.AllColumns]
+  let source: ast.Source = ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: name), alias: null, hint: ast.AnyIndex))
+  let core = ast.SelectCore(distinct: false, columns: columns, source: source, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: with_clause, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+proc evaluate_expr_value(connection: conn.Connection, expr: ast.Expr, scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, with_clause: ast.WithClause?) -> Result[value.Value, failure.DbError] {
+  if with_clause == null {
+    if !rel_expr.contains_subquery(expr) {
+      let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
+      let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
+      return Ok(operand.value)
+    }
+    let values = query.evaluate_over_rows(connection, expr, scopes, [rows], parameters)?
+    return Ok(if values.len() > 0 { values[0] } else { value.SqlNull })
+  }
+  let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
+  if !rel_expr.contains_subquery(expr) {
+    let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
+    return Ok(operand.value)
+  }
+  let select = single_column_select(expr, with_clause)
+  let cursor = query.run_select_scoped(connection, select, parameters, scopes, rows)?
+  var result = value.SqlNull
+  let attempt = try {
+    for row in cursor.rows {
+      if row.len() > 0 { result = row[0] }
+      break
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => {},
+    Err(error) => { return Err(to_db_error(error)) },
+  }
+  Ok(result)
+}
+
+proc compile_subquery_width(connection: conn.Connection, inner: ast.Select, scopes: List[relation.Scope], parameters: List[value.Value], with_clause: ast.WithClause?) -> Result[Int, failure.DbError] {
+  let wrapper = subquery_wrapper_select(inner, with_clause)
+  let cursor = query.run_select_scoped(connection, wrapper, parameters, scopes, [])?
+  Ok(cursor.columns.len())
+}
+
+proc evaluate_row_subquery(connection: conn.Connection, inner: ast.Select, scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], with_clause: ast.WithClause?) -> Result[List[value.Value], failure.DbError] {
+  let wrapper = subquery_wrapper_select(inner, with_clause)
+  let cursor = query.run_select_scoped(connection, wrapper, parameters, scopes, rows)?
+  let width = cursor.columns.len()
+  var result: List[value.Value] = []
+  for _ in range(width) { result += [value.SqlNull] }
+  let attempt = try {
+    for row in cursor.rows {
+      var index = 0
+      while index < width and index < row.len() {
+        result[index] = row[index]
+        index += 1
+      }
+      break
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => {},
+    Err(error) => { return Err(to_db_error(error)) },
+  }
+  Ok(result)
+}
+
+proc collect_select_rows(cursor: conn.Cursor) -> Result[List[List[value.Value]], failure.DbError] {
+  var out: List[List[value.Value]] = []
+  let attempt = try {
+    for row in cursor.rows {
+      out += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => Ok(out),
+    Err(error) => Err(to_db_error(error)),
+  }
 }
 
 proc evaluate_default(column: schema.Column, facts: relation.Facts, parameters: List[value.Value], limits: transaction.Limits) -> Result[value.Value, failure.DbError] {
@@ -1011,12 +1103,256 @@ pure extended_row(values: List[value.Value], rowid: Int?, without_rowid: Bool) -
   row_expr.extended_row(values, rowid, without_rowid)
 }
 
-proc resolve_update_source(snapshot: cpage.Snapshot, cat: catalog.Catalog, source: ast.Source?, max_payload: Int) -> Result[SourcePlan, failure.DbError] {
+type OutputMeta = {affinity: value.Affinity, collation: value.Collation}
+
+pure empty_select() -> ast.Select {
+  let columns: List[ast.OutputColumn] = []
+  let core = ast.SelectCore(distinct: false, columns: columns, source: null, filter: null, group_by: [], having: null, windows: [])
+  ast.Select(with_clause: null, body: ast.Core(core), order_by: [], limit: null, offset: null)
+}
+
+pure find_cte_in_clauses(clauses: List[ast.WithClause], name: Str) -> ast.Cte? {
+  for clause in clauses {
+    for table in clause.tables {
+      if ident_eq(table.name, name) {
+        let found: ast.Cte? = table
+        return found
+      }
+    }
+  }
+  null
+}
+
+proc infer_expr_meta(expr: ast.Expr, scope: relation.Scope) -> OutputMeta {
+  match expr {
+    ast.Column(reference) => {
+      match resolve_column_ref(reference, [scope]) {
+        Ok(found) => match found {
+          ColumnFound(_, position, is_rowid) => {
+            if is_rowid {
+              return OutputMeta(affinity: value.IntegerAffinity, collation: value.Binary)
+            }
+            let column = scope.columns[position]
+            OutputMeta(affinity: column.affinity, collation: column.collation)
+          },
+          ColumnString => OutputMeta(affinity: value.NoAffinity, collation: value.Binary),
+          ColumnMissing => OutputMeta(affinity: value.NoAffinity, collation: value.Binary),
+        },
+        Err(_) => OutputMeta(affinity: value.NoAffinity, collation: value.Binary),
+      }
+    },
+    ast.Collate(inner, name) => {
+      let base = infer_expr_meta(inner, scope)
+      let parsed = match parse_collation(name) {
+        Ok(found) => found,
+        Err(_) => value.Binary,
+      }
+      OutputMeta(affinity: base.affinity, collation: parsed)
+    },
+    ast.Cast(inner, declared) => {
+      let _ = inner
+      OutputMeta(affinity: affinity.affinity_from_declared_type(bytes.from_text(declared)), collation: value.Binary)
+    },
+    else => OutputMeta(affinity: value.NoAffinity, collation: value.Binary),
+  }
+}
+
+proc cte_declared_scope(names: List[Str], source_name: Str?) -> relation.Scope {
+  var columns: List[relation.ScopeColumn] = []
+  for name in names {
+    columns += [relation.ScopeColumn(source: source_name, name: name, affinity: value.NoAffinity, collation: value.Binary, hidden: false, rowid: false)]
+  }
+  relation.Scope(columns: columns)
+}
+
+proc infer_select_scope(cat: catalog.Catalog, clauses_in: List[ast.WithClause], select: ast.Select, source_name: Str?, depth: Int, active: List[Str]) -> relation.Scope {
+  if depth > 12 { return relation.Scope(columns: []) }
+  var clauses = clauses_in
+  match select.with_clause {
+    null => {},
+    else => {
+      let own = select.with_clause ?? ast.WithClause(recursive: false, tables: [])
+      clauses = [own] + clauses
+    },
+  }
+  match select.body {
+    ast.Core(core) => {
+      let src = infer_source_scope(cat, clauses, core.source, depth, active)
+      var columns: List[relation.ScopeColumn] = []
+      for output_column in core.columns {
+        match output_column {
+          ast.AllColumns => {
+            for col in src.columns {
+              if !col.rowid {
+                columns += [relation.ScopeColumn(source: source_name, name: col.name, affinity: col.affinity, collation: col.collation, hidden: col.hidden, rowid: false)]
+              }
+            }
+          },
+          ast.TableColumns(qualifier) => {
+            for col in src.columns {
+              if !col.rowid and col.source != null and ident_eq(col.source ?? "", qualifier) {
+                columns += [relation.ScopeColumn(source: source_name, name: col.name, affinity: col.affinity, collation: col.collation, hidden: col.hidden, rowid: false)]
+              }
+            }
+          },
+          ast.Output(out) => {
+            let meta = infer_expr_meta(out.expr, src)
+            var name = out.source_text
+            if out.alias != null {
+              name = out.alias ?? out.source_text
+            } else {
+              match out.expr {
+                ast.Column(reference) => {
+                  match resolve_column_ref(reference, [src]) {
+                    Ok(found) => match found {
+                      ColumnFound(_, position, _) => { name = src.columns[position].name },
+                      ColumnString => { name = reference.name },
+                      ColumnMissing => {},
+                    },
+                    Err(_) => {},
+                  }
+                },
+                else => {},
+              }
+            }
+            columns += [relation.ScopeColumn(source: source_name, name: name, affinity: meta.affinity, collation: meta.collation, hidden: false, rowid: false)]
+          },
+        }
+      }
+      relation.Scope(columns: columns)
+    },
+    ast.Values(rows) => {
+      var columns: List[relation.ScopeColumn] = []
+      if rows.len() > 0 {
+        let first = rows[0]
+        var index = 0
+        while index < first.len() {
+          let meta = infer_expr_meta(first[index], relation.Scope(columns: []))
+          columns += [relation.ScopeColumn(source: source_name, name: f"column{index + 1}", affinity: meta.affinity, collation: meta.collation, hidden: false, rowid: false)]
+          index += 1
+        }
+      }
+      relation.Scope(columns: columns)
+    },
+    ast.Compound(op, left, right) => {
+      let _ = op
+      let _ = right
+      let synthetic = ast.Select(with_clause: null, body: left, order_by: [], limit: null, offset: null)
+      infer_select_scope(cat, clauses, synthetic, source_name, depth + 1, active)
+    },
+  }
+}
+
+proc infer_cte_scope(cat: catalog.Catalog, clauses: List[ast.WithClause], cte: ast.Cte, source_name: Str?, depth: Int, active: List[Str]) -> relation.Scope {
+  let folded = ascii_fold(cte.name)
+  if contains_str(active, folded) {
+    return cte_declared_scope(cte.columns, source_name)
+  }
+  let body_select = match cte.body {
+    ast.CteSelect(select) => select,
+  }
+  let body_scope = infer_select_scope(cat, clauses, body_select, source_name, depth + 1, active + [folded])
+  if cte.columns.len() == 0 { return body_scope }
+  var columns: List[relation.ScopeColumn] = []
+  var index = 0
+  while index < cte.columns.len() {
+    if index < body_scope.columns.len() {
+      let col = body_scope.columns[index]
+      columns += [relation.ScopeColumn(source: source_name, name: cte.columns[index], affinity: col.affinity, collation: col.collation, hidden: false, rowid: false)]
+    } else {
+      columns += [relation.ScopeColumn(source: source_name, name: cte.columns[index], affinity: value.NoAffinity, collation: value.Binary, hidden: false, rowid: false)]
+    }
+    index += 1
+  }
+  relation.Scope(columns: columns)
+}
+
+proc infer_source_scope(cat: catalog.Catalog, clauses: List[ast.WithClause], source: ast.Source?, depth: Int, active: List[Str]) -> relation.Scope {
+  if source == null { return relation.Scope(columns: []) }
+  if depth > 12 { return relation.Scope(columns: []) }
+  let actual = source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
+  match actual {
+    ast.FromTable(ts) => {
+      let alias_name = if ts.alias != null { ts.alias ?? ts.table.name } else { ts.table.name }
+      if ts.table.schema == null {
+        let matched = find_cte_in_clauses(clauses, ts.table.name)
+        match matched {
+          null => {},
+          else => {
+            let found = matched ?? ast.Cte(name: ts.table.name, columns: [], materialize: ast.MaterializeDefault, body: ast.CteSelect(empty_select()))
+            return infer_cte_scope(cat, clauses, found, alias_name, depth + 1, active)
+          },
+        }
+      }
+      let key = ascii_fold(ts.table.name)
+      match cat.schema.tables.get(key) {
+        Ok(table) => return table_scope(table, alias_name),
+        Err(_) => {},
+      }
+      match cat.schema.views.get(key) {
+        Ok(view) => {
+          let definition = view.definition
+          let _ = definition
+          return relation.Scope(columns: [])
+        },
+        Err(_) => {},
+      }
+      relation.Scope(columns: [])
+    },
+    ast.FromSelect(ss) => infer_select_scope(cat, clauses, ss.select, ss.alias, depth + 1, active),
+    ast.FromJoin(join) => {
+      let left_scope = infer_source_scope(cat, clauses, join.left, depth + 1, active)
+      let right_scope = infer_source_scope(cat, clauses, join.right, depth + 1, active)
+      relation.Scope(columns: left_scope.columns + right_scope.columns)
+    },
+    ast.FromFunction(_) => relation.Scope(columns: []),
+  }
+}
+
+proc scope_from_cursor(names: List[Str], metas: relation.Scope, source_name: Str?) -> relation.Scope {
+  var columns: List[relation.ScopeColumn] = []
+  var index = 0
+  while index < names.len() {
+    var aff = value.NoAffinity
+    var coll = value.Binary
+    if index < metas.columns.len() {
+      aff = metas.columns[index].affinity
+      coll = metas.columns[index].collation
+    }
+    columns += [relation.ScopeColumn(source: source_name, name: names[index], affinity: aff, collation: coll, hidden: false, rowid: false)]
+    index += 1
+  }
+  relation.Scope(columns: columns)
+}
+
+proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, source: ast.Source?, parameters: List[value.Value], with_clause: ast.WithClause?, max_payload: Int) -> Result[SourcePlan, failure.DbError] {
   if source == null { return Ok(NoSourcePlan) }
+  let snapshot = connection.snapshot
+  var clauses: List[ast.WithClause] = []
+  if with_clause != null {
+    clauses += [with_clause ?? ast.WithClause(recursive: false, tables: [])]
+  }
   let actual = source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex))
   match actual {
     ast.FromTable(ts) => {
       check_index_hint(ts.hint)?
+      if ts.table.schema == null {
+        let matched = find_cte_in_clauses(clauses, ts.table.name)
+        match matched {
+          null => {},
+          else => {
+            let cte_def = matched ?? ast.Cte(name: ts.table.name, columns: [], materialize: ast.MaterializeDefault, body: ast.CteSelect(empty_select()))
+            let source_name: Str? = if ts.alias != null { ts.alias ?? ts.table.name } else { ts.table.name }
+            let metas = infer_cte_scope(cat, clauses, cte_def, source_name, 0, [])
+            let wrapper = cte_wrapper_select(ts.table.name, with_clause)
+            let cursor = query.run_select_scoped(connection, wrapper, parameters, [], [])?
+            let names = cursor.columns
+            let rows = collect_select_rows(cursor)?
+            let scope = scope_from_cursor(names, metas, source_name)
+            return Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: rows)))
+          },
+        }
+      }
       let table = resolve_update_source_table(cat, ts.table)?
       let source_name = if ts.alias != null { ts.alias ?? table.name } else { table.name }
       let scope = table_scope(table, source_name)
@@ -1027,13 +1363,22 @@ proc resolve_update_source(snapshot: cpage.Snapshot, cat: catalog.Catalog, sourc
       }
       Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: rows)))
     },
-    ast.FromSelect(_) => Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries in FROM are not supported")),
+    ast.FromSelect(ss) => {
+      let source_name: Str? = ss.alias
+      let metas = infer_select_scope(cat, clauses, ss.select, source_name, 0, [])
+      let wrapper = subquery_wrapper_select(ss.select, with_clause)
+      let cursor = query.run_select_scoped(connection, wrapper, parameters, [], [])?
+      let names = cursor.columns
+      let rows = collect_select_rows(cursor)?
+      let scope = scope_from_cursor(names, metas, source_name)
+      Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: rows)))
+    },
     ast.FromFunction(_) => Err(failure.DbError.Unsupported(feature: "table-valued function", message: "table-valued functions are not supported")),
     ast.FromJoin(_) => Err(failure.DbError.Unsupported(feature: "join", message: "joins are not supported")),
   }
 }
 
-proc compile_assignments(table: schema.Table, target_scope: relation.Scope, assignments: List[ast.Assignment], expr_scope: relation.Scope, context: trig.TriggerContext) -> Result[List[CompiledAssignment], failure.DbError] {
+proc compile_assignments(connection: conn.Connection, table: schema.Table, target_scope: relation.Scope, assignments: List[ast.Assignment], expr_scope: relation.Scope, parameters: List[value.Value], with_clause: ast.WithClause?, context: trig.TriggerContext) -> Result[List[CompiledAssignment], failure.DbError] {
   var out: List[CompiledAssignment] = []
   for assignment in assignments {
     let count = assignment.columns.len()
@@ -1069,6 +1414,17 @@ proc compile_assignments(table: schema.Table, target_scope: relation.Scope, assi
           return Err(failure.DbError.Sql(message: f"{count} columns assigned {items.len()} values"))
         }
       },
+      ast.Scalar(sub_select) => {
+        let scopes = with_frame_scopes([expr_scope], context)
+        let width = compile_subquery_width(connection, sub_select, scopes, parameters, with_clause)?
+        if count > 1 {
+          if width != count {
+            return Err(failure.DbError.Sql(message: f"{count} columns assigned {width} values"))
+          }
+        } else if width != 1 {
+          return Err(failure.DbError.Sql(message: f"sub-select returns {width} columns - expected 1"))
+        }
+      },
       else => {
         if count != 1 {
           return Err(failure.DbError.Sql(message: f"{count} columns assigned 1 values"))
@@ -1088,7 +1444,7 @@ pure clone_values(items: List[value.Value]) -> List[value.Value] {
   out
 }
 
-proc apply_assignments(connection: conn.Connection, table: schema.Table, compiled: List[CompiledAssignment], old_values: List[value.Value], old_rowid: Int?, environment: relation.Env) -> Result[NewRow, failure.DbError] {
+proc apply_assignments(connection: conn.Connection, table: schema.Table, compiled: List[CompiledAssignment], old_values: List[value.Value], old_rowid: Int?, environment: relation.Env, with_clause: ast.WithClause?) -> Result[NewRow, failure.DbError] {
   var values = clone_values(old_values)
   var rowid_value = old_rowid ?? 0
   var rowid_assigned = false
@@ -1100,23 +1456,27 @@ proc apply_assignments(connection: conn.Connection, table: schema.Table, compile
     match assignment.expr {
       ast.RowValue(items) => {
         for item in items {
-          if rel_expr.contains_subquery(item) {
-            let computed = query.evaluate_over_rows(connection, item, environment.scopes, [environment.rows], environment.parameters)?
-            incoming += [if computed.len() > 0 { computed[0] } else { value.SqlNull }]
-          } else {
-            let operand = rel_expr.evaluate(item, environment, dispatch_scalar, no_subquery)?
-            incoming += [operand.value]
+          let computed = evaluate_expr_value(connection, item, environment.scopes, environment.rows, environment.parameters, environment.facts, environment.limits, with_clause)?
+          incoming += [computed]
+        }
+      },
+      ast.Scalar(sub_select) => {
+        if assignment.targets.len() > 1 {
+          let values = evaluate_row_subquery(connection, sub_select, environment.scopes, environment.rows, environment.parameters, with_clause)?
+          if values.len() != assignment.targets.len() {
+            return Err(failure.DbError.Sql(message: f"{assignment.targets.len()} columns assigned {values.len()} values"))
           }
+          for item in values {
+            incoming += [item]
+          }
+        } else {
+          let computed = evaluate_expr_value(connection, assignment.expr, environment.scopes, environment.rows, environment.parameters, environment.facts, environment.limits, with_clause)?
+          incoming += [computed]
         }
       },
       else => {
-        if rel_expr.contains_subquery(assignment.expr) {
-          let computed = query.evaluate_over_rows(connection, assignment.expr, environment.scopes, [environment.rows], environment.parameters)?
-          incoming += [if computed.len() > 0 { computed[0] } else { value.SqlNull }]
-        } else {
-          let operand = rel_expr.evaluate(assignment.expr, environment, dispatch_scalar, no_subquery)?
-          incoming += [operand.value]
-        }
+        let computed = evaluate_expr_value(connection, assignment.expr, environment.scopes, environment.rows, environment.parameters, environment.facts, environment.limits, with_clause)?
+        incoming += [computed]
       },
     }
     var k = 0
@@ -1612,7 +1972,93 @@ proc resolve_statement_check_strict(table: schema.Table, values: List[value.Valu
   }
 }
 
-proc target_matches_index(table: schema.Table, specs: List[TargetSpec], index: schema.Index) -> Bool {
+pure normalize_target_column(reference: ast.ColumnRef, scope: relation.Scope) -> ast.Expr {
+  match resolve_column_ref(reference, [scope]) {
+    Ok(found) => match found {
+      ColumnFound(_, position, _) => {
+        let name = if position < scope.columns.len() { scope.columns[position].name } else { reference.name }
+        ast.Column(ast.ColumnRef(schema: null, table: null, name: name, double_quoted: false))
+      },
+      ColumnString => ast.Literal(value.SqlText(bytes.from_text(reference.name))),
+      ColumnMissing => ast.Column(reference),
+    },
+    Err(_) => ast.Column(reference),
+  }
+}
+
+proc normalize_target_optional(expr: ast.Expr?, scope: relation.Scope) -> ast.Expr? {
+  match expr {
+    null => null,
+    else => {
+      let actual = expr ?? ast.Literal(value.SqlNull)
+      let out: ast.Expr? = normalize_target_expr(actual, scope)
+      out
+    },
+  }
+}
+
+proc normalize_target_order(terms: List[ast.OrderTerm], scope: relation.Scope) -> List[ast.OrderTerm] {
+  var out: List[ast.OrderTerm] = []
+  for term in terms {
+    out += [ast.OrderTerm(expr: normalize_target_expr(term.expr, scope), descending: term.descending, nulls_first: term.nulls_first)]
+  }
+  out
+}
+
+proc normalize_target_expr(expr: ast.Expr, scope: relation.Scope) -> ast.Expr {
+  match expr {
+    ast.Literal(_) => expr,
+    ast.Boolean(_) => expr,
+    ast.Parameter(_) => expr,
+    ast.Column(reference) => normalize_target_column(reference, scope),
+    ast.Unary(op, inner) => ast.Unary(op, normalize_target_expr(inner, scope)),
+    ast.Binary(op, left, right) => ast.Binary(op, normalize_target_expr(left, scope), normalize_target_expr(right, scope)),
+    ast.Pattern(test) => ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: normalize_target_expr(test.subject, scope), pattern: normalize_target_expr(test.pattern, scope), escape: normalize_target_optional(test.escape, scope))),
+    ast.Between(range) => ast.Between(ast.RangeTest(negated: range.negated, subject: normalize_target_expr(range.subject, scope), low: normalize_target_expr(range.low, scope), high: normalize_target_expr(range.high, scope))),
+    ast.In(test) => {
+      let subject = normalize_target_expr(test.subject, scope)
+      match test.source {
+        ast.InList(items) => {
+          var out: List[ast.Expr] = []
+          for item in items {
+            out += [normalize_target_expr(item, scope)]
+          }
+          ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InList(out)))
+        },
+        ast.InSelect(select) => ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InSelect(select))),
+        ast.InTable(name) => ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InTable(name))),
+      }
+    },
+    ast.Collate(inner, name) => ast.Collate(normalize_target_expr(inner, scope), name),
+    ast.Cast(inner, type_name) => ast.Cast(normalize_target_expr(inner, scope), type_name),
+    ast.Case(node) => {
+      var arms: List[ast.CaseArm] = []
+      for arm in node.arms {
+        arms += [ast.CaseArm(condition: normalize_target_expr(arm.condition, scope), result: normalize_target_expr(arm.result, scope))]
+      }
+      ast.Case(ast.CaseExpr(subject: normalize_target_optional(node.subject, scope), arms: arms, otherwise: normalize_target_optional(node.otherwise, scope)))
+    },
+    ast.Function(call) => {
+      var args: List[ast.Expr] = []
+      for arg in call.args {
+        args += [normalize_target_expr(arg, scope)]
+      }
+      ast.Function(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: normalize_target_order(call.order_by, scope), filter: normalize_target_optional(call.filter, scope), over: call.over))
+    },
+    ast.Exists(_) => expr,
+    ast.Scalar(_) => expr,
+    ast.RowValue(items) => {
+      var out: List[ast.Expr] = []
+      for item in items {
+        out += [normalize_target_expr(item, scope)]
+      }
+      ast.RowValue(out)
+    },
+    ast.Raise(action, payload) => ast.Raise(action, normalize_target_optional(payload, scope)),
+  }
+}
+
+proc target_matches_index(table: schema.Table, specs: List[TargetSpec], index: schema.Index, target_filter: ast.Expr?, scope: relation.Scope) -> Bool {
   if index.keys.len() != specs.len() { return false }
   for spec in specs {
     if spec.rowid_pseudo { return false }
@@ -1637,6 +2083,12 @@ proc target_matches_index(table: schema.Table, specs: List[TargetSpec], index: s
     if found_at < 0 { return false }
     used[found_at] = true
     i += 1
+  }
+  if index.filter != null {
+    if target_filter == null { return false }
+    let wanted = index.filter ?? ast.Literal(value.SqlNull)
+    let offered = target_filter ?? ast.Literal(value.SqlNull)
+    if !grouping.expr_equal(normalize_target_expr(wanted, scope), normalize_target_expr(offered, scope)) { return false }
   }
   true
 }
@@ -1734,7 +2186,8 @@ proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scop
     if !wildcard {
       let specs = resolve_target_specs(upsert, table)?
       if upsert.target_filter != null {
-        return Err(failure.DbError.Sql(message: "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"))
+        let filter = upsert.target_filter ?? ast.Literal(value.SqlNull)
+        validate_expr_ctx(filter, [target_scope], trig.no_trigger_context())?
       }
       if target_matches_rowid(table, specs) {
         targets += [RowidRef]
@@ -1742,15 +2195,12 @@ proc compile_upserts(upserts: List[ast.Upsert], table: schema.Table, target_scop
       var index_position = 0
       while index_position < table.indexes.len() {
         let index = table.indexes[index_position]
-        if index.unique and target_matches_index(table, specs, index) {
+        if index.unique and target_matches_index(table, specs, index, upsert.target_filter, target_scope) {
           targets += [IndexRef(index_position)]
         }
         index_position += 1
       }
       if targets.len() == 0 {
-        return Err(failure.DbError.Sql(message: "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"))
-      }
-      if upsert.target_filter != null {
         return Err(failure.DbError.Sql(message: "ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint"))
       }
     }
@@ -1908,7 +2358,7 @@ proc apply_upsert_clause(connection: conn.Connection, snapshot: cpage.Snapshot, 
     }
   }
   let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
-  let computed = match apply_assignments(connection, table, assignments ?? [], existing.values, existing.rowid, env) {
+  let computed = match apply_assignments(connection, table, assignments ?? [], existing.values, existing.rowid, env, null) {
     Ok(computed) => computed,
     Err(error) => { return Ok(RowAborted(ErrorStop(error: error))) },
   }
@@ -2450,7 +2900,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: if uses_rowid { written.rowid ?? connection.last_rowid } else { connection.last_rowid }, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, written.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, written.extended, parameters, ret_facts, limits, insert.with_clause) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2483,7 +2933,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
         match return_plan {
           HasReturnPlan(plan) => {
             let ret_facts = relation.Facts(last_rowid: last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: stmt_now)
-            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, updated.extended, parameters, ret_facts, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, check_scope, updated.extended, parameters, ret_facts, limits, insert.with_clause) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
             }
@@ -2559,7 +3009,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -2590,25 +3040,23 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
   }
 }
 
-proc filter_accepts(connection: conn.Connection, filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext) -> Result[Bool, failure.DbError] {
+proc filter_accepts(connection: conn.Connection, filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext, with_clause: ast.WithClause?) -> Result[Bool, failure.DbError] {
   if filter == null { return Ok(true) }
   let expr = filter ?? ast.Literal(value.SqlNull)
   let scopes = with_frame_scopes([scope], context)
   let rows = with_frame_rows([row], context)
-  if rel_expr.contains_subquery(expr) {
-    let values = query.evaluate_over_rows(connection, expr, scopes, [rows], parameters)?
-    let item = if values.len() > 0 { values[0] } else { value.SqlNull }
-    return Ok(arithmetic.truth_of(item) == value.IsTrue)
-  }
-  let env = relation.Env(scopes: scopes, rows: rows, parameters: parameters, facts: facts, limits: limits)
-  let operand = rel_expr.evaluate(expr, env, dispatch_scalar, no_subquery)?
-  Ok(arithmetic.truth_of(operand.value) == value.IsTrue)
+  let item = evaluate_expr_value(connection, expr, scopes, rows, parameters, facts, limits, with_clause)?
+  Ok(arithmetic.truth_of(item) == value.IsTrue)
 }
 
 proc run_update_core(connection: conn.Connection, update: ast.Update, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
   let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
   if update.with_clause != null {
-    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+    let clause = update.with_clause ?? ast.WithClause(recursive: false, tables: [])
+    match cte.check_duplicate_names(clause.tables) {
+      Ok(_) => {},
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
   }
   let stmt_now = time.now()
   let limits = connection.limits
@@ -2653,7 +3101,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
   let target_scope = table_scope(table, target_name)
   let returning_scope = table_scope(table, table.name)
   let check_scope = table_scope(table, table.name)
-  let source_plan = match resolve_update_source(connection.snapshot, cat, update.source, cap) {
+  let source_plan = match resolve_update_source(connection, cat, update.source, parameters, update.with_clause, cap) {
     Ok(plan) => plan,
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
@@ -2671,7 +3119,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
   }
-  let compiled = match compile_assignments(table, target_scope, update.assignments, combined_scope, context) {
+  let compiled = match compile_assignments(connection, table, target_scope, update.assignments, combined_scope, parameters, update.with_clause, context) {
     Ok(found) => found,
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
@@ -2740,7 +3188,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     var matched_source: List[value.Value] = []
     match source_plan {
       NoSourcePlan => {
-        let accepted = match filter_accepts(connection, update.filter, combined_scope, old_extended, parameters, facts_pre, limits, context) {
+        let accepted = match filter_accepts(connection, update.filter, combined_scope, old_extended, parameters, facts_pre, limits, context, update.with_clause) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
         }
@@ -2749,7 +3197,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
       HasSourcePlan(plan) => {
         for source_row in plan.rows {
           let combined_row = old_extended + source_row
-          let accepted = match filter_accepts(connection, update.filter, combined_scope, combined_row, parameters, facts_pre, limits, context) {
+          let accepted = match filter_accepts(connection, update.filter, combined_scope, combined_row, parameters, facts_pre, limits, context, update.with_clause) {
             Ok(found) => found,
             Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
           }
@@ -2795,7 +3243,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     let old_extended = extended_row(old_row.values, old_row.rowid, table.body.without_rowid)
     let combined_row = old_extended + ref.source_values
     let env = relation.Env(scopes: with_frame_scopes([combined_scope], context), rows: with_frame_rows([combined_row], context), parameters: parameters, facts: facts_pre, limits: limits)
-    let new_row = match apply_assignments(connection, table, compiled, old_row.values, old_row.rowid, env) {
+    let new_row = match apply_assignments(connection, table, compiled, old_row.values, old_row.rowid, env, update.with_clause) {
       Ok(computed) => computed,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
     }
@@ -2827,7 +3275,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
         changes += [foreign_key.updated_change(table.name, updated.old_row, updated.new_row, updated.modified_columns, updated.rowid_modified)]
         match return_plan {
           HasReturnPlan(plan) => {
-            let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, updated.extended, parameters, facts_pre, limits) {
+            let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, updated.extended, parameters, facts_pre, limits, update.with_clause) {
               Ok(row) => row,
               Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
             }
@@ -2880,7 +3328,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -2909,7 +3357,11 @@ export proc run_update(connection: conn.Connection, update: ast.Update, paramete
 
 proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
   if deletion.with_clause != null {
-    return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported")))
+    let clause = deletion.with_clause ?? ast.WithClause(recursive: false, tables: [])
+    match cte.check_duplicate_names(clause.tables) {
+      Ok(_) => {},
+      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+    }
   }
   let stmt_now = time.now()
   let limits = connection.limits
@@ -2986,7 +3438,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   var matches: List[schema.Row] = []
   for row in target_rows {
     let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
-    let matched = match filter_accepts(connection, deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context) {
+    let matched = match filter_accepts(connection, deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context, deletion.with_clause) {
       Ok(found) => found,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
     }
@@ -3039,7 +3491,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     changed += 1
     match return_plan {
       HasReturnPlan(plan) => {
-        let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, old_extended, parameters, facts_pre, limits) {
+        let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, old_extended, parameters, facts_pre, limits, deletion.with_clause) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
         }
@@ -3064,7 +3516,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   var action_changes = 0
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: matches.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, false, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
