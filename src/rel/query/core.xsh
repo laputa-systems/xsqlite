@@ -33,6 +33,7 @@ use src.storage.tree.table as table_tree
 use src.storage.tree.types as tree
 
 type ColumnMeta = {name: Str, affinity: value.Affinity, collation: value.Collation}
+type WindowResult = {order: List[Int], values: List[List[value.Value]]}
 type TempScope = {views: Map[schema.View], snapshot: cpage.Snapshot?}
 
 pure empty_temp_scope() -> TempScope {
@@ -989,6 +990,9 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
 }
 
 proc compile_function_expr(ctx: CompileContext, base: Int, call: ast.FunctionCall, scopes: List[relation.Scope], allow_aggregate: Bool) -> Result[RewrittenExpr, failure.DbError] {
+  if call.args.len() > 1000 {
+    return Err(failure.DbError.Sql(message: "too many arguments on function " + call.name))
+  }
   if call.over != null {
     return Err(failure.DbError.Sql(message: f"misuse of window function {call.name}()"))
   }
@@ -5003,7 +5007,72 @@ stream sort_window_input(rows: List[List[value.Value]], keys: List[sort.SortKey]
   }
 }
 
-proc compute_window_results(records: List[List[value.Value]], group_values_in: List[List[value.Value]], grouped: Bool, plan: QueryPlan, runtime: SourceRuntime) -> Result[List[List[value.Value]], failure.DbError] {
+type WindowPassInput = {input: List[List[value.Value]], sort_keys: List[sort.SortKey], op_spec: window_ops.WindowSpec, op_call: window_ops.WindowCall, input_width: Int, has_keys: Bool}
+
+pure window_key_order(left: value.Value, right: value.Value, spec: sort.SortKey) -> Int {
+  let left_null = is_null_item(left)
+  let right_null = is_null_item(right)
+  if left_null or right_null {
+    if left_null and right_null { return 0 }
+    let nulls_first = match spec.nulls {
+      sort.NullsFirst => true,
+      sort.NullsLast => false,
+    }
+    if left_null { if nulls_first { return -1 } else { return 1 } }
+    if nulls_first { return 1 } else { return -1 }
+  }
+  let order = value_compare.compare_values(left, right, spec.collation)
+  if order == 0 { return 0 }
+  let signed = if order < 0 { -1 } else { 1 }
+  match spec.direction {
+    sort.Ascending => signed,
+    sort.Descending => 0 - signed,
+  }
+}
+
+pure compare_window_key_rows(left: List[value.Value], right: List[value.Value], specs: List[sort.SortKey]) -> Int {
+  var index = 0
+  while index < specs.len() {
+    let order = window_key_order(left[index], right[index], specs[index])
+    if order != 0 { return order }
+    index += 1
+  }
+  0
+}
+
+pure merge_window_indices(left: List[Int], right: List[Int], key_rows: List[List[value.Value]], specs: List[sort.SortKey]) -> List[Int] {
+  var merged: List[Int] = []
+  var i = 0
+  var j = 0
+  while i < left.len() and j < right.len() {
+    if compare_window_key_rows(key_rows[left[i]], key_rows[right[j]], specs) <= 0 {
+      merged += [left[i]]
+      i += 1
+    } else {
+      merged += [right[j]]
+      j += 1
+    }
+  }
+  while i < left.len() {
+    merged += [left[i]]
+    i += 1
+  }
+  while j < right.len() {
+    merged += [right[j]]
+    j += 1
+  }
+  merged
+}
+
+pure stable_window_order(indices: List[Int], key_rows: List[List[value.Value]], specs: List[sort.SortKey]) -> List[Int] {
+  if indices.len() <= 1 { return indices }
+  let middle = indices.len() / 2
+  let left = stable_window_order(indices[..middle], key_rows, specs)
+  let right = stable_window_order(indices[middle..], key_rows, specs)
+  merge_window_indices(left, right, key_rows, specs)
+}
+
+proc compute_window_results(records: List[List[value.Value]], group_values_in: List[List[value.Value]], grouped: Bool, plan: QueryPlan, runtime: SourceRuntime) -> Result[WindowResult, failure.DbError] {
   let count = records.len()
   var envs: List[relation.Env] = []
   var record_index = 0
@@ -5015,7 +5084,10 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
     envs += [plan_env(plan.source_env.scopes, split_rows, parameters, runtime)]
     record_index += 1
   }
-  var per_pass: List[List[value.Value]] = []
+  var pass_inputs: List[WindowPassInput] = []
+  var pass_key_rows: List[List[List[value.Value]]] = []
+  var combined_specs: List[sort.SortKey] = []
+  var combined_key_count = 0
   var pass_index = 0
   while pass_index < plan.windows.len() {
     let pass = plan.windows[pass_index]
@@ -5043,6 +5115,7 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
       let collation = pass.partitions[part_index].collation
       partitions += [window_ops.PartitionKey(column: 1 + part_index, collation: collation)]
       sort_keys += [sort.SortKey(column: 1 + part_index, collation: collation, direction: sort.Ascending, nulls: sort.NullsFirst)]
+      combined_specs += [sort.SortKey(column: combined_key_count + part_index, collation: collation, direction: sort.Ascending, nulls: sort.NullsFirst)]
       part_index += 1
     }
     var order_keys: List[sort.SortKey] = []
@@ -5052,22 +5125,31 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
       let key = sort.SortKey(column: 1 + part_count + order_index, collation: spec.collation, direction: spec.direction, nulls: spec.nulls)
       order_keys += [key]
       sort_keys += [key]
+      combined_specs += [sort.SortKey(column: combined_key_count + part_count + order_index, collation: spec.collation, direction: spec.direction, nulls: spec.nulls)]
       order_index += 1
     }
+    let key_count = part_count + order_count
+    combined_key_count += key_count
     let input_width = 1 + part_count + order_count + arg_count + (if has_filter { 1 } else { 0 })
     var window_input: List[List[value.Value]] = []
+    var key_rows: List[List[value.Value]] = []
     var row_index = 0
     while row_index < count {
       let environment = envs[row_index]
       var window_row: List[value.Value] = [value.SqlInt(row_index)]
+      var row_keys: List[value.Value] = []
       var pi = 0
       while pi < part_count {
-        window_row += [evaluate_expr_scalar(pass.partitions[pi].expr, environment, runtime)?]
+        let evaluated = evaluate_expr_scalar(pass.partitions[pi].expr, environment, runtime)?
+        window_row += [evaluated]
+        row_keys += [evaluated]
         pi += 1
       }
       var oi = 0
       while oi < order_count {
-        window_row += [evaluate_expr_scalar(pass.orders[oi].expr, environment, runtime)?]
+        let evaluated = evaluate_expr_scalar(pass.orders[oi].expr, environment, runtime)?
+        window_row += [evaluated]
+        row_keys += [evaluated]
         oi += 1
       }
       var ai = 0
@@ -5079,18 +5161,59 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
         window_row += [evaluate_expr_scalar(pass.call.filter ?? ast.Literal(value.SqlNull), environment, runtime)?]
       }
       window_input += [window_row]
+      key_rows += [row_keys]
       row_index += 1
     }
     let op_spec = window_ops.WindowSpec(partition_by: partitions, order_by: order_keys, frame: pass.frame)
+    pass_inputs += [WindowPassInput(input: window_input, sort_keys: sort_keys, op_spec: op_spec, op_call: op_call, input_width: input_width, has_keys: key_count > 0)]
+    pass_key_rows += [key_rows]
+    pass_index += 1
+  }
+  var output_order: List[Int] = []
+  if combined_key_count > 0 and count > 0 {
+    var combined_rows: List[List[value.Value]] = []
+    var combined_index = 0
+    while combined_index < count {
+      var combined: List[value.Value] = []
+      var pass_position = 0
+      while pass_position < pass_key_rows.len() {
+        for item in pass_key_rows[pass_position][combined_index] {
+          combined += [item]
+        }
+        pass_position += 1
+      }
+      combined_rows += [combined]
+      combined_index += 1
+    }
+    var indices: List[Int] = []
+    var index = 0
+    while index < count {
+      indices += [index]
+      index += 1
+    }
+    output_order = stable_window_order(indices, combined_rows, combined_specs)
+  }
+  var per_pass: List[List[value.Value]] = []
+  var pass_position = 0
+  while pass_position < pass_inputs.len() {
+    let current = pass_inputs[pass_position]
+    var fed: List[List[value.Value]] = current.input
+    if current.has_keys and output_order.len() == count {
+      var reordered: List[List[value.Value]] = []
+      for item in output_order {
+        reordered += [current.input[item]]
+      }
+      fed = reordered
+    }
     var by_row: Map[value.Value] = {}
     let attempt = try {
-      for out_row in window_ops.window(sort_window_input(window_input, sort_keys, plan.limits), op_spec, [op_call], plan.limits) {
+      for out_row in window_ops.window(sort_window_input(fed, current.sort_keys, plan.limits), current.op_spec, [current.op_call], plan.limits) {
         let id = match out_row[0] {
           value.SqlInt(integer) => integer,
           else => 0,
         }
-        if input_width < out_row.len() {
-          by_row[f"{id}"] = out_row[input_width]
+        if current.input_width < out_row.len() {
+          by_row[f"{id}"] = out_row[current.input_width]
         }
       }
       Ok(())
@@ -5106,7 +5229,7 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
       fill_index += 1
     }
     per_pass += [ordered]
-    pass_index += 1
+    pass_position += 1
   }
   var result_rows: List[List[value.Value]] = []
   var row_position = 0
@@ -5120,7 +5243,7 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
     result_rows += [values]
     row_position += 1
   }
-  Ok(result_rows)
+  Ok(WindowResult(order: output_order, values: result_rows))
 }
 
 proc window_output_value(item: OutputItem, source_row: List[value.Value], environment: relation.Env, runtime: SourceRuntime) -> Result[value.Value, failure.DbError] {
@@ -5559,10 +5682,12 @@ stream grouped_window_extended_rows(rows: Stream[List[value.Value]], plan: Query
     group_values += [result.values]
   }
   let window_results = compute_window_results(records, group_values, true, plan, runtime)?
+  let window_order = window_results.order
   var index = 0
   while index < groups.len() {
-    let result = groups[index]
-    let parameters = window_parameters(plan, result.values, window_results[index])
+    let source_index = if window_order.len() > index { window_order[index] } else { index }
+    let result = groups[source_index]
+    let parameters = window_parameters(plan, result.values, window_results.values[source_index])
     let split_rows = env_split_rows(plan.source_env, result.source_row)
     let environment = plan_env(plan.source_env.scopes, split_rows, parameters, runtime)
     var output_values: List[value.Value] = []
@@ -5821,17 +5946,29 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
       }
       var empty_groups: List[List[value.Value]] = []
       let window_results = compute_window_results(records, empty_groups, false, plan, runtime)?
+      var ordered_records: List[List[value.Value]] = records
+      var ordered_values: List[List[value.Value]] = window_results.values
+      if window_results.order.len() > 0 and window_results.order.len() == records.len() {
+        var next_records: List[List[value.Value]] = []
+        var next_values: List[List[value.Value]] = []
+        for item in window_results.order {
+          next_records += [records[item]]
+          next_values += [window_results.values[item]]
+        }
+        ordered_records = next_records
+        ordered_values = next_values
+      }
       if plan.order_keys.len() == 0 {
         if plan.distinct {
-          let projected = window_projected_rows(records, window_results, plan, runtime)
+          let projected = window_projected_rows(ordered_records, ordered_values, plan, runtime)
           let unique = sort.distinct(projected, collations, plan.limits)
           yield @take_rows(unique, plan.offset, plan.limit)
         } else {
-          let projected = window_projected_rows(records, window_results, plan, runtime)
+          let projected = window_projected_rows(ordered_records, ordered_values, plan, runtime)
           yield @take_rows(projected, plan.offset, plan.limit)
         }
       } else {
-        let extended = window_extended_rows(records, window_results, plan, runtime)
+        let extended = window_extended_rows(ordered_records, ordered_values, plan, runtime)
         if plan.distinct {
           let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
           let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
@@ -5916,4 +6053,63 @@ export proc run_select_scoped(connection: conn.Connection, select: ast.Select, p
 ## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES, or a UNION, UNION ALL, INTERSECT or EXCEPT compound and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.
 export proc run_select(connection: conn.Connection, select: ast.Select, parameters: List[value.Value]) -> Result[conn.Cursor, failure.DbError] {
   run_select_scoped(connection, select, parameters, [], [])
+}
+
+## One result column of CREATE TABLE AS SELECT: its SQLite-deduplicated name and expression affinity.
+export type CreateColumn = {name: Str, affinity: value.Affinity}
+
+pure seen_name_ci(seen: List[Str], candidate: Str) -> Bool {
+  let folded = ascii_fold(candidate)
+  for item in seen {
+    if ascii_fold(item) == folded { return true }
+  }
+  false
+}
+
+pure ctas_column_names(names: List[Str]) -> List[Str] {
+  var seen: List[Str] = []
+  var out: List[Str] = []
+  var index = 0
+  while index < names.len() {
+    let original = names[index]
+    let folded_original = ascii_fold(original)
+    var candidate = if folded_original == "true" or folded_original == "false" { "column" + f"{index + 1}" } else { original }
+    var count = 1
+    while seen_name_ci(seen, candidate) {
+      var keep = candidate.byte_len()
+      if keep > 0 {
+        var j = keep - 1
+        while j > 0 and (candidate.byte_at(j) ?? 0) >= 48 and (candidate.byte_at(j) ?? 0) <= 57 { j -= 1 }
+        if (candidate.byte_at(j) ?? 0) == 58 { keep = j }
+      }
+      let prefix = if keep > 0 { candidate.byte_slice(0, keep) } else { "" }
+      candidate = prefix + ":" + f"{count}"
+      count += 1
+    }
+    seen += [candidate]
+    out += [candidate]
+    index += 1
+  }
+  out
+}
+
+## Result columns for CREATE TABLE AS SELECT: SQLite's deduplicated column names and expression affinities.
+export proc create_select_columns(connection: conn.Connection, select: ast.Select, parameters: List[value.Value]) -> Result[List[CreateColumn], failure.DbError] {
+  let now_ms = time.now()
+  let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
+  let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: [], depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null, temp: temp_scope_of(connection))
+  let plan = compile_select_with(ctx, select)?
+  var raw_names: List[Str] = []
+  for column in plan.columns {
+    raw_names += [column.name]
+  }
+  let names = ctas_column_names(raw_names)
+  var out: List[CreateColumn] = []
+  var index = 0
+  while index < plan.columns.len() {
+    out += [CreateColumn(name: names[index], affinity: plan.columns[index].affinity)]
+    index += 1
+  }
+  Ok(out)
 }
