@@ -24,6 +24,7 @@ use src.rel.row_expr as row_expr
 use src.storage.space
 use src.storage.stat
 use src.storage.tree.index_write
+use time
 
 const READONLY_MESSAGE = "attempt to write a readonly database"
 
@@ -143,9 +144,37 @@ proc created_execution(connection: conn.Connection, parsed: ast.Parsed) -> Resul
   Ok(empty_execution(with_written(connection, created.snapshot, created.schema)))
 }
 
-proc changed_execution(connection: conn.Connection, parsed: ast.Parsed) -> Result[conn.Execution, failure.DbError] {
+proc created_select_execution(connection: conn.Connection, parsed: ast.Parsed, stmt: ast.CreateTable, select: ast.Select, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
   let _ = write_check(connection)?
-  let changed = change.change(connection.snapshot, parsed, connection.limits)?
+  let skip = create.create_table_as_precheck(connection.snapshot, stmt, connection.limits)?
+  if skip {
+    return Ok(empty_execution(upgrade_state(connection)))
+  }
+  let result_columns = query.create_select_columns(connection, select, parameters)?
+  var table_columns: List[create.TableColumn] = []
+  for item in result_columns {
+    table_columns += [create.TableColumn(name: item.name, affinity: item.affinity)]
+  }
+  let cursor = query.run_select(connection, select, parameters)?
+  var rows: List[List[value.Value]] = []
+  let attempt = try {
+    for row in cursor.rows {
+      rows += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => {},
+    Err(error) => { return Err(storage_failure(error)) },
+  }
+  let created = create.create_table_as(connection.snapshot, parsed, stmt, table_columns, rows, connection.limits)?
+  Ok(empty_execution(with_written(connection, created.snapshot, created.schema)))
+}
+
+proc changed_execution(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+  let _ = write_check(connection)?
+  let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: time.now())
+  let changed = change.change_checked(connection.snapshot, parsed, connection.limits, connection.foreign_keys, facts, parameters, connection.state != transaction.AutoCommit)?
   Ok(empty_execution(with_written(connection, changed.snapshot, changed.schema)))
 }
 
@@ -1117,13 +1146,16 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       let cursor = query.run_select(connection, select, parameters)?
       Ok(conn.Execution(connection: connection, cursor: cursor))
     },
-    ast.MakeTable(_) => created_execution(connection, parsed),
+    ast.MakeTable(stmt) => match stmt.definition {
+      ast.DefineColumns(_) => created_execution(connection, parsed),
+      ast.DefineSelect(select) => created_select_execution(connection, parsed, stmt, select, parameters),
+    },
     ast.MakeIndex(_) => created_execution(connection, parsed),
     ast.MakeView(_) => created_execution(connection, parsed),
     ast.MakeTrigger(_) => created_execution(connection, parsed),
     ast.MakeVirtual(_) => created_execution(connection, parsed),
-    ast.Drop(_) => changed_execution(connection, parsed),
-    ast.Alter(_) => changed_execution(connection, parsed),
+    ast.Drop(_) => changed_execution(connection, parsed, parameters),
+    ast.Alter(_) => changed_execution(connection, parsed, parameters),
     ast.Begin(_) => {
       if connection.state != transaction.AutoCommit {
         return Err(failure.DbError.Sql(message: "cannot start a transaction within a transaction"))

@@ -27,6 +27,9 @@ use src.storage.tree.types as tree
 ## The updated snapshot and the schema loaded from it after a CREATE statement.
 export type CreateResult = {snapshot: cpage.Snapshot, schema: schema.Schema}
 
+## One CREATE TABLE AS SELECT column: its stored name and result affinity.
+export type TableColumn = {name: Str, affinity: value.Affinity}
+
 type Entry = {rowid: Int, kind: Str, name: Str, tbl_name: Str, root: Int, sql: Str?}
 type KeySpec = {column: Int, expr: ast.Expr, collation: value.Collation, descending: Bool}
 type KeyCandidate = {keys: List[KeySpec], origin: Str, column_level: Bool}
@@ -992,6 +995,158 @@ pure derive_autos(table_name: Str, body: ast.TableBody, columns: List[schema.Col
     }
   }
   Ok(autos)
+}
+
+const SQLITE_KEYWORDS: List[Str] = [
+  "abort", "action", "add", "after", "all", "alter", "always", "analyze", "and", "as", "asc", "attach",
+  "autoincrement", "before", "begin", "between", "by", "cascade", "case", "cast", "check", "collate",
+  "column", "commit", "conflict", "constraint", "create", "cross", "current", "current_date",
+  "current_time", "current_timestamp", "database", "default", "deferrable", "deferred", "delete", "desc",
+  "detach", "distinct", "do", "drop", "each", "else", "end", "escape", "except", "exclude", "exclusive",
+  "exists", "explain", "fail", "filter", "first", "following", "for", "foreign", "from", "full",
+  "generated", "glob", "group", "groups", "having", "if", "ignore", "immediate", "in", "index", "indexed",
+  "initially", "inner", "insert", "instead", "intersect", "into", "is", "isnull", "join", "key", "last",
+  "left", "like", "limit", "match", "materialized", "natural", "no", "not", "nothing", "notnull", "null",
+  "nulls", "of", "offset", "on", "or", "order", "others", "outer", "over", "partition", "plan", "pragma",
+  "preceding", "primary", "query", "raise", "range", "recursive", "references", "regexp", "reindex",
+  "release", "rename", "replace", "restrict", "returning", "right", "rollback", "row", "rows", "savepoint",
+  "select", "set", "table", "temp", "temporary", "then", "ties", "to", "transaction", "trigger",
+  "unbounded", "union", "unique", "update", "using", "vacuum", "values", "view", "virtual", "when", "where",
+  "window", "with", "without",
+]
+
+pure is_sqlite_keyword(lower: Str) -> Bool {
+  for word in SQLITE_KEYWORDS {
+    if word == lower { return true }
+  }
+  false
+}
+
+pure sqlite_ident_measure(name: Str) -> Int {
+  var quotes = 0
+  var index = 0
+  while index < name.byte_len() {
+    if (name.byte_at(index) ?? 0) == 34 { quotes += 1 }
+    index += 1
+  }
+  name.byte_len() + quotes + 2
+}
+
+pure sqlite_ident(name: Str) -> Str {
+  let n = name.byte_len()
+  var plain = true
+  var lower_codes: List[Int] = []
+  var index = 0
+  while index < n {
+    let b = name.byte_at(index) ?? 0
+    let digit = b >= 48 and b <= 57
+    let upper = b >= 65 and b <= 90
+    let lower = b >= 97 and b <= 122
+    if digit and index == 0 { plain = false }
+    if !(digit or upper or lower or b == 95) { plain = false }
+    lower_codes += [if upper { b + 32 } else { b }]
+    index += 1
+  }
+  if n == 0 { plain = false }
+  if plain {
+    let packed = bytes.from_ints(lower_codes) ?? b""
+    let folded = packed.utf8() ?? name
+    if is_sqlite_keyword(folded) { plain = false }
+  }
+  if plain { return name }
+  "\"" + name.replace("\"", with: "\"\"") + "\""
+}
+
+pure ctas_type_suffix(column_affinity: value.Affinity) -> Str {
+  match column_affinity {
+    value.IntegerAffinity => " INT",
+    value.TextAffinity => " TEXT",
+    value.NumericAffinity => " NUM",
+    value.RealAffinity => " REAL",
+    else => "",
+  }
+}
+
+pure ctas_stored_sql(table_name: Str, columns: List[TableColumn]) -> Str {
+  var measure = sqlite_ident_measure(table_name)
+  for column in columns {
+    measure += sqlite_ident_measure(column.name) + 5
+  }
+  let separator = if measure < 50 { "," } else { ",\n  " }
+  let lead = if measure < 50 { "" } else { "\n  " }
+  let tail = if measure < 50 { ")" } else { "\n)" }
+  var parts: List[Str] = []
+  for column in columns {
+    parts += [sqlite_ident(column.name) + ctas_type_suffix(column.affinity)]
+  }
+  "CREATE TABLE " + sqlite_ident(table_name) + "(" + lead + parts.join(separator) + tail
+}
+
+## Validates a CREATE TABLE AS SELECT target before its SELECT runs; true means IF NOT EXISTS skips creation.
+export proc create_table_as_precheck(snapshot: cpage.Snapshot, stmt: ast.CreateTable, limits: transaction.Limits) -> Result[Bool, failure.DbError] {
+  check_target_schema(stmt.name.schema, stmt.temporary, "temporary table")?
+  check_reserved(stmt.name.name)?
+  let writable = space.open(snapshot)?
+  let entries = read_entries(writable, limits)?
+  let table_name = stmt.name.name
+  let existing = find_relation(entries, table_name)
+  if existing != null {
+    let hit = existing ?? Entry(rowid: 0, kind: "", name: "", tbl_name: "", root: 0, sql: null)
+    if hit.kind == "index" {
+      return Err(failure.DbError.Sql(message: "there is already an index named " + table_name))
+    }
+    if stmt.if_not_exists {
+      return Ok(true)
+    }
+    let existing_kind = if hit.kind == "view" { "view" } else { "table" }
+    return Err(failure.DbError.Sql(message: existing_kind + " " + table_name + " already exists"))
+  }
+  Ok(false)
+}
+
+## Creates a table from SELECT result columns and rows with SQLite's stored SQL, stored types and per-column affinity.
+export proc create_table_as(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateTable, columns: List[TableColumn], rows: List[List[value.Value]], limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
+  check_target_schema(stmt.name.schema, stmt.temporary, "temporary table")?
+  check_reserved(stmt.name.name)?
+  let writable = space.open(snapshot)?
+  let before = catalog.load_catalog(writable, limits)?
+  let entries = read_entries(writable, limits)?
+  let table_name = stmt.name.name
+  let existing = find_relation(entries, table_name)
+  if existing != null {
+    let hit = existing ?? Entry(rowid: 0, kind: "", name: "", tbl_name: "", root: 0, sql: null)
+    if hit.kind == "index" {
+      return Err(failure.DbError.Sql(message: "there is already an index named " + table_name))
+    }
+    if stmt.if_not_exists {
+      return Ok(CreateResult(snapshot: snapshot, schema: before.schema))
+    }
+    let existing_kind = if hit.kind == "view" { "view" } else { "table" }
+    return Err(failure.DbError.Sql(message: existing_kind + " " + table_name + " already exists"))
+  }
+  let stored_sql = ctas_stored_sql(table_name, columns)
+  let table_root_alloc = table_write.create_root(writable, limits)?
+  var current = table_root_alloc.snapshot
+  let table_root = table_root_alloc.page
+  var rowid = 1
+  for row in rows {
+    if row.len() != columns.len() {
+      return Err(failure.DbError.Misuse(message: "create table as select row width does not match the column count"))
+    }
+    var stored: List[value.Value] = []
+    var index = 0
+    while index < columns.len() {
+      stored += [affinity.apply_for_storage(columns[index].affinity, row[index])]
+      index += 1
+    }
+    let encoded = record.encode(stored)?
+    current = table_write.insert(current, table_root, rowid, encoded, limits)?
+    rowid += 1
+  }
+  current = append_schema_row(current, next_schema_rowid(entries), "table", table_name, table_name, table_root, stored_sql, limits)?
+  let next_snapshot = finish_header(current, true, limits)?
+  let next_catalog = catalog.load_catalog(next_snapshot, limits)?
+  Ok(CreateResult(snapshot: next_snapshot, schema: next_catalog.schema))
 }
 
 proc create_table(snapshot: cpage.Snapshot, parsed: ast.Parsed, stmt: ast.CreateTable, limits: transaction.Limits) -> Result[CreateResult, failure.DbError] {
