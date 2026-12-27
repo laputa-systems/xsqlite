@@ -1,12 +1,20 @@
 ##! Lean SQLite record decoder for hot tree and query row paths. It produces the
 ##! same values and Corrupt messages as storage.codec.record.decode while inlining
 ##! varint scanning and signed integer bodies to avoid per-field call overhead.
+##! decode_prefix validates the whole record like decode but materializes only the
+##! leading prefix columns, so index comparisons never build trailing values.
 
 use src.contracts.failure
 use src.contracts.value
 
 ## Decodes one complete SQLite record into values, reading a stored NaN as NULL.
 export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
+  decode_prefix(data, data.len())
+}
+
+## Decodes the leading prefix columns of one SQLite record, validating the whole
+## header and body layout exactly like decode.
+export pure decode_prefix(data: Bytes, prefix: Int) -> Result[List[value.Value], failure.DbError] {
   let total = data.len()
   if total < 1 {
     return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
@@ -49,6 +57,7 @@ export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
   }
   var body_cursor = header_size
   var values: List[value.Value] = []
+  var column = 0
   while cursor < header_size {
     let first_serial = data.byte_at(cursor) ?? 0
     var serial = 0
@@ -89,63 +98,81 @@ export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
     if serial == 10 or serial == 11 {
       return Err(failure.DbError.Corrupt(page: 0, message: "reserved serial type"))
     }
+    let materialize = column < prefix
     if serial == 0 {
-      values += [value.SqlNull]
+      if materialize {
+        values += [value.SqlNull]
+      }
     } else if serial >= 1 and serial <= 6 {
       let width = if serial == 1 { 1 } else if serial == 2 { 2 } else if serial == 3 { 3 } else if serial == 4 { 4 } else if serial == 5 { 6 } else { 8 }
       if width > total - body_cursor {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
-      if width == 1 or width == 2 or width == 4 or width == 8 {
-        let decoded = match bytes.unpack_signed(data, body_cursor, width, "big") {
-          Ok(number) => number,
-          Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")) },
+      if materialize {
+        if width == 1 or width == 2 or width == 4 or width == 8 {
+          let decoded = match bytes.unpack_signed(data, body_cursor, width, "big") {
+            Ok(number) => number,
+            Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")) },
+          }
+          values += [value.SqlInt(decoded)]
+        } else {
+          var ival = 0
+          var k = 0
+          var top = 0
+          while k < width {
+            let byte = data.byte_at(body_cursor + k) ?? 0
+            if k == 0 { top = byte }
+            ival = ival.word_shl(8).word_or(byte)
+            k += 1
+          }
+          if top.word_and(128) != 0 {
+            ival = ival.word_or((0 - 1).word_shl(width * 8))
+          }
+          values += [value.SqlInt(ival)]
         }
-        body_cursor += width
-        values += [value.SqlInt(decoded)]
-      } else {
-        var ival = 0
-        var k = 0
-        var top = 0
-        while k < width {
-          let byte = data.byte_at(body_cursor + k) ?? 0
-          if k == 0 { top = byte }
-          ival = ival.word_shl(8).word_or(byte)
-          k += 1
-        }
-        if top.word_and(128) != 0 {
-          ival = ival.word_or((0 - 1).word_shl(width * 8))
-        }
-        body_cursor += width
-        values += [value.SqlInt(ival)]
       }
+      body_cursor += width
     } else if serial == 7 {
       if 8 > total - body_cursor {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
-      match bytes.unpack_float(data, body_cursor, "binary64", "big") {
-        Ok(number) => { values += [if number != number { value.SqlNull } else { value.SqlReal(number) }] }
-        Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "invalid float bits")) },
+      if materialize {
+        match bytes.unpack_float(data, body_cursor, "binary64", "big") {
+          Ok(number) => { values += [if number != number { value.SqlNull } else { value.SqlReal(number) }] },
+          Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "invalid float bits")) },
+        }
+      } else {
+        match bytes.unpack_float(data, body_cursor, "binary64", "big") {
+          Ok(_) => {},
+          Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "invalid float bits")) },
+        }
       }
       body_cursor += 8
     } else if serial == 8 {
-      values += [value.SqlInt(0)]
+      if materialize {
+        values += [value.SqlInt(0)]
+      }
     } else if serial == 9 {
-      values += [value.SqlInt(1)]
+      if materialize {
+        values += [value.SqlInt(1)]
+      }
     } else {
       let is_blob = serial % 2 == 0
       let length = if is_blob { (serial - 12) / 2 } else { (serial - 13) / 2 }
       if length > total - body_cursor {
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
-      let body = data[body_cursor..body_cursor + length]
-      body_cursor += length
-      if is_blob {
-        values += [value.SqlBlob(body)]
-      } else {
-        values += [value.SqlText(body)]
+      if materialize {
+        let body = data[body_cursor..body_cursor + length]
+        if is_blob {
+          values += [value.SqlBlob(body)]
+        } else {
+          values += [value.SqlText(body)]
+        }
       }
+      body_cursor += length
     }
+    column += 1
   }
   if body_cursor != total {
     return Err(failure.DbError.Corrupt(page: 0, message: "record body length does not match header"))

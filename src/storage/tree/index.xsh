@@ -66,6 +66,15 @@ proc decode_cell_record(snapshot: page.Snapshot, page_number: Int, payload_size:
   }
 }
 
+proc decode_cell_prefix(snapshot: page.Snapshot, page_number: Int, payload_size: Int, local_payload: Bytes, overflow_page: Int?, max_payload: Int, count: Int) -> Result[List[value.Value], failure.DbError] {
+  let full = payload.assemble_payload(snapshot, page_number, payload_size, local_payload, overflow_page, max_payload)?
+  match record_fast.decode_prefix(full, count) {
+    Ok(values) => Ok(values)
+    Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: page_number, message: message))
+    Err(other) => Err(other)
+  }
+}
+
 pure validate_sequence(records: List[List[value.Value]], keys: List[ordering.KeyPart], bounds: KeyBounds, page_number: Int) -> Result[Unit, failure.DbError] {
   for i in range(records.len()) {
     if records[i].len() < keys.len() {
@@ -428,7 +437,7 @@ export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart
         while lo < hi {
           let mid = (lo + hi) / 2
           let cell = fast_page.index_leaf_cell(raw, mid)?
-          let record = decode_cell_record(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+          let record = decode_cell_prefix(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload, keys.len())?
           let order = compare_prefix(record, target, keys, current)?
           if order < 0 { lo = mid + 1 } else { hi = mid }
         }
@@ -446,7 +455,7 @@ export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart
         while lo < hi {
           let mid = (lo + hi) / 2
           let cell = fast_page.index_interior_cell(raw, mid)?
-          let record = decode_cell_record(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+          let record = decode_cell_prefix(snapshot, current, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload, keys.len())?
           let order = compare_prefix(record, target, keys, current)?
           if order < 0 { lo = mid + 1 } else { hi = mid }
         }

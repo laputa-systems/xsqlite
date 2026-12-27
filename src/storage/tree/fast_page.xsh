@@ -109,6 +109,16 @@ pure decode_varint(image: Bytes, offset: Int, limit: Int, page_number: Int) -> R
   if offset < 0 or offset >= limit {
     return Err(failure.DbError.Corrupt(page: page_number, message: "varint offset is outside the page"))
   }
+  let first_var = image.byte_at(offset) ?? 0
+  if first_var < 128 {
+    return Ok(varint.DecodedVarint(value: first_var, next: offset + 1))
+  }
+  if offset + 1 < limit {
+    let second_var = image.byte_at(offset + 1) ?? 0
+    if second_var < 128 {
+      return Ok(varint.DecodedVarint(value: first_var.word_and(127).word_shl(7).word_or(second_var), next: offset + 2))
+    }
+  }
   var acc = 0
   for i in range(9) {
     let pos = offset + i
@@ -128,7 +138,8 @@ pure decode_varint(image: Bytes, offset: Int, limit: Int, page_number: Int) -> R
   Err(failure.DbError.Corrupt(page: page_number, message: "truncated varint in page cell"))
 }
 
-pure index_local_len(usable: Int, payload_size: Int) -> Int {
+## Local index payload bytes that fit on a page of the given usable size.
+export pure index_local_len(usable: Int, payload_size: Int) -> Int {
   let max_local = ((usable - 12) * 64 / 255) - 23
   let min_local = ((usable - 12) * 32 / 255) - 23
   if payload_size <= max_local { return payload_size }
@@ -413,6 +424,10 @@ export proc table_leaf_rowid(raw: RawPage, index: Int) -> Result[Int, failure.Db
   }
   let r0 = raw.image.byte_at(at) ?? 0
   if r0 < 128 { return r0 }
+  if at + 1 < raw.usable_size {
+    let r1 = raw.image.byte_at(at + 1) ?? 0
+    if r1 < 128 { return r0.word_and(127).word_shl(7).word_or(r1) }
+  }
   let decoded_rowid = decode_varint(raw.image, at, raw.usable_size, raw.page_number)?
   decoded_rowid.value
 }

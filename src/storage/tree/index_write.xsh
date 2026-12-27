@@ -235,6 +235,20 @@ proc decode_cell(snapshot: page.Snapshot, page_number: Int, payload_ref: Payload
   }
 }
 
+proc decode_cell_prefix(snapshot: page.Snapshot, page_number: Int, payload_ref: Payload, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
+  let full = payload.assemble_payload(snapshot, page_number, payload_ref.payload_size, payload_ref.local_payload, payload_ref.overflow_page, MAX_RECORD_BYTES)?
+  match record_fast.decode_prefix(full, keys.len()) {
+    Ok(values) => {
+      if values.len() < keys.len() {
+        return Err(failure.DbError.Corrupt(page: page_number, message: f"index record has {values.len()} values, fewer than {keys.len()} key parts"))
+      }
+      Ok(values)
+    }
+    Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: page_number, message: message))
+    Err(other) => Err(other)
+  }
+}
+
 proc compare_records(left: List[value.Value], right: List[value.Value], keys: List[ordering.KeyPart], page_number: Int) -> Result[Int, failure.DbError] {
   let prefix = keys.len()
   if left.len() < prefix or right.len() < prefix {
@@ -598,13 +612,35 @@ proc insert_into(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
 }
 
 proc leaf_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
+  let off = raw.offsets[index]
+  if off < 0 or off >= raw.usable_size {
+    return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
+  }
+  let b0 = raw.image.byte_at(off) ?? 0
+  if b0 < 128 {
+    let local = fast_page.index_local_len(raw.usable_size, b0)
+    let body_start = off + 1
+    if local == b0 and body_start + local <= raw.usable_size {
+      let payload_bytes = raw.image[body_start..body_start + local]
+      match record_fast.decode_prefix(payload_bytes, keys.len()) {
+        Ok(values) => {
+          if values.len() < keys.len() {
+            return Err(failure.DbError.Corrupt(page: number, message: f"index record has {values.len()} values, fewer than {keys.len()} key parts"))
+          }
+          return Ok(values)
+        },
+        Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: number, message: message)) },
+        Err(other) => { return Err(other) },
+      }
+    }
+  }
   let cell = fast_page.index_leaf_cell(raw, index)?
-  decode_cell(snapshot, number, leaf_payload(cell), keys)
+  decode_cell_prefix(snapshot, number, leaf_payload(cell), keys)
 }
 
 proc interior_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
   let cell = fast_page.index_interior_cell(raw, index)?
-  decode_cell(snapshot, number, interior_payload(cell), keys)
+  decode_cell_prefix(snapshot, number, interior_payload(cell), keys)
 }
 
 proc check_existing_local(number: Int, keys: List[ordering.KeyPart], bounds: KeyBounds, count: Int, first: List[value.Value]?, last: List[value.Value]?, before: List[value.Value]?, after: List[value.Value]?) -> Result[Unit, failure.DbError] {
