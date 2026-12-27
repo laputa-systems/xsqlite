@@ -296,8 +296,7 @@ pure negate_float(value: Float) -> Float {
 
 ## Reports whether a real is NaN.
 export pure real_is_nan(value: Float) -> Bool {
-  let bits = bits_from_float(value)
-  bits.word_shr(52).word_and(2047) == 2047 and bits.word_and(4503599627370495) != 0
+  value != value
 }
 
 ## Converts a real to the integer SQLite's sqlite3RealToI64 returns, saturating at the int64 limits and truncating toward zero.

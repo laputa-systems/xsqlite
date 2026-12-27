@@ -130,12 +130,18 @@ type CorrelatedAggregate = {name: Str, argc: Int, column: Int?, fast: fast_expr.
 type CorrelatedTablePlan = {rows: List[List[value.Value]], filter: fast_expr.FExpr, inner_env: EnvSplit, want_count: Bool, conds: List[fast_expr.InnerComparison]?, sorted0: CorrelatedSorted?, outer_depth: Int, agg: CorrelatedAggregate?}
 enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan), CorrelatedTable(CorrelatedTablePlan) }
 type InLeft = {affinity: value.Affinity, collation: Str?, explicit: Bool}
-type InMembership = {affinity: value.Affinity, collation: value.Collation, keys: Map[Bool], has_null: Bool, row_count: Int}
+type InMembership = fast_expr.InMembership
 type SubqueryEntry = {columns: List[ColumnMeta], body: SubqueryBody, membership: InMembership?}
 type SubqueryCall = {entry: SubqueryEntry}
 type SubqueryCallEnvelope = {subquery_call: SubqueryCall}
 type SubqueryCallEnv = {scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subquery_call: SubqueryCall}
 type RewrittenExpr = {expr: ast.Expr, subs: List[SubqueryEntry]}
+
+pure merge_subs(left: List[SubqueryEntry], right: List[SubqueryEntry]) -> List[SubqueryEntry] {
+  if left.len() == 0 { return right }
+  if right.len() == 0 { return left }
+  left + right
+}
 type QueryPlan = {
   columns: List[ColumnMeta],
   output: List[OutputItem],
@@ -322,8 +328,10 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
     var depth = 0
     while depth < scopes.len() {
       let scope = scopes[depth]
-      var real_matches: List[Int] = []
-      var rowid_matches: List[Int] = []
+      var real_index = -1
+      var real_count = 0
+      var rowid_index = -1
+      var rowid_count = 0
       var index = 0
       while index < scope.columns.len() {
         let column = scope.columns[index]
@@ -331,24 +339,26 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
         if usable and column_qualifies(column, reference) {
           if column.rowid {
             if is_rowid_name(reference.name) or ident_eq(column.name, reference.name) {
-              rowid_matches += [index]
+              rowid_index = index
+              rowid_count += 1
             }
           } else if ident_eq(column.name, reference.name) {
-            real_matches += [index]
+            real_index = index
+            real_count += 1
           }
         }
         index += 1
       }
-      if real_matches.len() == 1 {
-        return Ok(ColumnFound(depth, real_matches[0], false))
+      if real_count == 1 {
+        return Ok(ColumnFound(depth, real_index, false))
       }
-      if real_matches.len() > 1 {
+      if real_count > 1 {
         return Err(failure.DbError.Sql(message: "ambiguous column name: " + column_display(reference)))
       }
-      if rowid_matches.len() == 1 {
-        return Ok(ColumnFound(depth, rowid_matches[0], true))
+      if rowid_count == 1 {
+        return Ok(ColumnFound(depth, rowid_index, true))
       }
-      if rowid_matches.len() > 1 {
+      if rowid_count > 1 {
         return Err(failure.DbError.Sql(message: "ambiguous column name: " + column_display(reference)))
       }
       depth += 1
@@ -843,7 +853,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       let row_context = binary_allows_row(op) and !scalar_is_test
       let left_compiled = compile_expr(ctx, base, left, scopes, allow_aggregate, row_context)?
       let right_compiled = compile_expr(ctx, base + left_compiled.subs.len(), right, scopes, allow_aggregate, row_context)?
-      let subs = left_compiled.subs + right_compiled.subs
+      let subs = merge_subs(left_compiled.subs, right_compiled.subs)
       Ok(RewrittenExpr(expr: ast.Binary(op, left_compiled.expr, right_compiled.expr), subs: subs))
     },
     ast.Pattern(test) => {
@@ -882,7 +892,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       let subject = compile_expr(ctx, base, range.subject, scopes, allow_aggregate, true)?
       let low = compile_expr(ctx, base + subject.subs.len(), range.low, scopes, allow_aggregate, true)?
       let high = compile_expr(ctx, base + subject.subs.len() + low.subs.len(), range.high, scopes, allow_aggregate, true)?
-      let subs = subject.subs + low.subs + high.subs
+      let subs = merge_subs(merge_subs(subject.subs, low.subs), high.subs)
       let rebuilt = ast.Between(ast.RangeTest(negated: range.negated, subject: subject.expr, low: low.expr, high: high.expr))
       Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
@@ -1464,81 +1474,162 @@ pure substitute_function_call(call: ast.FunctionCall, source_scope: relation.Sco
   Ok(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: order_by, filter: filter, over: call.over))
 }
 
-pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr, failure.DbError] {
-  if aliases.len() == 0 { return Ok(expr) }
+pure substitute_aliases_maybe(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr?, failure.DbError] {
+  if aliases.len() == 0 { return Ok(null) }
   match expr {
-    ast.Literal(_) => Ok(expr),
-    ast.Boolean(_) => Ok(expr),
-    ast.Parameter(_) => Ok(expr),
+    ast.Literal(_) => Ok(null),
+    ast.Boolean(_) => Ok(null),
+    ast.Parameter(_) => Ok(null),
     ast.Column(reference) => {
-      if reference.table != null or reference.schema != null { return Ok(expr) }
+      if reference.table != null or reference.schema != null { return Ok(null) }
+      let binding = find_named_output(aliases, reference.name)
+      if binding == null { return Ok(null) }
       match resolve_column_ref(reference, [source_scope])? {
-        ColumnFound(_, _, _) => Ok(expr),
+        ColumnFound(_, _, _) => Ok(null),
         else => {
-          let binding = find_named_output(aliases, reference.name)
-          match binding {
-            null => Ok(expr),
-            else => Ok(alias_value_expr(binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary, raw: null), items, source_scope)),
-          }
+          let chosen = binding ?? AliasBinding(name: "", output_index: 0, affinity: value.NoAffinity, collation: value.Binary, raw: null)
+          let out: ast.Expr? = alias_value_expr(chosen, items, source_scope)
+          Ok(out)
         },
       }
     },
-    ast.Unary(op, inner) => Ok(ast.Unary(op, substitute_aliases_expr(inner, source_scope, aliases, items)?)),
+    ast.Unary(op, inner) => {
+      let sub_opt = substitute_aliases_maybe(inner, source_scope, aliases, items)?
+      if sub_opt == null { return Ok(null) }
+      let out: ast.Expr? = ast.Unary(op, sub_opt ?? inner)
+      Ok(out)
+    },
     ast.Binary(op, left, right) => {
-      let new_left = substitute_aliases_expr(left, source_scope, aliases, items)?
-      let new_right = substitute_aliases_expr(right, source_scope, aliases, items)?
-      Ok(ast.Binary(op, new_left, new_right))
+      let left_new = substitute_aliases_maybe(left, source_scope, aliases, items)?
+      let right_new = substitute_aliases_maybe(right, source_scope, aliases, items)?
+      if left_new == null and right_new == null { return Ok(null) }
+      let out: ast.Expr? = ast.Binary(op, left_new ?? left, right_new ?? right)
+      Ok(out)
     },
     ast.Pattern(test) => {
-      let subject = substitute_aliases_expr(test.subject, source_scope, aliases, items)?
-      let pattern = substitute_aliases_expr(test.pattern, source_scope, aliases, items)?
+      let subject = substitute_aliases_maybe(test.subject, source_scope, aliases, items)?
+      let pattern = substitute_aliases_maybe(test.pattern, source_scope, aliases, items)?
       let escape = substitute_expr_option(test.escape, source_scope, aliases, items)?
-      Ok(ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject, pattern: pattern, escape: escape)))
+      if subject == null and pattern == null and escape == null { return Ok(null) }
+      let out: ast.Expr? = ast.Pattern(ast.PatternTest(op: test.op, negated: test.negated, subject: subject ?? test.subject, pattern: pattern ?? test.pattern, escape: escape))
+      Ok(out)
     },
     ast.Between(range) => {
-      let subject = substitute_aliases_expr(range.subject, source_scope, aliases, items)?
-      let low = substitute_aliases_expr(range.low, source_scope, aliases, items)?
-      let high = substitute_aliases_expr(range.high, source_scope, aliases, items)?
-      Ok(ast.Between(ast.RangeTest(negated: range.negated, subject: subject, low: low, high: high)))
+      let subject = substitute_aliases_maybe(range.subject, source_scope, aliases, items)?
+      let low = substitute_aliases_maybe(range.low, source_scope, aliases, items)?
+      let high = substitute_aliases_maybe(range.high, source_scope, aliases, items)?
+      if subject == null and low == null and high == null { return Ok(null) }
+      let out: ast.Expr? = ast.Between(ast.RangeTest(negated: range.negated, subject: subject ?? range.subject, low: low ?? range.low, high: high ?? range.high))
+      Ok(out)
     },
     ast.In(test) => {
-      let subject = substitute_aliases_expr(test.subject, source_scope, aliases, items)?
+      let subject = substitute_aliases_maybe(test.subject, source_scope, aliases, items)?
       match test.source {
         ast.InList(list) => {
+          var changed = subject != null
           var items_out: List[ast.Expr] = []
-          for item in list { items_out += [substitute_aliases_expr(item, source_scope, aliases, items)?] }
-          Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InList(items_out))))
+          for item in list {
+            let maybe = substitute_aliases_maybe(item, source_scope, aliases, items)?
+            if maybe != null { changed = true }
+            items_out += [maybe ?? item]
+          }
+          if !changed { return Ok(null) }
+          let subj = subject ?? test.subject
+          let updated = ast.In(ast.InTest(negated: test.negated, subject: subj, source: ast.InList(items_out)))
+          let out: ast.Expr? = updated
+          Ok(out)
         },
-        ast.InSelect(select) => Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InSelect(select)))),
-        ast.InTable(table) => Ok(ast.In(ast.InTest(negated: test.negated, subject: subject, source: ast.InTable(table)))),
+        ast.InSelect(select) => {
+          if subject == null { return Ok(null) }
+          let updated = ast.In(ast.InTest(negated: test.negated, subject: subject ?? test.subject, source: ast.InSelect(select)))
+          let out: ast.Expr? = updated
+          Ok(out)
+        },
+        ast.InTable(table) => {
+          if subject == null { return Ok(null) }
+          let updated = ast.In(ast.InTest(negated: test.negated, subject: subject ?? test.subject, source: ast.InTable(table)))
+          let out: ast.Expr? = updated
+          Ok(out)
+        },
       }
     },
-    ast.Collate(inner, name) => Ok(ast.Collate(substitute_aliases_expr(inner, source_scope, aliases, items)?, name)),
-    ast.Cast(inner, name) => Ok(ast.Cast(substitute_aliases_expr(inner, source_scope, aliases, items)?, name)),
+    ast.Collate(inner, name) => {
+      let sub_opt = substitute_aliases_maybe(inner, source_scope, aliases, items)?
+      if sub_opt == null { return Ok(null) }
+      let out: ast.Expr? = ast.Collate(sub_opt ?? inner, name)
+      Ok(out)
+    },
+    ast.Cast(inner, name) => {
+      let sub_opt = substitute_aliases_maybe(inner, source_scope, aliases, items)?
+      if sub_opt == null { return Ok(null) }
+      let out: ast.Expr? = ast.Cast(sub_opt ?? inner, name)
+      Ok(out)
+    },
     ast.Case(node) => {
       let subject = substitute_expr_option(node.subject, source_scope, aliases, items)?
+      var changed = subject != null
       var arms: List[ast.CaseArm] = []
       for arm in node.arms {
-        let condition = substitute_aliases_expr(arm.condition, source_scope, aliases, items)?
-        let result = substitute_aliases_expr(arm.result, source_scope, aliases, items)?
-        arms += [ast.CaseArm(condition: condition, result: result)]
+        let condition = substitute_aliases_maybe(arm.condition, source_scope, aliases, items)?
+        let result = substitute_aliases_maybe(arm.result, source_scope, aliases, items)?
+        if condition != null or result != null { changed = true }
+        arms += [ast.CaseArm(condition: condition ?? arm.condition, result: result ?? arm.result)]
       }
       let otherwise = substitute_expr_option(node.otherwise, source_scope, aliases, items)?
-      Ok(ast.Case(ast.CaseExpr(subject: subject, arms: arms, otherwise: otherwise)))
+      if otherwise != null { changed = true }
+      if !changed { return Ok(null) }
+      let updated = ast.Case(ast.CaseExpr(subject: subject, arms: arms, otherwise: otherwise))
+      let out: ast.Expr? = updated
+      Ok(out)
     },
-    ast.Function(call) => Ok(ast.Function(substitute_function_call(call, source_scope, aliases, items)?)),
-    ast.Exists(select) => Ok(ast.Exists(select)),
-    ast.Scalar(select) => Ok(ast.Scalar(select)),
+    ast.Function(call) => {
+      var changed = false
+      var args: List[ast.Expr] = []
+      for arg in call.args {
+        let maybe = substitute_aliases_maybe(arg, source_scope, aliases, items)?
+        if maybe != null { changed = true }
+        args += [maybe ?? arg]
+      }
+      var order_by: List[ast.OrderTerm] = []
+      for term in call.order_by {
+        let maybe = substitute_aliases_maybe(term.expr, source_scope, aliases, items)?
+        if maybe != null { changed = true }
+        order_by += [ast.OrderTerm(expr: maybe ?? term.expr, descending: term.descending, nulls_first: term.nulls_first)]
+      }
+      let filter = substitute_expr_option(call.filter, source_scope, aliases, items)?
+      if filter != null { changed = true }
+      if !changed { return Ok(null) }
+      let updated = ast.Function(ast.FunctionCall(name: call.name, distinct: call.distinct, star: call.star, args: args, order_by: order_by, filter: filter, over: call.over))
+      let out: ast.Expr? = updated
+      Ok(out)
+    },
+    ast.Exists(select) => Ok(null),
+    ast.Scalar(select) => Ok(null),
     ast.RowValue(list) => {
+      var changed = false
       var items_out: List[ast.Expr] = []
-      for item in list { items_out += [substitute_aliases_expr(item, source_scope, aliases, items)?] }
-      Ok(ast.RowValue(items_out))
+      for item in list {
+        let maybe = substitute_aliases_maybe(item, source_scope, aliases, items)?
+        if maybe != null { changed = true }
+        items_out += [maybe ?? item]
+      }
+      if !changed { return Ok(null) }
+      let out: ast.Expr? = ast.RowValue(items_out)
+      Ok(out)
     },
     ast.Raise(action, payload) => {
       let new_payload = substitute_expr_option(payload, source_scope, aliases, items)?
-      Ok(ast.Raise(action, new_payload))
+      if new_payload == null { return Ok(null) }
+      let out: ast.Expr? = ast.Raise(action, new_payload)
+      Ok(out)
     },
   }
+}
+
+pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr, failure.DbError] {
+  let maybe = substitute_aliases_maybe(expr, source_scope, aliases, items)?
+  let out = maybe ?? expr
+  Ok(out)
 }
 
 proc compile_order(ctx: CompileContext, base_in: Int, terms: List[ast.OrderTerm], source_scope: relation.Scope, columns: List[ColumnMeta], aliases: List[AliasBinding], named_outputs: List[AliasBinding], items: List[OutputItem]) -> Result[OrderCompiled, failure.DbError] {
@@ -2441,13 +2532,13 @@ pure split_and_conjuncts(expr: ast.Expr) -> List[ast.Expr] {
 }
 
 pure join_key_pair(l: ast.Expr, r: ast.Expr, left_scope: relation.Scope, right_scope: relation.Scope) -> JoinKeyPlan? {
-  let lf = fast_expr.compile(l, [left_scope])
+  let lf = fast_expr.compile(l, [left_scope], [])
   if lf == null { return null }
-  let cross_left = fast_expr.compile(l, [right_scope])
+  let cross_left = fast_expr.compile(l, [right_scope], [])
   if cross_left != null { return null }
-  let rf = fast_expr.compile(r, [right_scope])
+  let rf = fast_expr.compile(r, [right_scope], [])
   if rf == null { return null }
-  let cross_right = fast_expr.compile(r, [left_scope])
+  let cross_right = fast_expr.compile(r, [left_scope], [])
   if cross_right != null { return null }
   let affinity_kind = fast_expr.compare_affinity_of(lf, rf)
   match affinity_kind {
@@ -2956,13 +3047,7 @@ pure split_outer_scopes(scopes: List[relation.Scope]) -> List[relation.Scope] {
 }
 
 pure compare_pair_affinity(left: value.Affinity, right: value.Affinity) -> value.Affinity {
-  let left_known = match left { value.NoAffinity => false, else => true }
-  let right_known = match right { value.NoAffinity => false, else => true }
-  if left_known and right_known {
-    let left_numeric = match left { value.NumericAffinity => true, value.IntegerAffinity => true, value.RealAffinity => true, else => false }
-    let right_numeric = match right { value.NumericAffinity => true, value.IntegerAffinity => true, value.RealAffinity => true, else => false }
-    if left_numeric or right_numeric { value.NumericAffinity } else { value.BlobAffinity }
-  } else if left_known { left } else { right }
+  fast_expr.compare_pair_affinity(left, right)
 }
 
 pure probe_is_numeric(kind: value.Affinity) -> Bool {
@@ -2993,7 +3078,7 @@ pure probe_column(expr: ast.Expr, table: schema.Table, scope: relation.Scope) ->
 proc make_probe_atom(kind: Int, column: Int, rhs: ast.Expr, inclusive: Bool, table: schema.Table, scope: relation.Scope, scopes: List[relation.Scope]) -> ProbeAtom? {
   if subquery.contains_marker(rhs) { return null }
   if expr_uses_scope(rhs, scope) { return null }
-  let compiled = fast_expr.compile(rhs, scopes)
+  let compiled = fast_expr.compile(rhs, scopes, [])
   if compiled == null { return null }
   let fast = compiled
   let column_meta = table.columns[column]
@@ -3014,7 +3099,7 @@ proc make_probe_atom(kind: Int, column: Int, rhs: ast.Expr, inclusive: Bool, tab
 
 proc make_is_null_atom(column: Int, table: schema.Table) -> ProbeAtom? {
   let literal = ast.Literal(value.SqlNull)
-  let compiled = fast_expr.compile(literal, [])
+  let compiled = fast_expr.compile(literal, [], [])
   if compiled == null { return null }
   let fast = compiled
   let column_meta = table.columns[column]
@@ -3027,12 +3112,12 @@ proc make_in_atom(column: Int, items: List[ast.Expr], table: schema.Table, scope
   for item in items {
     if subquery.contains_marker(item) { return null }
     if expr_uses_scope(item, scope) { return null }
-    let compiled = fast_expr.compile(item, scopes)
+    let compiled = fast_expr.compile(item, scopes, [])
     if compiled == null { return null }
     compiled_items += [compiled]
   }
   let column_meta = table.columns[column]
-  let empty = fast_expr.compile(ast.Literal(value.SqlNull), [])
+  let empty = fast_expr.compile(ast.Literal(value.SqlNull), [], [])
   if empty == null { return null }
   let atom: ProbeAtom? = ProbeAtom(kind: 3, column: column, fast: empty, affinity: column_meta.affinity, collation: column_meta.collation, inclusive: true, items: compiled_items)
   atom
@@ -3480,9 +3565,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     if !sf_aggregate {
       return Err(failure.DbError.Sql(message: "HAVING clause on a non-aggregate query"))
     }
-    let having_alias = find_window_alias(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
-    if having_alias != null {
-      return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (having_alias ?? "")))
+    if prepared.calls.len() > 0 {
+      let having_alias = find_window_alias(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
+      if having_alias != null {
+        return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (having_alias ?? "")))
+      }
     }
     let substituted = substitute_aliases_expr(core.having ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
     let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
@@ -3492,9 +3579,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
   }
   var filter_expr: ast.Expr? = null
   if filter_ast != null {
-    let filter_alias = find_window_alias(filter_ast ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
-    if filter_alias != null {
-      return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (filter_alias ?? "")))
+    if prepared.calls.len() > 0 {
+      let filter_alias = find_window_alias(filter_ast ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items, hidden_base)?
+      if filter_alias != null {
+        return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (filter_alias ?? "")))
+      }
     }
     let substituted = substitute_aliases_expr(filter_ast ?? ast.Literal(value.SqlNull), source.scope, output.aliases, output.items)?
     let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], sf_aggregate, false)?
@@ -3578,9 +3667,11 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
           OutputGroupKey(_) => {},
         }
       } else {
-        let group_alias = find_window_alias(term, source.scope, output.aliases, output.items, hidden_base)?
-        if group_alias != null {
-          return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (group_alias ?? "")))
+        if prepared.calls.len() > 0 {
+          let group_alias = find_window_alias(term, source.scope, output.aliases, output.items, hidden_base)?
+          if group_alias != null {
+            return Err(failure.DbError.Sql(message: "misuse of aliased window function " + (group_alias ?? "")))
+          }
         }
         let substituted = substitute_aliases_expr(term, source.scope, output.aliases, output.items)?
         let compiled = compile_expr(alias_ctx, base, substituted, [source.scope], true, false)?
@@ -5100,7 +5191,7 @@ proc evaluate_marker_in(expr: ast.Expr, environment: relation.Env, runtime: Sour
   let subject = eval_query_expr(info.subject, environment, runtime)?
   let membership_opt = entry.membership
   if membership_opt != null {
-    let membership = membership_opt ?? InMembership(affinity: value.NoAffinity, collation: value.Binary, keys: {}, has_null: false, row_count: 0)
+    let membership = membership_opt ?? InMembership(affinity: value.NoAffinity, collation: value.Binary, column_affinity: value.NoAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0)
     let applies = membership_applies(membership, subject, entry.columns)?
     if applies {
       let left = subject.fields[0]
@@ -5703,6 +5794,12 @@ proc evaluate_expr_scalar(expr: ast.Expr, environment: relation.Env, runtime: So
   Ok(evaluated.fields[0].value)
 }
 
+pure membership_bindings(subqueries: List[SubqueryEntry]) -> List[fast_expr.InMembership?] {
+  var out: List[fast_expr.InMembership?] = []
+  for entry in subqueries { out += [entry.membership] }
+  out
+}
+
 proc lookup_subquery_entry(entries: List[SubqueryEntry], index: Int) -> Result[SubqueryEntry, failure.DbError] {
   if index < 0 or index >= entries.len() {
     return Err(failure.DbError.Mismatch(message: "subquery plan index out of range"))
@@ -5783,7 +5880,7 @@ proc try_build_correlated_table(ctx: CompileContext, plan: QueryPlan, outer_scop
   if table.root_page == 0 or table.body.without_rowid { return null }
   let filter_opt = plan.filter
   if filter_opt == null { return null }
-  let compiled = fast_expr.compile(filter_opt, plan.source_env.scopes + split_outer_scopes(outer_scopes))
+  let compiled = fast_expr.compile(filter_opt, plan.source_env.scopes + split_outer_scopes(outer_scopes), [])
   if compiled == null { return null }
   var want_count = false
   var agg_plan: CorrelatedAggregate? = null
@@ -5804,7 +5901,7 @@ proc try_build_correlated_table(ctx: CompileContext, plan: QueryPlan, outer_scop
       if agg.call.star or argc != 1 { return null }
       let is_aggregate = lower == "count" or lower == "sum" or lower == "total" or lower == "avg" or lower == "min" or lower == "max"
       if !is_aggregate or !plan.source_env.identity { return null }
-      let compiled_arg = fast_expr.compile(agg.call.args[0], plan.source_env.scopes + split_outer_scopes(outer_scopes))
+      let compiled_arg = fast_expr.compile(agg.call.args[0], plan.source_env.scopes + split_outer_scopes(outer_scopes), [])
       if compiled_arg == null { return null }
       let arg_fast = compiled_arg
       let arg_col_opt = fast_expr.depth0_column(arg_fast)
@@ -5926,7 +6023,7 @@ proc build_in_membership(columns: List[ColumnMeta], rows: List[List[value.Value]
       keys[sort.value_key(converted, collation_kind)] = true
     }
   }
-  let out: InMembership? = InMembership(affinity: affinity_kind, collation: collation_kind, keys: keys, has_null: has_null, row_count: row_count)
+  let out: InMembership? = InMembership(affinity: affinity_kind, collation: collation_kind, column_affinity: columns[0].affinity, column_collation: columns[0].collation, keys: keys, has_null: has_null, row_count: row_count)
   out
 }
 
@@ -5940,15 +6037,146 @@ proc membership_applies(membership: InMembership, subject: subquery.QEval, colum
   Ok(collation_kind == membership.collation)
 }
 
+pure local_column_name(table: schema.Table, reference: ast.ColumnRef) -> Bool {
+  if reference.schema != null and !ident_eq(reference.schema ?? "", "main") { return false }
+  let folded = ascii_fold(reference.name)
+  for column in table.columns {
+    if ascii_fold(column.definition.name) == folded { return true }
+  }
+  if !table.body.without_rowid and is_rowid_name(reference.name) { return true }
+  reference.double_quoted and reference.table == null and reference.schema == null
+}
+
+pure local_expr_only(expr: ast.Expr, table: schema.Table, source_names: List[Str]) -> Bool {
+  match expr {
+    ast.Literal(_) => true,
+    ast.Boolean(_) => true,
+    ast.Parameter(_) => true,
+    ast.Column(reference) => {
+      if reference.table != null {
+        let folded = ascii_fold(reference.table ?? "")
+        var matched = false
+        for name in source_names {
+          if name == folded { matched = true }
+        }
+        if !matched { return false }
+      }
+      local_column_name(table, reference)
+    },
+    ast.Unary(_, inner) => local_expr_only(inner, table, source_names),
+    ast.Collate(inner, _) => local_expr_only(inner, table, source_names),
+    ast.Cast(inner, _) => local_expr_only(inner, table, source_names),
+    ast.Binary(_, left, right) => local_expr_only(left, table, source_names) and local_expr_only(right, table, source_names),
+    ast.Pattern(test) => {
+      if !local_expr_only(test.subject, table, source_names) { return false }
+      if !local_expr_only(test.pattern, table, source_names) { return false }
+      if test.escape != null { return local_expr_only(test.escape ?? ast.Literal(value.SqlNull), table, source_names) }
+      true
+    },
+    ast.Between(range) => local_expr_only(range.subject, table, source_names) and local_expr_only(range.low, table, source_names) and local_expr_only(range.high, table, source_names),
+    ast.In(test) => {
+      if !local_expr_only(test.subject, table, source_names) { return false }
+      match test.source {
+        ast.InList(items) => {
+          for item in items {
+            if !local_expr_only(item, table, source_names) { return false }
+          }
+          true
+        },
+        else => false,
+      }
+    },
+    ast.Case(node) => {
+      if node.subject != null and !local_expr_only(node.subject ?? ast.Literal(value.SqlNull), table, source_names) { return false }
+      for arm in node.arms {
+        if !local_expr_only(arm.condition, table, source_names) { return false }
+        if !local_expr_only(arm.result, table, source_names) { return false }
+      }
+      if node.otherwise != null { return local_expr_only(node.otherwise ?? ast.Literal(value.SqlNull), table, source_names) }
+      true
+    },
+    ast.Function(call) => {
+      if call.over != null { return false }
+      for arg in call.args {
+        if !local_expr_only(arg, table, source_names) { return false }
+      }
+      for term in call.order_by {
+        if !local_expr_only(term.expr, table, source_names) { return false }
+      }
+      if call.filter != null { return local_expr_only(call.filter ?? ast.Literal(value.SqlNull), table, source_names) }
+      true
+    },
+    ast.RowValue(items) => {
+      for item in items {
+        if !local_expr_only(item, table, source_names) { return false }
+      }
+      true
+    },
+    else => false,
+  }
+}
+
+pure select_local_only(select: ast.Select, schema: schema.Schema) -> Bool {
+  if select.with_clause != null { return false }
+  let core = match select.body {
+    ast.Core(found) => found,
+    else => { return false },
+  }
+  if core.group_by.len() > 0 or core.having != null or core.windows.len() > 0 { return false }
+  let source = match core.source ?? ast.FromTable(ast.TableSource(table: ast.TableName(schema: null, name: ""), alias: null, hint: ast.AnyIndex)) {
+    ast.FromTable(ts) => ts,
+    else => { return false },
+  }
+  if source.table.schema != null and !ident_eq(source.table.schema ?? "", "main") { return false }
+  let table_opt = match schema.tables.get(ascii_fold(source.table.name)) {
+    Ok(found) => { let out: schema.Table? = found; out },
+    Err(_) => null,
+  }
+  if table_opt == null { return false }
+  let table = table_opt ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
+  var source_names: List[Str] = []
+  if source.alias != null {
+    source_names += [ascii_fold(source.alias ?? "")] 
+  } else {
+    source_names += [ascii_fold(source.table.name)]
+  }
+  for column in core.columns {
+    match column {
+      ast.Output(entry) => {
+        if !local_expr_only(entry.expr, table, source_names) { return false }
+      },
+      ast.TableColumns(qualifier) => {
+        let folded = ascii_fold(qualifier)
+        var matched = false
+        for name in source_names {
+          if name == folded { matched = true }
+        }
+        if !matched { return false }
+      },
+      ast.AllColumns => {},
+    }
+  }
+  if core.filter != null and !local_expr_only(core.filter ?? ast.Literal(value.SqlNull), table, source_names) { return false }
+  for term in select.order_by {
+    if !local_expr_only(term.expr, table, source_names) { return false }
+  }
+  if select.limit != null and !local_expr_only(select.limit ?? ast.Literal(value.SqlNull), table, source_names) { return false }
+  if select.offset != null and !local_expr_only(select.offset ?? ast.Literal(value.SqlNull), table, source_names) { return false }
+  true
+}
+
 proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes: List[relation.Scope], kind: SubqueryKind, in_left: InLeft?) -> Result[SubqueryEntry, failure.DbError] {
   let plan = compile_nested_plan(ctx, select, outer_scopes)?
   if ctx.probe {
     return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null), membership: null))
   }
-  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
-  let probe_ok = match compile_select_with(probe_ctx, select) {
-    Ok(_) => true,
-    Err(_) => false,
+  var probe_ok = true
+  if !select_local_only(select, ctx.schema) {
+    let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
+    probe_ok = match compile_select_with(probe_ctx, select) {
+      Ok(_) => true,
+      Err(_) => false,
+    }
   }
   if !probe_ok {
     let correlated = try_build_correlated_table(ctx, plan, outer_scopes, kind)
@@ -6934,11 +7162,11 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
         }
         var on_fast: fast_expr.FExpr? = null
         if plan.on != null {
-          on_fast = fast_expr.compile(plan.on ?? ast.Literal(value.SqlNull), plan.on_env.scopes + runtime.outer_scopes)
+          on_fast = fast_expr.compile(plan.on ?? ast.Literal(value.SqlNull), plan.on_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
         }
         var using_fast: fast_expr.FExpr? = null
         if plan.using_expr != null {
-          using_fast = fast_expr.compile(plan.using_expr ?? ast.Literal(value.SqlNull), [plan.using_scope] + runtime.outer_scopes)
+          using_fast = fast_expr.compile(plan.using_expr ?? ast.Literal(value.SqlNull), [plan.using_scope] + runtime.outer_scopes, membership_bindings(runtime.subqueries))
         }
         if is_right or is_full {
           var right_rows: List[List[value.Value]] = []
@@ -7151,7 +7379,7 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
             buckets_all[rev] = buckets
           }
           if step.on != null {
-            on_all[rev] = fast_expr.compile(step.on ?? ast.Literal(value.SqlNull), step.on_env.scopes + runtime.outer_scopes)
+            on_all[rev] = fast_expr.compile(step.on ?? ast.Literal(value.SqlNull), step.on_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
           }
           rev -= 1
         }
@@ -7247,7 +7475,7 @@ proc fast_filter_expr(plan: QueryPlan, runtime: SourceRuntime) -> fast_expr.FExp
     let none: fast_expr.FExpr? = null
     return none
   }
-  fast_expr.compile(filter_opt ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes)
+  fast_expr.compile(filter_opt ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
 }
 
 proc project_row(row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime, items: List[ProjItem], fast_opt: fast_expr.FExpr?, outer_empty: Bool, has_group_key: Bool, has_generic: Bool, has_fast_proj: Bool) -> Result[List[value.Value], failure.DbError] {
@@ -7401,7 +7629,7 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
     }
   } else {
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
-    let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes)
+    let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
     if compiled != null {
       if runtime.outer_rows.len() == 0 {
         for row in rows {
@@ -7469,7 +7697,7 @@ pure compile_proj(plan: QueryPlan, runtime: SourceRuntime) -> List[ProjItem] {
         if direct >= 0 {
           items += [ProjColumn(direct)]
         } else {
-          let compiled = fast_expr.compile(expr, scopes)
+          let compiled = fast_expr.compile(expr, scopes, membership_bindings(runtime.subqueries))
           if compiled != null {
             items += [ProjFast(compiled)]
           } else {
@@ -7598,7 +7826,7 @@ pure compile_keys(plan: QueryPlan, runtime: SourceRuntime) -> List[KeyItem] {
     match key.source {
       OrderOutput(index) => keys += [KeyOut(index)],
       OrderExpression(expr) => {
-        let compiled = fast_expr.compile(expr, scopes)
+        let compiled = fast_expr.compile(expr, scopes, membership_bindings(runtime.subqueries))
         if compiled != null {
           keys += [KeyFast(compiled)]
         } else {

@@ -239,7 +239,52 @@ pure normalize_function(call: ast.FunctionCall) -> ast.FunctionCall {
   ast.FunctionCall(name: call.name, distinct: distinct, star: star, args: args, order_by: order_by, filter: normalize_expr_option(call.filter), over: call.over)
 }
 
+pure expr_needs_normalize_list(items: List[ast.Expr]) -> Bool {
+  for item in items {
+    if expr_needs_normalize(item) { return true }
+  }
+  false
+}
+
+pure expr_needs_normalize(expr: ast.Expr) -> Bool {
+  match expr {
+    ast.Function(_) => true,
+    ast.Unary(_, inner) => expr_needs_normalize(inner),
+    ast.Binary(_, left, right) => expr_needs_normalize(left) or expr_needs_normalize(right),
+    ast.Pattern(test) => {
+      if expr_needs_normalize(test.subject) or expr_needs_normalize(test.pattern) { return true }
+      if test.escape != null and expr_needs_normalize(test.escape ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    ast.Between(range) => expr_needs_normalize(range.subject) or expr_needs_normalize(range.low) or expr_needs_normalize(range.high),
+    ast.In(test) => {
+      if expr_needs_normalize(test.subject) { return true }
+      match test.source {
+        ast.InList(items) => expr_needs_normalize_list(items),
+        else => false,
+      }
+    },
+    ast.Collate(inner, _) => expr_needs_normalize(inner),
+    ast.Cast(inner, _) => expr_needs_normalize(inner),
+    ast.Case(node) => {
+      if node.subject != null and expr_needs_normalize(node.subject ?? ast.Literal(value.SqlNull)) { return true }
+      for arm in node.arms {
+        if expr_needs_normalize(arm.condition) or expr_needs_normalize(arm.result) { return true }
+      }
+      if node.otherwise != null and expr_needs_normalize(node.otherwise ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    ast.RowValue(items) => expr_needs_normalize_list(items),
+    ast.Raise(_, payload) => {
+      if payload != null and expr_needs_normalize(payload ?? ast.Literal(value.SqlNull)) { return true }
+      false
+    },
+    else => false,
+  }
+}
+
 pure normalize_expr(expr: ast.Expr) -> ast.Expr {
+  if !expr_needs_normalize(expr) { return expr }
   match expr {
     ast.Literal(_) => expr,
     ast.Boolean(_) => expr,
