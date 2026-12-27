@@ -648,8 +648,9 @@ proc main() {
     Scenario(name: "order_100", budget_ms: 30000, ratio_budget: 50, rounds: 2, kind: ScenarioOrder, queries: []),
     Scenario(name: "write_160", budget_ms: 120000, ratio_budget: 120, rounds: 1, kind: ScenarioWrite, queries: [])
   ]
+  let nominal_calibration_ms = 300
   let calib_ms = calibration_ms()
-  print f"profile calibration_ms={calib_ms} calibration_rounds=500000"
+  print f"profile calibration_ms={calib_ms} nominal_calibration_ms={nominal_calibration_ms} calibration_rounds=500000"
   var failed = 0
   var total_ms = 0
   for scenario in scenarios {
@@ -672,11 +673,16 @@ proc main() {
         total_ms += result.elapsed_ms
         let ratio = result.elapsed_ms / scenario_calib
         let ratio_ok = result.elapsed_ms <= scenario.ratio_budget * scenario_calib
-        let budget_ok = result.elapsed_ms <= scenario.budget_ms
+        let budget_ms = if scenario_calib > nominal_calibration_ms {
+          scenario.budget_ms * scenario_calib / nominal_calibration_ms
+        } else {
+          scenario.budget_ms
+        }
+        let budget_ok = result.elapsed_ms <= budget_ms
         let clean = result.mismatches == 0
         let status = if ratio_ok and budget_ok and clean { "PASS" } else { "FAIL" }
         if status != "PASS" { failed += 1 }
-        print f"scenario {scenario.name} queries={result.comparisons} ops={result.ops} mismatches={result.mismatches} elapsed_ms={result.elapsed_ms} ratio={ratio} ratio_budget={scenario.ratio_budget} budget_ms={scenario.budget_ms} calibration_ms={scenario_calib} status={status}"
+        print f"scenario {scenario.name} queries={result.comparisons} ops={result.ops} mismatches={result.mismatches} elapsed_ms={result.elapsed_ms} ratio={ratio} ratio_budget={scenario.ratio_budget} budget_ms={budget_ms} nominal_budget_ms={scenario.budget_ms} calibration_ms={scenario_calib} status={status}"
       },
       Err(error) => {
         failed += 1
