@@ -12,10 +12,14 @@ rm -rf "$LOGS"
 mkdir -p "$LOGS"
 status=0
 
+CORPUS=.work/src/sqllogictest/test/index/in/10/slt_good_1.test
 if ! (
     $XSHT check dev/tractability
     $XSH dev/tractability/profile.xsh
     $XSH tests/rel/query/tractability_reference.xsh
+    if [ -f "$CORPUS" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS" --start 0 --end 60 --slow 3 --budget-ms 180000 --min-executed 59
+    fi
 ) > "$LOGS/profile.log" 2>&1; then
     echo "tractability check: profile FAILED" >&2
     tail -40 "$LOGS/profile.log" >&2 || true
@@ -70,7 +74,7 @@ report differential-replay "$pid_differential_replay"
 report packs "$pid_packs"
 
 if [ "$status" -eq 0 ]; then
-    grep -E '^(scenario|profile) ' "$LOGS/profile.log" || true
+    grep -E '^(scenario|profile|corpus_profile) ' "$LOGS/profile.log" || true
     echo "tractability check: PASS"
 fi
 exit "$status"
