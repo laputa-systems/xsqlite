@@ -1,10 +1,11 @@
-##! Rowid table B-tree reader. scan yields TableRow values (rowid and raw record payload) in rowid order, forward or backward, optionally starting at a rowid; seek finds one exact rowid. Each page is read once along the current path and stopping a scan early stops further reads. scan validates every page it decodes, rejecting wrong page kinds, depth over 20, path cycles, unsorted keys, duplicate rowids and keys outside parent bounds with Corrupt naming the page; seek binary-searches the visited pages and validates their kind, depth, path cycles and cell rowids. The record payload is raw: catalog concerns such as INTEGER PRIMARY KEY stored as NULL, columns omitted from short records and REAL values stored as integers are not interpreted here.
+##! Rowid table B-tree reader. scan yields TableRow values (rowid and raw record payload) in rowid order, forward or backward, optionally starting at a rowid; seek finds one exact rowid. Each page is read once along the current path and stopping a scan early stops further reads. scan validates every page it decodes, rejecting wrong page kinds, depth over 20, path cycles, unsorted keys, duplicate rowids and keys outside parent bounds with Corrupt naming the page; seek binary-searches the visited pages and validates their kind, depth, path cycles and cell rowids. A page read from the database file (not an in-memory overlay page) is untrusted external input: seek validates its whole decoded structure, every leaf cell record and the page rowid order and parent bounds before using it. The record payload is raw: catalog concerns such as INTEGER PRIMARY KEY stored as NULL, columns omitted from short records and REAL values stored as integers are not interpreted here.
 
 use src.contracts.failure
 use src.contracts.page as page
 use src.storage.codec.page as pagecodec
 use src.storage.tree.fast_page
 use src.storage.tree.payload
+use src.storage.tree.record_fast
 use src.storage.tree.source
 use src.storage.tree.types as tree
 
@@ -285,10 +286,31 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
   }
 }
 
-## Returns the row with exactly rowid, or null when absent, reading the root-to-leaf path and decoding only the cells its binary search visits.
+proc validate_external_table_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, bounds: Bounds, max_payload: Int) -> Result[Unit, failure.DbError] {
+  let decoded = pagecodec.decode(raw.image, number, snapshot.format.usable_size)?
+  validate_page(decoded, number, bounds)?
+  match decoded.kind {
+    pagecodec.LeafTable => {
+      for cell in decoded.cells {
+        let c = leaf_cell(cell, number)?
+        let record = payload.assemble_payload(snapshot, number, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
+        match record_fast.decode(record) {
+          Ok(_) => {},
+          Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: number, message: message)) },
+          Err(other) => { return Err(other) },
+        }
+      }
+    },
+    else => {},
+  }
+  Ok(())
+}
+
+## Returns the row with exactly rowid, or null when absent, reading the root-to-leaf path and decoding only the cells its binary search visits on trusted internal pages; a page read from the database file is validated over its whole image, every leaf cell record and its rowid order and parent bounds before use.
 export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: Int) -> Result[TableRow?, failure.DbError] {
   var path: List[Int] = []
   var current = root
+  var bounds = Bounds(has_lo: false, lo: 0, has_hi: false, hi: 0)
   loop {
     for seen in path {
       if seen == current {
@@ -301,6 +323,9 @@ export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: In
     }
     let raw = fast_page.read(snapshot, current)?
     let count = raw.offsets.len()
+    if !raw.internal {
+      validate_external_table_page(snapshot, current, raw, bounds, max_payload)?
+    }
     match raw.kind {
       pagecodec.LeafTable => {
         var lo = 0
@@ -336,6 +361,21 @@ export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: In
         } else if child <= 0 {
           return Err(failure.DbError.Corrupt(page: current, message: "interior table page has no right child"))
         }
+        var next_has_lo = bounds.has_lo
+        var next_lo = bounds.lo
+        var next_has_hi = bounds.has_hi
+        var next_hi = bounds.hi
+        if lo > 0 {
+          let previous = fast_page.table_interior_cell(raw, lo - 1)?
+          next_has_lo = true
+          next_lo = previous.key
+        }
+        if lo < count {
+          let following = fast_page.table_interior_cell(raw, lo)?
+          next_has_hi = true
+          next_hi = following.key
+        }
+        bounds = Bounds(has_lo: next_has_lo, lo: next_lo, has_hi: next_has_hi, hi: next_hi)
         path += [current]
         current = child
       },

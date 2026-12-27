@@ -5,6 +5,14 @@ use src.contracts.page as page
 use src.storage.codec.header
 use src.storage.codec.page as pagecodec
 
+## Reports whether page_number has an in-memory overlay image written in this session, a trusted internal page; a page without one must be read from the database file and is untrusted external input.
+export pure page_is_internal(snapshot: page.Snapshot, page_number: Int) -> Bool {
+  match snapshot.overlay.get(f"{page_number}") {
+    Ok(_) => true,
+    Err(_) => false,
+  }
+}
+
 ## Reads the validated full page image for page_number from snapshot: overlay first, then positioned read; refuses WAL frames, out-of-range pages and the lock-byte page.
 export proc read_page(snapshot: page.Snapshot, page_number: Int) -> Result[Bytes, failure.DbError] {
   if snapshot.frames.len() > 0 {

@@ -3,9 +3,16 @@
 ##! cells; the cell accessors decode one cell on demand with the checks and Corrupt messages
 ##! of storage.codec.page.decode; the update encoders write a canonical leaf page image with
 ##! one fresh cell in place of or inserted into the decoded page so an insert does not build
-##! typed cells or re-encode through the generic page image path. Full page validation,
-##! including region overlap and cell ordering, stays in storage.codec.page.decode and the
-##! tree structure walks.
+##! typed cells or re-encode through the generic page image path.
+##! Trust boundary: a page with an in-memory overlay image was written by xsqlite in this
+##! session and is trusted internal state, so read skips full page validation and the cell
+##! accessors keep only their local checks. A page without an overlay image is read from the
+##! database file and is untrusted external input: read runs storage.codec.page.decode over
+##! the whole image before returning the lazy page, so its header, cell pointer array, cell
+##! geometry, freeblocks and fragments are validated before the fast path trusts them; tree
+##! readers and writers additionally validate every cell record and the page key or rowid
+##! order and parent bounds for external pages. Region overlap, cross-page structure and
+##! pages no access path visits remain the domain of the structure walks and integrity_check.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -25,6 +32,7 @@ export type RawPage = {
   fragments: Int,
   offsets: List[Int],
   right_child: Int?,
+  internal: Bool,
 }
 
 type Chunk = {length: Int, pieces: List[Bytes]}
@@ -166,11 +174,15 @@ export proc header_prefix(snapshot: page.Snapshot, number: Int) -> Result[Bytes?
   Ok(prefix)
 }
 
-## Parses a b-tree page header and its cell pointer offsets, validating geometry, header fields and cell pointer bounds.
+## Parses a b-tree page header and its cell pointer offsets, validating geometry, header fields and cell pointer bounds; a page read from the database file is first fully validated by storage.codec.page.decode.
 export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failure.DbError] {
   let image = source.read_page(snapshot, number)?
   let page_size = snapshot.format.page_size
   let usable_size = snapshot.format.usable_size
+  let internal = source.page_is_internal(snapshot, number)
+  if !internal {
+    let _ = pagecodec.decode(image, number, usable_size)?
+  }
   if !page_size_is_valid(page_size) {
     return Err(failure.DbError.Corrupt(page: number, message: f"invalid page size {page_size}"))
   }
@@ -268,7 +280,7 @@ export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failur
     }
     offsets += [cell_offset]
   }
-  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, offsets: offsets, right_child: right_child))
+  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, offsets: offsets, right_child: right_child, internal: internal))
 }
 
 ## Decodes one index leaf cell from a parsed page.

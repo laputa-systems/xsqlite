@@ -19,6 +19,7 @@ profile_stage() {
     $XSHT check dev/tractability &&
     $XSH dev/tractability/profile.xsh &&
     $XSH tests/rel/query/tractability_reference.xsh &&
+    $XSH tests/storage/tree/corruption_boundary_reference.xsh &&
     if [ -f "$CORPUS" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS" --start 0 --end 60 --slow 3 --budget-ms 180000 --min-executed 59
     fi &&

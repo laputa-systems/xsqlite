@@ -1,4 +1,4 @@
-##! Rowid table B-tree writer. Every operation returns the next snapshot: insert adds or replaces a row, delete removes one, create_root allocates an empty table root and clear empties a tree and frees its pages. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root. Overflow chains are allocated and freed with the row that owns them. Split and delete keep table interior keys equal to the largest rowid in their left child and leave no interior page without cells. Insert and delete decode page headers and the cells their binary search touches, validating local rowid order and parent bounds on the path; the structure walks validate every page.
+##! Rowid table B-tree writer. Every operation returns the next snapshot: insert adds or replaces a row, delete removes one, create_root allocates an empty table root and clear empties a tree and frees its pages. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root. Overflow chains are allocated and freed with the row that owns them. Split and delete keep table interior keys equal to the largest rowid in their left child and leave no interior page without cells. Insert and delete decode page headers and the cells their binary search touches, validating local rowid order and parent bounds on the path; a page read from the database file (not an in-memory overlay page) is validated over its whole image, every leaf cell record and its rowid or interior key order before mutation; the structure walks validate every page.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -7,12 +7,16 @@ use src.storage.codec.page as pagecodec
 use src.storage.space
 use src.storage.tree.fast_page
 use src.storage.tree.page_image
+use src.storage.tree.payload
+use src.storage.tree.record_fast
 use src.storage.tree.source
 use src.storage.tree.types as tree
 
 type InsertDone = {snapshot: page.Snapshot, has_split: Bool, split_left: Int, split_right: Int, split_key: Int}
 type Chain = {snapshot: page.Snapshot, first: Int}
 type CellMade = {snapshot: page.Snapshot, cell: pagecodec.TableLeafCell}
+
+const MAX_RECORD_BYTES = 9223372036854775807
 
 enum DeleteKind { Unchanged, Content, Replace, Gone }
 
@@ -99,11 +103,53 @@ proc check_table_local(number: Int, before: Int?, after: Int?) -> Result[Unit, f
   Ok(())
 }
 
+proc validate_external_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage) -> Result[Unit, failure.DbError] {
+  let count = raw.offsets.len()
+  match raw.kind {
+    pagecodec.LeafTable => {
+      var prev = 0
+      var has_prev = false
+      for i in range(count) {
+        let rowid = fast_page.table_leaf_rowid(raw, i)?
+        if has_prev and rowid <= prev {
+          return Err(failure.DbError.Corrupt(page: number, message: "table leaf rowids are not strictly increasing"))
+        }
+        prev = rowid
+        has_prev = true
+        let cell = fast_page.table_leaf_cell(raw, i)?
+        let record = payload.assemble_payload(snapshot, number, cell.payload_size, cell.local_payload, cell.overflow_page, MAX_RECORD_BYTES)?
+        match record_fast.decode(record) {
+          Ok(_) => {},
+          Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: number, message: message)) },
+          Err(other) => { return Err(other) },
+        }
+      }
+    },
+    pagecodec.InteriorTable => {
+      var prev = 0
+      var has_prev = false
+      for i in range(count) {
+        let key = (fast_page.table_interior_cell(raw, i)?).key
+        if has_prev and key <= prev {
+          return Err(failure.DbError.Corrupt(page: number, message: "table interior keys are not strictly increasing"))
+        }
+        prev = key
+        has_prev = true
+      }
+    },
+    else => return Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not a table b-tree page")),
+  }
+  Ok(())
+}
+
 proc insert_into(snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"table tree depth exceeds {tree.max_depth()}"))
   }
   let raw = fast_page.read(snapshot, number)?
+  if !raw.internal {
+    validate_external_page(snapshot, number, raw)?
+  }
   match raw.kind {
     pagecodec.LeafTable => insert_leaf(raw, snapshot, number, rowid, record, limits)
     pagecodec.InteriorTable => insert_interior(raw, snapshot, number, rowid, record, depth, limits)
@@ -312,6 +358,9 @@ proc delete_from(snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool
     return Err(failure.DbError.Corrupt(page: number, message: f"table tree depth exceeds {tree.max_depth()}"))
   }
   let raw = fast_page.read(snapshot, number)?
+  if !raw.internal {
+    validate_external_page(snapshot, number, raw)?
+  }
   match raw.kind {
     pagecodec.LeafTable => delete_leaf_fast(raw, snapshot, number, rowid, is_root, limits)
     pagecodec.InteriorTable => {

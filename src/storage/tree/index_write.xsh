@@ -1,4 +1,4 @@
-##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Writers validate the path they touch: page kinds, depth over 20, cell pointer bounds, decoded record length and overflow links, local key order around the insertion or removal point and the leaf bounds it crosses, all Corrupt naming the page; the structure walks validate every page. Overflow chains are allocated and freed with the entry that owns them.
+##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Writers validate the path they touch: page kinds, depth over 20, cell pointer bounds, decoded record length and overflow links, local key order around the insertion or removal point and the leaf bounds it crosses, all Corrupt naming the page; a page read from the database file (not an in-memory overlay page) is validated over its whole image, all its records, key order and parent bounds before mutation; the structure walks validate every page. Overflow chains are allocated and freed with the entry that owns them.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -599,11 +599,30 @@ proc write_or_split_interior(snapshot: page.Snapshot, number: Int, cells: List[p
   Ok(NodeWrite(snapshot: written_right, has_split: true, split_right: allocated.page, promoted: promoted))
 }
 
+proc validate_external_index_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, keys: List[ordering.KeyPart], bounds: KeyBounds) -> Result[Unit, failure.DbError] {
+  let decoded = pagecodec.decode(raw.image, number, snapshot.format.usable_size)?
+  match decoded.kind {
+    pagecodec.LeafIndex => {
+      let cells = leaf_cells_of(decoded.cells, number)?
+      let _ = leaf_records(snapshot, number, cells, keys, bounds)?
+    },
+    pagecodec.InteriorIndex => {
+      let cells = interior_cells_of(decoded.cells, number)?
+      let _ = interior_records(snapshot, number, cells, keys, bounds)?
+    },
+    else => return Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not an index b-tree page")),
+  }
+  Ok(())
+}
+
 proc insert_into(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: number, message: f"index tree depth exceeds {tree.max_depth()}"))
   }
   let raw = fast_page.read(snapshot, number)?
+  if !raw.internal {
+    validate_external_index_page(snapshot, number, raw, keys, bounds)?
+  }
   match raw.kind {
     pagecodec.LeafIndex => insert_leaf(raw, snapshot, number, keys, values, bounds, limits)
     pagecodec.InteriorIndex => insert_interior(raw, snapshot, number, keys, values, bounds, depth, limits)
@@ -882,6 +901,9 @@ proc delete_from(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
     return Err(failure.DbError.Corrupt(page: number, message: f"index tree depth exceeds {tree.max_depth()}"))
   }
   let raw = fast_page.read(snapshot, number)?
+  if !raw.internal {
+    validate_external_index_page(snapshot, number, raw, keys, bounds)?
+  }
   match raw.kind {
     pagecodec.LeafIndex => delete_leaf_fast(raw, snapshot, number, keys, values, is_root, bounds, limits)
     pagecodec.InteriorIndex => {
