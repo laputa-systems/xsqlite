@@ -13,12 +13,21 @@ mkdir -p "$LOGS"
 status=0
 
 CORPUS=.work/src/sqllogictest/test/index/in/10/slt_good_1.test
+CORPUS_BETWEEN10=.work/src/sqllogictest/test/index/between/10/slt_good_0.test
+CORPUS_BETWEEN100=.work/src/sqllogictest/test/index/between/100/slt_good_0.test
 profile_stage() {
     $XSHT check dev/tractability &&
     $XSH dev/tractability/profile.xsh &&
     $XSH tests/rel/query/tractability_reference.xsh &&
     if [ -f "$CORPUS" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS" --start 0 --end 60 --slow 3 --budget-ms 180000 --min-executed 59
+    fi &&
+    if [ -f "$CORPUS_BETWEEN10" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN10" --start 0 --end 200 --slow 3 --budget-ms 60000 --min-executed 199
+    fi &&
+    if [ -f "$CORPUS_BETWEEN100" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN100" --start 160 --end 166 --slow 3 --budget-ms 60000 --min-executed 6 &&
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN100" --start 107 --end 124 --slow 3 --budget-ms 120000 --min-executed 17
     fi
 }
 if ! profile_stage > "$LOGS/profile.log" 2>&1; then
