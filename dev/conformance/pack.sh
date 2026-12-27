@@ -15,6 +15,7 @@ digest() {
     echo "${sum%% *}"
 }
 STATUS=0
+FILE_TIMEOUT_MS=${PACK_FILE_TIMEOUT_MS:-900000}
 for pack in "$@"; do
     file=tests/packs/$pack.test
     [ -f "$file" ] || { echo "pack: missing $file" >&2; exit 1; }
@@ -25,7 +26,7 @@ for pack in "$@"; do
     digest_value=$(digest "$file")
     printf 'pack:%s\tpacks\t%s.test\t%s\t%s\t%s\tpack\t%s\trequired\tproject pack\n' "$pack" "$pack" "$digest_value" "$statements" "$queries" "$pack" > "$OUT/$pack.inventory.tsv"
     for driver in $DRIVERS; do
-        .work/tools/xsh dev/conformance/run.xsh --driver "$driver" --memory --all --inventory "$OUT/$pack.inventory.tsv" --corpus tests/packs --out "$OUT/$pack.$driver.tsv" || STATUS=1
+        .work/tools/xsh dev/conformance/run.xsh --driver "$driver" --memory --file-timeout-ms "$FILE_TIMEOUT_MS" --all --inventory "$OUT/$pack.inventory.tsv" --corpus tests/packs --out "$OUT/$pack.$driver.tsv" || STATUS=1
     done
 done
 exit "$STATUS"
