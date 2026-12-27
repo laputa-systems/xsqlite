@@ -5,8 +5,8 @@ use src.contracts.page as page
 use src.contracts.value
 use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
-use src.storage.codec.record
 use src.storage.tree.payload
+use src.storage.tree.record_fast
 use src.storage.tree.source
 use src.storage.tree.types as tree
 
@@ -58,7 +58,7 @@ pure compare_prefix(record: List[value.Value], target: List[value.Value], keys: 
 
 proc decode_cell_record(snapshot: page.Snapshot, page_number: Int, payload_size: Int, local_payload: Bytes, overflow_page: Int?, max_payload: Int) -> Result[List[value.Value], failure.DbError] {
   let full = payload.assemble_payload(snapshot, page_number, payload_size, local_payload, overflow_page, max_payload)?
-  match record.decode(full) {
+  match record_fast.decode(full) {
     Ok(values) => Ok(values)
     Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: page_number, message: message))
     Err(other) => Err(other)

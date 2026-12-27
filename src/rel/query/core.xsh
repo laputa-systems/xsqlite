@@ -33,6 +33,7 @@ use src.storage.codec.ordering
 use src.storage.codec.record
 use src.storage.tree.index as index_tree
 use src.storage.tree.table as table_tree
+use src.storage.tree.record_fast
 use src.storage.tree.types as tree
 
 type ColumnMeta = {name: Str, affinity: value.Affinity, collation: value.Collation}
@@ -1464,6 +1465,7 @@ pure substitute_function_call(call: ast.FunctionCall, source_scope: relation.Sco
 }
 
 pure substitute_aliases_expr(expr: ast.Expr, source_scope: relation.Scope, aliases: List[AliasBinding], items: List[OutputItem]) -> Result[ast.Expr, failure.DbError] {
+  if aliases.len() == 0 { return Ok(expr) }
   match expr {
     ast.Literal(_) => Ok(expr),
     ast.Boolean(_) => Ok(expr),
@@ -2422,10 +2424,20 @@ pure seek_from_filter(filter: ast.Expr, table: schema.Table, scope: relation.Sco
 }
 
 pure split_and_conjuncts(expr: ast.Expr) -> List[ast.Expr] {
-  match expr {
-    ast.Binary(ast.LogicalAnd, left, right) => split_and_conjuncts(left) + split_and_conjuncts(right),
-    else => [expr],
+  var out: List[ast.Expr] = []
+  var stack: List[ast.Expr] = [expr]
+  while stack.len() > 0 {
+    let top = stack[stack.len() - 1]
+    stack = stack[..stack.len() - 1]
+    match top {
+      ast.Binary(ast.LogicalAnd, left, right) => {
+        stack += [right]
+        stack += [left]
+      },
+      else => out += [top],
+    }
   }
+  out
 }
 
 pure join_key_pair(l: ast.Expr, r: ast.Expr, left_scope: relation.Scope, right_scope: relation.Scope) -> JoinKeyPlan? {
@@ -4337,7 +4349,7 @@ pure convert_stored(kind: value.Affinity, item: value.Value) -> value.Value {
 }
 
 pure decode_table_record(data: Bytes, root: Int) -> Result[List[value.Value], failure.DbError] {
-  match record.decode(data) {
+  match record_fast.decode(data) {
     Ok(values) => Ok(values),
     Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: root, message: message)),
     Err(error) => Err(error),
@@ -4367,6 +4379,37 @@ proc map_table_row(table: schema.Table, raw: List[value.Value], rowid: Int?) -> 
     }
     out += [cell]
     index += 1
+  }
+  Ok(out)
+}
+
+proc map_source_row(table: schema.Table, raw: List[value.Value], rowid: Int) -> Result[List[value.Value], failure.DbError] {
+  var out: List[value.Value] = []
+  var index = 0
+  let width = table.columns.len()
+  let alias = table.rowid_alias
+  while index < width {
+    let column = table.columns[index]
+    var cell = value.SqlNull
+    if alias != null and (alias ?? -1) == index {
+      cell = value.SqlInt(rowid)
+    } else if index < raw.len() {
+      let item = raw[index]
+      cell = match column.affinity {
+        value.RealAffinity => match item {
+          value.SqlInt(integer) => value.SqlReal(integer.float()),
+          else => item,
+        },
+        else => item,
+      }
+    } else {
+      cell = column_default(column)?
+    }
+    out += [cell]
+    index += 1
+  }
+  if !table.body.without_rowid {
+    out += [value.SqlInt(rowid)]
   }
   Ok(out)
 }
@@ -6803,9 +6846,7 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
             if past { break }
           }
           let raw = decode_table_record(item.record, info.table.root_page)?
-          let mapped = map_table_row(info.table, raw, item.rowid)?
-          var source_values = mapped
-          source_values += [value.SqlInt(item.rowid)]
+          let source_values = map_source_row(info.table, raw, item.rowid)?
           yield source_values
         }
       }
@@ -7200,6 +7241,159 @@ stream source_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value
   }
 }
 
+proc fast_filter_expr(plan: QueryPlan, runtime: SourceRuntime) -> fast_expr.FExpr? {
+  let filter_opt = plan.filter
+  if filter_opt == null {
+    let none: fast_expr.FExpr? = null
+    return none
+  }
+  fast_expr.compile(filter_opt ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes)
+}
+
+proc project_row(row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime, items: List[ProjItem], fast_opt: fast_expr.FExpr?, outer_empty: Bool, has_group_key: Bool, has_generic: Bool, has_fast_proj: Bool) -> Result[List[value.Value], failure.DbError] {
+  let filter_opt = plan.filter
+  var have_split = false
+  var split_rows: List[List[value.Value]] = []
+  var eval_rows: List[List[value.Value]] = []
+  if filter_opt != null {
+    if fast_opt != null {
+      split_rows = env_split_rows(plan.source_env, row)
+      eval_rows = if outer_empty { split_rows } else { split_rows + runtime.outer_rows }
+      have_split = true
+      if fast_expr.eval_truth(fast_opt ?? fast_expr.FLiteral(value.SqlNull), eval_rows, plan.parameters) != value.IsTrue {
+        return Ok([])
+      }
+    } else {
+      let local_split = env_split_rows(plan.source_env, row)
+      let env = plan_env(plan.source_env.scopes, local_split, plan.parameters, runtime)
+      let result = evaluate_expr_scalar(filter_opt ?? ast.Literal(value.SqlNull), env, runtime)?
+      if arithmetic.truth_of(result) != value.IsTrue {
+        return Ok([])
+      }
+    }
+  }
+  if has_group_key {
+    var output: List[value.Value] = []
+    for item in plan.output {
+      output += [evaluate_output(item, row, plan, runtime)?]
+    }
+    return Ok(output)
+  }
+  if !have_split and (has_generic or has_fast_proj) {
+    split_rows = env_split_rows(plan.source_env, row)
+    eval_rows = if outer_empty { split_rows } else { split_rows + runtime.outer_rows }
+    have_split = true
+  }
+  var output: List[value.Value] = []
+  if has_generic {
+    let env = plan_env(plan.source_env.scopes, split_rows, plan.parameters, runtime)
+    for item in items {
+      match item {
+        ProjColumn(index) => output += [row[index]],
+        ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+        ProjGeneric(expr) => output += [evaluate_expr_scalar(expr, env, runtime)?],
+        else => {},
+      }
+    }
+  } else if has_fast_proj {
+    for item in items {
+      match item {
+        ProjColumn(index) => output += [row[index]],
+        ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+        else => {},
+      }
+    }
+  } else {
+    for item in items {
+      match item {
+        ProjColumn(index) => output += [row[index]],
+        else => {},
+      }
+    }
+  }
+  Ok(output)
+}
+
+stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int, limit: Int, gate_sort: Bool) -> Stream[List[value.Value]] {
+  let items = compile_proj(plan, runtime)
+  let has_group_key = proj_has_group_key(items)
+  let has_generic = proj_has_generic(items)
+  let fast_opt = fast_filter_expr(plan, runtime)
+  let outer_empty = runtime.outer_rows.len() == 0
+  var has_fast_proj = false
+  for item in items {
+    match item {
+      ProjFast(_) => { has_fast_proj = true },
+      else => {},
+    }
+  }
+  var skip = if offset > 0 { offset } else { 0 }
+  var remaining = limit
+  var held = 0
+  if remaining != 0 {
+    let source = plan.source
+    let direct = match source {
+      PlanTable(info) => info.seek_rowid == null and info.probe == null and !info.table.body.without_rowid and info.table.root_page != 0,
+      else => false,
+    }
+    if direct {
+      match source {
+        PlanTable(info) => {
+          let root = info.table.root_page
+          let direction = info.direction
+          for item in table_tree.scan(runtime.snapshot, root, direction, info.start_rowid, runtime.max_payload) {
+            let end_opt = info.end_rowid
+            if end_opt != null {
+              let end_value = end_opt ?? 0
+              let past = match direction {
+                tree.Forward => item.rowid > end_value,
+                else => item.rowid < end_value,
+              }
+              if past { break }
+            }
+            let raw = decode_table_record(item.record, root)?
+            let source_values = map_source_row(info.table, raw, item.rowid)?
+            let produced = project_row(source_values, plan, runtime, items, fast_opt, outer_empty, has_group_key, has_generic, has_fast_proj)?
+            if produced.len() == 0 { continue }
+            if gate_sort {
+              let _cap = sort.check_sort_capacity(held, plan.limits)?
+              held += 1
+            }
+            if skip > 0 {
+              skip -= 1
+            } else if remaining < 0 {
+              yield produced
+            } else if remaining > 0 {
+              yield produced
+              remaining -= 1
+              if remaining == 0 { break }
+            }
+          }
+        },
+        else => {},
+      }
+    } else {
+      for row in source_rows(plan, runtime) {
+        let produced = project_row(row, plan, runtime, items, fast_opt, outer_empty, has_group_key, has_generic, has_fast_proj)?
+        if produced.len() == 0 { continue }
+        if gate_sort {
+          let _cap = sort.check_sort_capacity(held, plan.limits)?
+          held += 1
+        }
+        if skip > 0 {
+          skip -= 1
+        } else if remaining < 0 {
+          yield produced
+        } else if remaining > 0 {
+          yield produced
+          remaining -= 1
+          if remaining == 0 { break }
+        }
+      }
+    }
+  }
+}
+
 stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   if plan.filter == null {
     for row in rows {
@@ -7209,11 +7403,20 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
     let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes)
     if compiled != null {
-      for row in rows {
-        let split_rows = env_split_rows(plan.source_env, row)
-        let eval_rows = split_rows + runtime.outer_rows
-        if fast_expr.eval_truth(compiled, eval_rows, plan.parameters) == value.IsTrue {
-          yield row
+      if runtime.outer_rows.len() == 0 {
+        for row in rows {
+          let eval_rows = env_split_rows(plan.source_env, row)
+          if fast_expr.eval_truth(compiled, eval_rows, plan.parameters) == value.IsTrue {
+            yield row
+          }
+        }
+      } else {
+        for row in rows {
+          let split_rows = env_split_rows(plan.source_env, row)
+          let eval_rows = split_rows + runtime.outer_rows
+          if fast_expr.eval_truth(compiled, eval_rows, plan.parameters) == value.IsTrue {
+            yield row
+          }
         }
       }
     } else {
@@ -7248,11 +7451,30 @@ pure compile_proj(plan: QueryPlan, runtime: SourceRuntime) -> List[ProjItem] {
     match item.source {
       OutputColumn(index) => items += [ProjColumn(index)],
       OutputCompute(expr) => {
-        let compiled = fast_expr.compile(expr, scopes)
-        if compiled != null {
-          items += [ProjFast(compiled)]
+        var direct = -1
+        if plan.source_env.identity {
+          match expr {
+            ast.Column(reference) => {
+              match resolve_column_ref(reference, [plan.source_env.scopes[0]]) {
+                Ok(found) => match found {
+                  ColumnFound(depth, position, _) => if depth == 0 { direct = position },
+                  else => {},
+                },
+                Err(_) => {},
+              }
+            },
+            else => {},
+          }
+        }
+        if direct >= 0 {
+          items += [ProjColumn(direct)]
         } else {
-          items += [ProjGeneric(expr)]
+          let compiled = fast_expr.compile(expr, scopes)
+          if compiled != null {
+            items += [ProjFast(compiled)]
+          } else {
+            items += [ProjGeneric(expr)]
+          }
         }
       },
       OutputGroupKey(index) => items += [ProjGroupKey(index)],
@@ -7309,18 +7531,51 @@ stream project_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: S
       yield output
     }
   } else {
-    for row in rows {
-      let split_rows = env_split_rows(plan.source_env, row)
-      let eval_rows = split_rows + runtime.outer_rows
-      var output: List[value.Value] = []
-      for item in items {
-        match item {
-          ProjColumn(index) => output += [row[index]],
-          ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
-          else => {},
-        }
+    var has_fast = false
+    for item in items {
+      match item {
+        ProjFast(_) => { has_fast = true },
+        else => {},
       }
-      yield output
+    }
+    if !has_fast {
+      for row in rows {
+        var output: List[value.Value] = []
+        for item in items {
+          match item {
+            ProjColumn(index) => output += [row[index]],
+            else => {},
+          }
+        }
+        yield output
+      }
+    } else if runtime.outer_rows.len() == 0 {
+      for row in rows {
+        let eval_rows = env_split_rows(plan.source_env, row)
+        var output: List[value.Value] = []
+        for item in items {
+          match item {
+            ProjColumn(index) => output += [row[index]],
+            ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+            else => {},
+          }
+        }
+        yield output
+      }
+    } else {
+      for row in rows {
+        let split_rows = env_split_rows(plan.source_env, row)
+        let eval_rows = split_rows + runtime.outer_rows
+        var output: List[value.Value] = []
+        for item in items {
+          match item {
+            ProjColumn(index) => output += [row[index]],
+            ProjFast(expr) => output += [fast_expr.eval(expr, eval_rows, plan.parameters)],
+            else => {},
+          }
+        }
+        yield output
+      }
     }
   }
 }
@@ -8506,17 +8761,11 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
       }
     } else if plan.order_keys.len() == 0 {
       if plan.distinct {
-        let projected = project_rows(filtered, plan, runtime)
+        let projected = fused_projected_rows(plan, runtime, 0, -1, false)
         let unique = sort.distinct(projected, collations, plan.limits)
         yield @take_rows(unique, plan.offset, plan.limit)
       } else {
-        let projected = project_rows(filtered, plan, runtime)
-        if plan.dropped_order {
-          let gated = sort.order_capacity(projected, plan.sort_limit, plan.limits)
-          yield @take_rows(gated, plan.offset, plan.limit)
-        } else {
-          yield @take_rows(projected, plan.offset, plan.limit)
-        }
+        yield @fused_projected_rows(plan, runtime, plan.offset, plan.limit, plan.dropped_order)
       }
     } else {
       let extended = extended_rows(filtered, plan, runtime)
@@ -8565,6 +8814,14 @@ export proc evaluate_over_rows(connection: conn.Connection, expr: ast.Expr, scop
   Ok(out)
 }
 
+proc plan_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?) -> Stream[List[value.Value]] {
+  if plan.compound_members == null and plan.values_rows == null and plan.group == null and plan.windows.len() == 0 and plan.order_keys.len() == 0 and !plan.distinct {
+    let runtime = runtime_of(plan, outer_scopes, outer_rows, working_row)
+    return fused_projected_rows(plan, runtime, plan.offset, plan.limit, plan.dropped_order)
+  }
+  execute_plan(plan, outer_scopes, outer_rows, working_row)
+}
+
 ## Runs one SELECT with enclosing scopes and rows as outer query levels, so a trigger body's NEW and OLD rows are reachable beside its FROM tables.
 export proc run_select_scoped(connection: conn.Connection, select: ast.Select, parameters: List[value.Value], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[conn.Cursor, failure.DbError] {
   let now_ms = time.now()
@@ -8576,7 +8833,7 @@ export proc run_select_scoped(connection: conn.Connection, select: ast.Select, p
   for column in plan.columns {
     names += [column.name]
   }
-  Ok(conn.Cursor(columns: names, rows: execute_plan(plan, outer_scopes, outer_rows, null)))
+  Ok(conn.Cursor(columns: names, rows: plan_rows(plan, outer_scopes, outer_rows, null)))
 }
 
 ## Runs one SELECT over one or more joined tables, views, sqlite_schema, table-valued json_each, no table or VALUES, or a UNION, UNION ALL, INTERSECT or EXCEPT compound and returns its pulled cursor. Column names and number of columns are known before any row is read; the row stream reads one snapshot lazily and is unaffected by later changes.

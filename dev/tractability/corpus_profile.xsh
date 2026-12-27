@@ -90,6 +90,8 @@ proc main() {
   var end = -1
   var slow = 10
   var label_filter = ""
+  var budget_ms = -1
+  var min_executed = 0
   var index = 0
   while index < args.len() {
     if args[index] == "--start" and index + 1 < args.len() {
@@ -100,6 +102,12 @@ proc main() {
       index += 2
     } else if args[index] == "--slow" and index + 1 < args.len() {
       slow = args[index + 1].parse_int() ?? 10
+      index += 2
+    } else if args[index] == "--budget-ms" and index + 1 < args.len() {
+      budget_ms = args[index + 1].parse_int() ?? -1
+      index += 2
+    } else if args[index] == "--min-executed" and index + 1 < args.len() {
+      min_executed = args[index + 1].parse_int() ?? 0
       index += 2
     } else if args[index] == "--label" and index + 1 < args.len() {
       label_filter = args[index + 1]
@@ -113,7 +121,7 @@ proc main() {
     }
   }
   if file_arg == "" {
-    eprint "usage: corpus_profile.xsh FILE [--start N] [--end N] [--slow N] [--label PREFIX]"
+    eprint "usage: corpus_profile.xsh FILE [--start N] [--end N] [--slow N] [--label PREFIX] [--budget-ms N] [--min-executed N]"
     exit 2
   }
   let parsed = sqllogictest.parse_file(fp"{file_arg}")?
@@ -169,7 +177,11 @@ proc main() {
     print f"record={item.index} query={item.query} label={item.label} ms={item.elapsed_ms} rows={item.rows} sql={item.sql}"
     shown += 1
   }
-  print f"corpus_profile file={file_arg} records={records.len()} executed={executed} statements_ms={statements_ms} queries_ms={queries_ms} total_ms={total_ms}"
+  var status = "PASS"
+  if budget_ms >= 0 and total_ms > budget_ms { status = "FAIL" }
+  if executed < min_executed { status = "FAIL" }
+  print f"corpus_profile file={file_arg} records={records.len()} executed={executed} statements_ms={statements_ms} queries_ms={queries_ms} total_ms={total_ms} budget_ms={budget_ms} min_executed={min_executed} status={status}"
+  if status == "FAIL" { exit 1 }
   exit 0
 }
 

@@ -14,9 +14,9 @@ use sqlite
 
 type SqlCell = Union[Int, Float, Str, Bytes]?
 type QueryCase = {sql: Str, ordered: Bool}
-enum ScenarioKind { ScenarioSelect1, ScenarioIndex, ScenarioJoin, ScenarioCorrelated, ScenarioHash, ScenarioRandom }
-type Scenario = {name: Str, budget_ms: Int, ratio_budget: Int, kind: ScenarioKind, queries: List[QueryCase]}
-type RunResult = {elapsed_ms: Int, comparisons: Int, mismatches: Int, reported: Int}
+enum ScenarioKind { ScenarioSelect1, ScenarioIndex, ScenarioJoin, ScenarioCorrelated, ScenarioHash, ScenarioRandom, ScenarioBetween, ScenarioInRows, ScenarioOrder, ScenarioWrite }
+type Scenario = {name: Str, budget_ms: Int, ratio_budget: Int, rounds: Int, kind: ScenarioKind, queries: List[QueryCase]}
+type RunResult = {elapsed_ms: Int, comparisons: Int, mismatches: Int, reported: Int, ops: Int}
 
 pure limits() -> transaction.Limits {
   transaction.Limits(value_bytes: 1000000, sql_bytes: 10000000, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 100000, sort_rows: 1000000)
@@ -233,6 +233,55 @@ proc scenario_setup(kind: ScenarioKind) -> List[Str] {
     }
     return statements + ["INSERT INTO g VALUES" + rows.join(",")]
   }
+  if kind == ScenarioBetween or kind == ScenarioOrder {
+    var statements: List[Str] = ["CREATE TABLE tab0(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)"]
+    var seed = 12345
+    var index = 0
+    var batch: List[Str] = []
+    while index < 100 {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      let col0 = (index * 17 + 5) % 1000
+      let col3 = (index * 31 + 7) % 1000
+      let col1 = f"{index % 100}.{(seed % 999) + 1}"
+      let col2 = f"t{index}"
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      let col4 = f"{(index * 7) % 100}.{(seed % 999) + 1}"
+      let col5 = f"s{index % 23}"
+      if index % 37 == 0 {
+        batch += [f"({index},{col0},NULL,'{col2}',NULL,{col4},'{col5}')"]
+      } else {
+        batch += [f"({index},{col0},{col1},'{col2}',{col3},{col4},'{col5}')"]
+      }
+      index += 1
+    }
+    return statements + ["INSERT INTO tab0 VALUES" + batch.join(",")]
+  }
+  if kind == ScenarioInRows {
+    var statements: List[Str] = ["CREATE TABLE tab0(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)"]
+    var seed = 987654
+    var index = 0
+    var batch: List[Str] = []
+    while index < 1000 {
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      let col0 = (index * 17 + 5) % 10000
+      let col3 = (index * 31 + 7) % 10000
+      let col1 = f"{index % 100}.{(seed % 999) + 1}"
+      let col2 = f"t{index}"
+      seed = (seed * 1103515245 + 12345) % 2147483648
+      let col4 = f"{(index * 7) % 100}.{(seed % 9999) + 1}"
+      let col5 = f"s{index % 23}"
+      if index % 37 == 0 {
+        batch += [f"({index},{col0},NULL,'{col2}',NULL,{col4},'{col5}')"]
+      } else {
+        batch += [f"({index},{col0},{col1},'{col2}',{col3},{col4},'{col5}')"]
+      }
+      index += 1
+    }
+    return statements + ["INSERT INTO tab0 VALUES" + batch.join(",")]
+  }
+  if kind == ScenarioWrite {
+    return write_setup_statements()
+  }
   var statements: List[Str] = [
     "CREATE TABLE tab0(col0 INTEGER, col1 INTEGER, col2 INTEGER)",
     "CREATE TABLE tab1(col0 INTEGER, col1 INTEGER, col2 INTEGER)",
@@ -325,6 +374,29 @@ proc scenario_queries(kind: ScenarioKind) -> List[QueryCase] {
       q("SELECT COUNT(*) FROM (SELECT DISTINCT id FROM g)", true),
       q("SELECT id FROM g WHERE k IN (1, 5, 9, 13, 17) ORDER BY id", true),
       q("SELECT DISTINCT r FROM g ORDER BY r", true)
+    ]
+  }
+  if kind == ScenarioBetween {
+    return [
+      q("SELECT pk FROM tab0 WHERE ((((col1 = 118.65 AND (col3 IS NULL) OR col1 IS NULL OR (((col0 IS NULL)))) OR col3 BETWEEN 228 AND 238 AND col0 > 466 AND (col3 < 723) OR col3 < 165 AND ((col3 < 218) OR col1 IS NULL) OR col0 > 75 AND col3 = 842 OR col0 >= 188 AND col3 IS NULL OR col0 >= 241 OR col4 > 820.75 AND (col1 >= 662.44)))) OR (col3 = 711) OR col1 >= 57.85 OR col3 IN (104,735)", false),
+      q("SELECT pk FROM tab0 WHERE ((((col1 = 118.65 AND (col3 IS NULL) OR col1 IS NULL OR (((col0 IS NULL)))) OR (col3 >= 228 AND col3 <= 238) AND col0 > 466 AND (col3 < 723) OR col3 < 165 AND ((col3 < 218) OR col1 IS NULL) OR col0 > 75 AND col3 = 842 OR col0 >= 188 AND col3 IS NULL OR col0 >= 241 OR col4 > 820.75 AND (col1 >= 662.44)))) OR (col3 = 711) OR col1 >= 57.85 OR col3 IN (104,735)", false),
+      q("SELECT pk FROM tab0 WHERE (((col3 >= 584 AND (col3 < 734)) OR col3 IS NULL) OR ((col3 < 928 AND (((col3 < 260 AND col3 < 629) OR (col4 > 237.90 AND col3 BETWEEN 1 AND 300))) AND col0 >= 10)) OR col3 IN (1, 2, 3) OR col1 IS NULL)", false)
+    ]
+  }
+  if kind == ScenarioInRows {
+    return [
+      q("SELECT pk FROM tab0 WHERE ((col0 > 3798) AND ((((((col0 >= 9889)))) AND (col0 > 8794 AND col1 = 3278.82 AND (((((col0 IS NULL))))) AND col0 > 5075 AND (((col0 > 7302 AND col0 > 4752 AND (col3 > 878 OR col3 IN (5848,4289,6028,5005)) AND col0 > 9523) AND (col3 <= 7845) AND col4 IS NULL AND col0 > 840 AND col0 > 5764))) AND col3 < 6282 AND (((col4 IS NULL OR col3 > 8958 AND col0 < 3212) AND (col0 <= 5000 OR col3 BETWEEN 100 AND 2000)))))) OR col3 = 711 OR col1 >= 57.85 OR col3 IN (104,735,9,20,40)", false),
+      q("SELECT pk FROM tab0 WHERE (((col1 = 118.65 AND (col3 IS NULL)) OR col1 IS NULL OR ((col0 IS NULL))) OR col3 BETWEEN 228 AND 238 AND col0 > 466 AND (col3 < 723) OR col3 < 165 AND ((col3 < 218) OR col1 IS NULL) OR col0 > 75 AND col3 = 842 OR col0 >= 188 AND col3 IS NULL OR col0 >= 241 OR col4 > 820.75 AND (col1 >= 662.44)) OR (col3 = 711) OR col1 >= 57.85 OR col3 IN (104,735)", false),
+      q("SELECT pk FROM tab0 WHERE (((col3 >= 584 AND (col3 < 734)) OR col3 IS NULL) OR ((col3 < 928 AND (((col3 < 260 AND col3 < 629) OR (col4 > 237.90 AND col3 BETWEEN 1 AND 300))) AND col0 >= 10)) OR col3 IN (1, 2, 3) OR col1 IS NULL OR col4 IN (10.5, 200.25, 300.75, 400.5) OR col2 IS NULL)", false)
+    ]
+  }
+  if kind == ScenarioOrder {
+    return [
+      q("SELECT pk FROM tab0 WHERE col1 <= 857.86 ORDER BY 1 DESC", true),
+      q("SELECT pk FROM tab0 WHERE col1 <= 857.86 ORDER BY 1", true),
+      q("SELECT pk FROM tab0 WHERE col3 < 500 OR col1 > 50 ORDER BY pk DESC", true),
+      q("SELECT pk FROM tab0 WHERE col0 > 37 ORDER BY 1 DESC LIMIT 20 OFFSET 3", true),
+      q("SELECT DISTINCT col5 FROM tab0 ORDER BY col5 DESC", true)
     ]
   }
   return [
@@ -429,7 +501,101 @@ proc run_scenario(scenario: Scenario, setup: List[Str], queries: List[QueryCase]
     }
     round += 1
   }
-  Ok(RunResult(elapsed_ms: elapsed_ms, comparisons: comparisons, mismatches: mismatches, reported: reported))
+  Ok(RunResult(elapsed_ms: elapsed_ms, comparisons: comparisons, mismatches: mismatches, reported: reported, ops: comparisons))
+}
+
+proc write_table_batch(count: Int, offset: Int) -> List[Str] {
+  var batch: List[Str] = []
+  var index = 0
+  while index < count {
+    let pk = index + offset
+    let col0 = (index * 17 + 5) % 1000
+    let col3 = (index * 31 + 7) % 1000
+    let col1 = f"{index % 100}.{(index * 37 % 999) + 1}"
+    let col4 = f"{(index * 7) % 100}.{(index * 53 % 999) + 1}"
+    batch += [f"({pk},{col0},{col1},'t{pk}',{col3},{col4},'s{index % 23}')"]
+    index += 1
+  }
+  batch
+}
+
+proc write_setup_statements() -> List[Str] {
+  var statements: List[Str] = ["CREATE TABLE tab0(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)"]
+  statements += ["INSERT INTO tab0 VALUES" + write_table_batch(100, 0).join(",")]
+  var t = 1
+  while t <= 2 {
+    statements += [f"CREATE TABLE tab{t}(pk INTEGER PRIMARY KEY, col0 INTEGER, col1 FLOAT, col2 TEXT, col3 INTEGER, col4 FLOAT, col5 TEXT)"]
+    statements += [f"CREATE INDEX idx_tab{t}_0 ON tab{t} (col0)"]
+    statements += [f"CREATE INDEX idx_tab{t}_1 ON tab{t} (col1)"]
+    statements += [f"CREATE INDEX idx_tab{t}_3 ON tab{t} (col3)"]
+    statements += [f"CREATE INDEX idx_tab{t}_4 ON tab{t} (col4)"]
+    t += 1
+  }
+  statements
+}
+
+proc write_bench_sqls() -> List[Str] {
+  var statements: List[Str] = []
+  let batch = write_table_batch(60, 1000)
+  var index = 0
+  while index < batch.len() {
+    statements += ["INSERT INTO tab1 VALUES" + batch[index]]
+    index += 1
+  }
+  statements += ["INSERT INTO tab2 SELECT * FROM tab0"]
+  statements
+}
+
+proc run_write_scenario(rounds: Int) -> Result[RunResult] {
+  var elapsed_ms = -1
+  var comparisons = 0
+  var mismatches = 0
+  var reported = 0
+  var ops = 0
+  let writes = write_bench_sqls()
+  let checks = ["SELECT COUNT(*), SUM(col0), SUM(col3) FROM tab1", "SELECT COUNT(*), SUM(col0), SUM(col3) FROM tab2"]
+  var round = 0
+  while round < rounds {
+    let setup = write_setup_statements()
+    var connection = engine.open_memory(conn.OpenCreate, limits())?
+    for statement in setup {
+      connection = exec_one(connection, statement)?
+    }
+    let oracle = sqlite.memory()?
+    for statement in setup {
+      let _ = oracle.execute(statement)?
+    }
+    let started = now_ns()
+    for statement in writes {
+      connection = exec_one(connection, statement)?
+    }
+    let round_ms = (now_ns() - started) / 1000000
+    if elapsed_ms < 0 or round_ms < elapsed_ms { elapsed_ms = round_ms }
+    ops = writes.len()
+    for statement in writes {
+      let _ = oracle.execute(statement)?
+    }
+    for sql in checks {
+      let native_rows = query_native(connection, sql)?
+      let oracle_result = oracle.query(sql, [])?
+      var expected: List[List[value.Value]] = []
+      for row in oracle_result.rows {
+        var values: List[value.Value] = []
+        for cell in row { values += [cell_to_value(cell)] }
+        expected += [values]
+      }
+      comparisons += 1
+      if !outcomes_match(native_rows, expected, true) {
+        mismatches += 1
+        if reported < 4 {
+          reported += 1
+          eprint f"MISMATCH write sql={sql}"
+        }
+      }
+    }
+    round += 1
+  }
+  Ok(RunResult(elapsed_ms: elapsed_ms, comparisons: comparisons, mismatches: mismatches, reported: reported, ops: ops))
 }
 
 proc parse_scenario_kind(text: Str) -> Result[ScenarioKind, Str] {
@@ -439,17 +605,21 @@ proc parse_scenario_kind(text: Str) -> Result[ScenarioKind, Str] {
   if text == "correlated" { return Ok(ScenarioCorrelated) }
   if text == "hash" { return Ok(ScenarioHash) }
   if text == "random" { return Ok(ScenarioRandom) }
+  if text == "between" { return Ok(ScenarioBetween) }
+  if text == "inrows" { return Ok(ScenarioInRows) }
+  if text == "order" { return Ok(ScenarioOrder) }
+  if text == "write" { return Ok(ScenarioWrite) }
   Err("profile: unknown scenario kind: " + text)
 }
 
 proc main() {
   var selector: ScenarioKind? = null
-  var rounds = 3
+  var rounds: Int? = null
   var index = 0
   while index < args.len() {
     if args[index] == "--rounds" and index + 1 < args.len() {
-      rounds = args[index + 1].parse_int() ?? 3
-      if rounds < 1 { rounds = 1 }
+      let parsed_rounds = args[index + 1].parse_int() ?? 3
+      rounds = if parsed_rounds < 1 { 1 } else { parsed_rounds }
       index += 2
     } else if args[index] == "--kind" and index + 1 < args.len() {
       let parsed_kind = parse_scenario_kind(args[index + 1])
@@ -467,24 +637,35 @@ proc main() {
     }
   }
   let scenarios = [
-    Scenario(name: "select1_30", budget_ms: 15000, ratio_budget: 25, kind: ScenarioSelect1, queries: []),
-    Scenario(name: "index_60", budget_ms: 45000, ratio_budget: 60, kind: ScenarioIndex, queries: []),
-    Scenario(name: "join_12x4", budget_ms: 15000, ratio_budget: 20, kind: ScenarioJoin, queries: []),
-    Scenario(name: "correlated_100", budget_ms: 20000, ratio_budget: 30, kind: ScenarioCorrelated, queries: []),
-    Scenario(name: "hash_1000", budget_ms: 12000, ratio_budget: 80, kind: ScenarioHash, queries: []),
-    Scenario(name: "random_small", budget_ms: 5000, ratio_budget: 20, kind: ScenarioRandom, queries: [])
+    Scenario(name: "select1_30", budget_ms: 15000, ratio_budget: 25, rounds: 3, kind: ScenarioSelect1, queries: []),
+    Scenario(name: "index_60", budget_ms: 45000, ratio_budget: 60, rounds: 3, kind: ScenarioIndex, queries: []),
+    Scenario(name: "join_12x4", budget_ms: 15000, ratio_budget: 20, rounds: 3, kind: ScenarioJoin, queries: []),
+    Scenario(name: "correlated_100", budget_ms: 20000, ratio_budget: 30, rounds: 3, kind: ScenarioCorrelated, queries: []),
+    Scenario(name: "hash_1000", budget_ms: 12000, ratio_budget: 80, rounds: 3, kind: ScenarioHash, queries: []),
+    Scenario(name: "random_small", budget_ms: 5000, ratio_budget: 20, rounds: 3, kind: ScenarioRandom, queries: []),
+    Scenario(name: "between_100", budget_ms: 30000, ratio_budget: 50, rounds: 2, kind: ScenarioBetween, queries: []),
+    Scenario(name: "in_rows_1000", budget_ms: 60000, ratio_budget: 90, rounds: 1, kind: ScenarioInRows, queries: []),
+    Scenario(name: "order_100", budget_ms: 30000, ratio_budget: 50, rounds: 2, kind: ScenarioOrder, queries: []),
+    Scenario(name: "write_160", budget_ms: 120000, ratio_budget: 120, rounds: 1, kind: ScenarioWrite, queries: [])
   ]
+  let nominal_calibration_ms = 300
   let calib_ms = calibration_ms()
-  print f"profile calibration_ms={calib_ms} calibration_rounds=500000"
+  print f"profile calibration_ms={calib_ms} nominal_calibration_ms={nominal_calibration_ms} calibration_rounds=500000"
   var failed = 0
   var total_ms = 0
   for scenario in scenarios {
     let chosen = selector
     if chosen != null and scenario.kind != (chosen ?? ScenarioSelect1) { continue }
-    let setup = scenario_setup(scenario.kind)
-    let queries = scenario_queries(scenario.kind)
-    eprint f"scenario {scenario.name} start queries={queries.len()}"
-    let attempt = run_scenario(scenario, setup, queries, rounds)
+    let effective_rounds = rounds ?? scenario.rounds
+    let attempt = if scenario.kind == ScenarioWrite {
+      eprint f"scenario {scenario.name} start ops={write_bench_sqls().len()}"
+      run_write_scenario(effective_rounds)
+    } else {
+      let setup = scenario_setup(scenario.kind)
+      let queries = scenario_queries(scenario.kind)
+      eprint f"scenario {scenario.name} start queries={queries.len()}"
+      run_scenario(scenario, setup, queries, effective_rounds)
+    }
     let after_calib = calibration_ms()
     let scenario_calib = if after_calib > calib_ms { after_calib } else { calib_ms }
     match attempt {
@@ -492,11 +673,16 @@ proc main() {
         total_ms += result.elapsed_ms
         let ratio = result.elapsed_ms / scenario_calib
         let ratio_ok = result.elapsed_ms <= scenario.ratio_budget * scenario_calib
-        let budget_ok = result.elapsed_ms <= scenario.budget_ms
+        let budget_ms = if scenario_calib > nominal_calibration_ms {
+          scenario.budget_ms * scenario_calib / nominal_calibration_ms
+        } else {
+          scenario.budget_ms
+        }
+        let budget_ok = result.elapsed_ms <= budget_ms
         let clean = result.mismatches == 0
         let status = if ratio_ok and budget_ok and clean { "PASS" } else { "FAIL" }
         if status != "PASS" { failed += 1 }
-        print f"scenario {scenario.name} queries={result.comparisons} mismatches={result.mismatches} elapsed_ms={result.elapsed_ms} ratio={ratio} ratio_budget={scenario.ratio_budget} budget_ms={scenario.budget_ms} calibration_ms={scenario_calib} status={status}"
+        print f"scenario {scenario.name} queries={result.comparisons} ops={result.ops} mismatches={result.mismatches} elapsed_ms={result.elapsed_ms} ratio={ratio} ratio_budget={scenario.ratio_budget} budget_ms={budget_ms} nominal_budget_ms={scenario.budget_ms} calibration_ms={scenario_calib} status={status}"
       },
       Err(error) => {
         failed += 1
