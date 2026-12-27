@@ -24,12 +24,12 @@ slt:evidence/in1	214	214
 slt:evidence/in2	53	53
 slt:evidence/slt_lang_aggfunc	80	80
 slt:evidence/slt_lang_createtrigger	26	26
-slt:evidence/slt_lang_createview	19	23
+slt:evidence/slt_lang_createview	23	23
 slt:evidence/slt_lang_dropindex	8	8
 slt:evidence/slt_lang_droptable	12	12
 slt:evidence/slt_lang_droptrigger	12	12
 slt:evidence/slt_lang_dropview	13	13
-slt:evidence/slt_lang_reindex	6	7
+slt:evidence/slt_lang_reindex	7	7
 slt:evidence/slt_lang_replace	14	14
 slt:evidence/slt_lang_update	27	27
 slt:index/random/1000/slt_good_2	1027	1027
