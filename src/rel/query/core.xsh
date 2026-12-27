@@ -6124,8 +6124,12 @@ pure select_local_only(select: ast.Select, schema: schema.Schema) -> Bool {
   }
   if table_opt == null { return false }
   let table = table_opt ?? schema.Table(name: "", root_page: 0, columns: [], body: ast.TableBody(columns: [], keys: [], checks: [], foreign_keys: [], strict: false, without_rowid: false), rowid_alias: null, indexes: [], sql: "")
-  var source_names: List[Str] = [ascii_fold(source.table.name)]
-  if source.alias != null { source_names += [ascii_fold(source.alias ?? "")] }
+  var source_names: List[Str] = []
+  if source.alias != null {
+    source_names += [ascii_fold(source.alias ?? "")] 
+  } else {
+    source_names += [ascii_fold(source.table.name)]
+  }
   for column in core.columns {
     match column {
       ast.Output(entry) => {
