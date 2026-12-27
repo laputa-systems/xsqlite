@@ -29,8 +29,8 @@ export enum FExpr {
   FCast(FExpr, Bytes, value.Affinity),
 }
 
-type EvMeta = {affinity: value.Affinity, collation: Str?, explicit: Bool}
 type FoundColumn = {depth: Int, position: Int, column: relation.ScopeColumn}
+type CompiledNode = {expr: FExpr, syn: Str?, truth: Int?}
 
 pure ascii_fold(text: Str) -> Str {
   bytes.from_text(text).lower().utf8() ?? text
@@ -52,8 +52,7 @@ pure ident_eq(left: Str, right: Str) -> Bool {
 }
 
 pure is_rowid_name(name: Str) -> Bool {
-  let folded = ascii_fold(name)
-  folded == "rowid" or folded == "_rowid_" or folded == "oid"
+  ident_eq(name, "rowid") or ident_eq(name, "_rowid_") or ident_eq(name, "oid")
 }
 
 pure collation_name(kind: value.Collation) -> Str {
@@ -107,71 +106,123 @@ pure truth_value(truth: value.Truth) -> value.Value {
   }
 }
 
-pure comparison_operator(op: ast.BinaryOp) -> value_compare.Comparison {
-  match op {
-    ast.Less => value_compare.Less,
-    ast.LessEqual => value_compare.LessEqual,
-    ast.Greater => value_compare.Greater,
-    ast.GreaterEqual => value_compare.GreaterEqual,
-    ast.NotEqual => value_compare.NotEqual,
-    else => value_compare.Equal,
+pure first_syn(first: Str?, second: Str?) -> Str? {
+  if first != null { return first }
+  second
+}
+
+pure truth_for_op(op: ast.BinaryOp, order: Int) -> value.Truth {
+  let holds = match op {
+    ast.Less => order < 0,
+    ast.LessEqual => order <= 0,
+    ast.Greater => order > 0,
+    ast.GreaterEqual => order >= 0,
+    ast.NotEqual => order != 0,
+    else => order == 0,
+  }
+  if holds { value.IsTrue } else { value.IsFalse }
+}
+
+pure is_text_value(item: value.Value) -> Bool {
+  match item {
+    value.SqlText(_) => true,
+    else => false,
   }
 }
 
-pure syntactic_collation(expr: ast.Expr) -> Str? {
-  match expr {
-    ast.Collate(_, name) => name,
-    ast.Cast(inner, _) => syntactic_collation(inner),
-    ast.Unary(_, inner) => syntactic_collation(inner),
-    ast.Binary(_, left, right) => {
-      let left_name = syntactic_collation(left)
-      if left_name != null { return left_name }
-      syntactic_collation(right)
-    },
-    ast.Between(range) => {
-      let first = syntactic_collation(range.subject)
-      if first != null { return first }
-      let second = syntactic_collation(range.low)
-      if second != null { return second }
-      syntactic_collation(range.high)
-    },
-    ast.In(test) => {
-      let subject_name = syntactic_collation(test.subject)
-      if subject_name != null { return subject_name }
-      match test.source {
-        ast.InList(items) => {
-          for item in items {
-            let name = syntactic_collation(item)
-            if name != null { return name }
-          }
-          null
-        },
-        else => null,
+pure needs_affinity_pair(affinity_kind: value.Affinity, left: value.Value, right: value.Value) -> Bool {
+  match affinity_kind {
+    value.NumericAffinity => if is_text_value(left) or is_text_value(right) { true } else { false },
+    value.IntegerAffinity => if is_text_value(left) or is_text_value(right) { true } else { false },
+    value.RealAffinity => if is_text_value(left) or is_text_value(right) { true } else { false },
+    value.TextAffinity => {
+      let left_text = is_text_value(left)
+      let right_text = is_text_value(right)
+      if left_text or right_text {
+        !(left_text and right_text)
+      } else {
+        false
       }
     },
-    ast.Case(node) => {
-      if node.subject != null {
-        let subject_name = syntactic_collation(node.subject ?? ast.Literal(value.SqlNull))
-        if subject_name != null { return subject_name }
-      }
-      for arm in node.arms {
-        let condition_name = syntactic_collation(arm.condition)
-        if condition_name != null { return condition_name }
-        let result_name = syntactic_collation(arm.result)
-        if result_name != null { return result_name }
-      }
-      if node.otherwise != null { return syntactic_collation(node.otherwise ?? ast.Literal(value.SqlNull)) }
-      null
-    },
-    ast.Function(call) => {
-      for arg in call.args {
-        let name = syntactic_collation(arg)
-        if name != null { return name }
-      }
-      null
-    },
-    else => null,
+    else => false,
   }
+}
+
+pure compare_order(left: value.Value, right: value.Value, collation: value.Collation) -> Int {
+  match left {
+    value.SqlInt(li) => match right {
+      value.SqlInt(ri) => if li < ri { -1 } else if li > ri { 1 } else { 0 },
+      value.SqlReal(_) => value_compare.compare_values(left, right, collation),
+      else => -1,
+    },
+    value.SqlReal(lr) => match right {
+      value.SqlInt(_) => value_compare.compare_values(left, right, collation),
+      value.SqlReal(rr) => if lr < rr { -1 } else if lr > rr { 1 } else { 0 },
+      else => -1,
+    },
+    value.SqlText(ld) => match right {
+      value.SqlText(rd) => value_compare.collate(collation, ld, rd),
+      else => 1,
+    },
+    value.SqlNull => match right {
+      value.SqlNull => 0,
+      else => -1,
+    },
+    value.SqlBlob(_) => value_compare.compare_values(left, right, collation),
+  }
+}
+
+pure compare_truth_raw(op: ast.BinaryOp, left: value.Value, right: value.Value, collation: value.Collation) -> value.Truth {
+  match left {
+    value.SqlNull => return value.IsUnknown,
+    value.SqlReal(real_value) => if number.real_is_nan(real_value) { return value.IsUnknown },
+    else => {},
+  }
+  match right {
+    value.SqlNull => return value.IsUnknown,
+    value.SqlReal(real_value) => if number.real_is_nan(real_value) { return value.IsUnknown },
+    else => {},
+  }
+  truth_for_op(op, compare_order(left, right, collation))
+}
+
+pure compare_truth_fast(affinity_kind: value.Affinity, op: ast.BinaryOp, left_in: value.Value, right_in: value.Value, collation: value.Collation) -> value.Truth {
+  if needs_affinity_pair(affinity_kind, left_in, right_in) {
+    let pair = value_affinity.comparison_pair(affinity_kind, left_in, right_in)
+    return compare_truth_raw(op, pair.left, pair.right, collation)
+  }
+  compare_truth_raw(op, left_in, right_in, collation)
+}
+
+pure is_equal_raw(left_in: value.Value, right_in: value.Value, collation: value.Collation) -> Bool {
+  let left = match left_in {
+    value.SqlReal(real_value) => if number.real_is_nan(real_value) { value.SqlNull } else { left_in },
+    else => left_in,
+  }
+  let right = match right_in {
+    value.SqlReal(real_value) => if number.real_is_nan(real_value) { value.SqlNull } else { right_in },
+    else => right_in,
+  }
+  match left {
+    value.SqlNull => return match right {
+      value.SqlNull => true,
+      else => false,
+    },
+    else => {},
+  }
+  match right {
+    value.SqlNull => return false,
+    else => {},
+  }
+  compare_order(left, right, collation) == 0
+}
+
+pure is_equal_fast(affinity_kind: value.Affinity, left_in: value.Value, right_in: value.Value, collation: value.Collation) -> Bool {
+  if needs_affinity_pair(affinity_kind, left_in, right_in) {
+    let pair = value_affinity.comparison_pair(affinity_kind, left_in, right_in)
+    return is_equal_raw(pair.left, pair.right, collation)
+  }
+  is_equal_raw(left_in, right_in, collation)
 }
 
 pure constant_literal_leaf(expr: ast.Expr) -> Bool {
@@ -211,31 +262,6 @@ pure always_truth(expr: ast.Expr) -> Int? {
       else => null,
     },
     else => null,
-  }
-}
-
-pure simplify_pair(is_and: Bool, left: ast.Expr, right: ast.Expr) -> ast.Expr {
-  let left_truth = always_truth(left)
-  let right_truth = always_truth(right)
-  if left_truth == 1 or right_truth == 0 {
-    if is_and { right } else { left }
-  } else if right_truth == 1 or left_truth == 0 {
-    if is_and { left } else { right }
-  } else if is_and {
-    ast.Binary(ast.LogicalAnd, left, right)
-  } else {
-    ast.Binary(ast.LogicalOr, left, right)
-  }
-}
-
-pure simplify_and_or(expr: ast.Expr) -> ast.Expr {
-  match expr {
-    ast.Binary(op, left, right) => match op {
-      ast.LogicalAnd => simplify_pair(true, simplify_and_or(left), simplify_and_or(right)),
-      ast.LogicalOr => simplify_pair(false, simplify_and_or(left), simplify_and_or(right)),
-      else => expr,
-    },
-    else => expr,
   }
 }
 
@@ -340,11 +366,14 @@ pure find_column(reference: ast.ColumnRef, scopes: List[relation.Scope]) -> Foun
   if reference.schema != null {
     if !ident_eq(reference.schema ?? "", "main") { return null }
   }
+  let allow_rowid_name = is_rowid_name(reference.name)
   var depth = 0
   while depth < scopes.len() {
     let scope = scopes[depth]
-    var real_matches: List[Int] = []
-    var rowid_matches: List[Int] = []
+    var real_index = -1
+    var real_count = 0
+    var rowid_index = -1
+    var rowid_count = 0
     var index = 0
     while index < scope.columns.len() {
       let column = scope.columns[index]
@@ -358,43 +387,47 @@ pure find_column(reference: ast.ColumnRef, scopes: List[relation.Scope]) -> Foun
       }
       if qualified {
         if column.rowid {
-          if is_rowid_name(reference.name) or ident_eq(column.name, reference.name) { rowid_matches += [index] }
+          if allow_rowid_name or ident_eq(column.name, reference.name) {
+            rowid_count += 1
+            rowid_index = index
+          }
         } else if ident_eq(column.name, reference.name) {
-          real_matches += [index]
+          real_count += 1
+          real_index = index
         }
       }
       index += 1
     }
-    if real_matches.len() == 1 {
-      let position = real_matches[0]
-      let found: FoundColumn? = FoundColumn(depth: depth, position: position, column: scope.columns[position])
+    if real_count == 1 {
+      let found: FoundColumn? = FoundColumn(depth: depth, position: real_index, column: scope.columns[real_index])
       return found
     }
-    if real_matches.len() > 1 { return null }
-    if rowid_matches.len() == 1 {
-      let position = rowid_matches[0]
-      let found: FoundColumn? = FoundColumn(depth: depth, position: position, column: scope.columns[position])
+    if real_count > 1 { return null }
+    if rowid_count == 1 {
+      let found: FoundColumn? = FoundColumn(depth: depth, position: rowid_index, column: scope.columns[rowid_index])
       return found
     }
-    if rowid_matches.len() > 1 { return null }
+    if rowid_count > 1 { return null }
     depth += 1
   }
   null
 }
 
-pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
+pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> CompiledNode? {
   match expr {
-    ast.Literal(item) => FLiteral(item),
-    ast.Boolean(flag) => FBoolean(flag),
-    ast.Parameter(index) => FParameter(index),
+    ast.Literal(item) => CompiledNode(expr: FLiteral(item), syn: null, truth: always_truth(expr)),
+    ast.Boolean(flag) => CompiledNode(expr: FBoolean(flag), syn: null, truth: always_truth(expr)),
+    ast.Parameter(index) => CompiledNode(expr: FParameter(index), syn: null, truth: null),
     ast.Column(reference) => {
       let found = find_column(reference, scopes)
       if found != null {
         let info = found ?? FoundColumn(depth: 0, position: 0, column: relation.ScopeColumn(source: null, name: "", affinity: value.NoAffinity, collation: value.Binary, hidden: false, rowid: true))
         let collation_text: Str? = if info.column.rowid { null } else { collation_name(info.column.collation) }
-        FColumn(info.depth, info.position, info.column.affinity, collation_text)
+        let out: CompiledNode? = CompiledNode(expr: FColumn(info.depth, info.position, info.column.affinity, collation_text), syn: null, truth: null)
+        out
       } else if reference.double_quoted and reference.table == null and reference.schema == null {
-        FLiteral(value.SqlText(bytes.from_text(reference.name)))
+        let out: CompiledNode? = CompiledNode(expr: FLiteral(value.SqlText(bytes.from_text(reference.name))), syn: null, truth: null)
+        out
       } else {
         null
       }
@@ -402,32 +435,39 @@ pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
     ast.Cast(inner, declared) => {
       let child = compile_node(inner, scopes)
       if child == null { return null }
+      let c = child ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
       let declared_bytes = bytes.from_text(declared)
       let target = value_affinity.affinity_from_declared_type(declared_bytes)
-      FCast(child ?? FLiteral(value.SqlNull), declared_bytes, target)
+      let out: CompiledNode? = CompiledNode(expr: FCast(c.expr, declared_bytes, target), syn: c.syn, truth: always_truth(expr))
+      out
     },
     ast.Collate(inner, name) => {
       let parsed = parse_collation_opt(name)
       if parsed == null { return null }
       let child = compile_node(inner, scopes)
       if child == null { return null }
-      FCollate(child ?? FLiteral(value.SqlNull), name)
+      let c = child ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+      let out: CompiledNode? = CompiledNode(expr: FCollate(c.expr, name), syn: name, truth: always_truth(expr))
+      out
     },
     ast.Unary(op, inner) => {
       let child = compile_node(inner, scopes)
       if child == null { return null }
-      let inner_expr = child ?? FLiteral(value.SqlNull)
+      let c = child ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+      let inner_expr = c.expr
       let inner_explicit = explicit_of(inner_expr)
       let inner_coll = collation_of(inner_expr)
-      match op {
+      let built = match op {
         ast.Identity => FUnary(op, inner_expr, inner_coll, inner_explicit),
         else => {
           let meta: Str? = if inner_explicit { inner_coll } else { null }
           FUnary(op, inner_expr, meta, meta != null)
         },
       }
+      let out: CompiledNode? = CompiledNode(expr: built, syn: c.syn, truth: always_truth(expr))
+      out
     },
-    ast.Binary(op, left, right) => compile_binary(op, left, right, scopes),
+    ast.Binary(op, left, right) => compile_binary(op, left, right, scopes, expr),
     ast.Between(range) => {
       let subject = compile_node(range.subject, scopes)
       if subject == null { return null }
@@ -435,36 +475,47 @@ pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
       if low == null { return null }
       let high = compile_node(range.high, scopes)
       if high == null { return null }
-      let s = subject ?? FLiteral(value.SqlNull)
-      let l = low ?? FLiteral(value.SqlNull)
-      let h = high ?? FLiteral(value.SqlNull)
-      let low_coll = resolve_compare_meta(s, l)
+      let s = subject ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+      let l = low ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+      let h = high ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+      let low_coll = resolve_compare_meta(s.expr, l.expr)
       if low_coll == null { return null }
-      let high_coll = resolve_compare_meta(s, h)
+      let high_coll = resolve_compare_meta(s.expr, h.expr)
       if high_coll == null { return null }
-      let meta = syntactic_collation(expr)
-      FBetween(s, l, h, range.negated, compare_affinity(affinity_of(s), affinity_of(l)), compare_affinity(affinity_of(s), affinity_of(h)), low_coll ?? value.Binary, high_coll ?? value.Binary, meta, meta != null)
+      let meta = first_syn(s.syn, first_syn(l.syn, h.syn))
+      let out: CompiledNode? = CompiledNode(expr: FBetween(s.expr, l.expr, h.expr, range.negated, compare_affinity(affinity_of(s.expr), affinity_of(l.expr)), compare_affinity(affinity_of(s.expr), affinity_of(h.expr)), low_coll ?? value.Binary, high_coll ?? value.Binary, meta, meta != null), syn: meta, truth: always_truth(expr))
+      out
     },
     ast.In(test) => match test.source {
       ast.InList(items) => {
         if is_row_value(test.subject) { return null }
         let subject = compile_node(test.subject, scopes)
         if subject == null { return null }
-        let s = subject ?? FLiteral(value.SqlNull)
+        let s = subject ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
         var compiled_items: List[FExpr] = []
+        var syn: Str? = s.syn
         for item in items {
           let compiled = compile_node(item, scopes)
           if compiled == null { return null }
-          compiled_items += [compiled ?? FLiteral(value.SqlNull)]
+          let item_node = compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+          if syn == null and item_node.syn != null { syn = item_node.syn }
+          compiled_items += [item_node.expr]
         }
         if compiled_items.len() == 0 {
-          if test.negated { FLiteral(value.SqlInt(1)) } else { FLiteral(value.SqlInt(0)) }
+          if test.negated {
+            let out: CompiledNode? = CompiledNode(expr: FLiteral(value.SqlInt(1)), syn: syn, truth: always_truth(expr))
+            out
+          } else {
+            let out: CompiledNode? = CompiledNode(expr: FLiteral(value.SqlInt(0)), syn: syn, truth: always_truth(expr))
+            out
+          }
         } else {
-          let meta = syntactic_collation(expr)
-          let subject_coll = collation_of(s)
+          let meta = syn
+          let subject_coll = collation_of(s.expr)
           let collation_kind: value.Collation? = if subject_coll != null { parse_collation_opt(subject_coll ?? "") } else { let out: value.Collation? = value.Binary; out }
           if collation_kind == null { return null }
-          FInList(s, compiled_items, test.negated, affinity_of(s), collation_kind ?? value.Binary, meta, meta != null)
+          let out: CompiledNode? = CompiledNode(expr: FInList(s.expr, compiled_items, test.negated, affinity_of(s.expr), collation_kind ?? value.Binary, meta, meta != null), syn: meta, truth: always_truth(expr))
+          out
         }
       },
       else => null,
@@ -472,11 +523,14 @@ pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
     ast.Case(node) => {
       var has_subject = false
       var subject_expr: FExpr? = null
+      var syn: Str? = null
       if node.subject != null {
         let subject_compiled = compile_node(node.subject ?? ast.Literal(value.SqlNull), scopes)
         if subject_compiled == null { return null }
+        let s = subject_compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
         has_subject = true
-        subject_expr = subject_compiled
+        subject_expr = s.expr
+        if s.syn != null { syn = s.syn }
       }
       var conditions: List[FExpr] = []
       var results: List[FExpr] = []
@@ -485,139 +539,155 @@ pure compile_node(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
         if cond_compiled == null { return null }
         let result_compiled = compile_node(arm.result, scopes)
         if result_compiled == null { return null }
+        let cn = cond_compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+        let rn = result_compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+        if syn == null and cn.syn != null { syn = cn.syn }
+        if syn == null and rn.syn != null { syn = rn.syn }
         if has_subject {
           let subject_opt = subject_expr
           if subject_opt == null { return null }
           let subject = subject_opt
-          let cond = cond_compiled
+          let cond = cn.expr
           let collation_kind = resolve_compare_meta(subject, cond)
           if collation_kind == null { return null }
           let meta_cmp = explicit_of_pair(subject, cond)
           conditions += [FCompare(ast.Equal, subject, cond, compare_affinity(affinity_of(subject), affinity_of(cond)), collation_kind ?? value.Binary, meta_cmp, meta_cmp != null)]
         } else {
-          conditions += [cond_compiled]
+          conditions += [cn.expr]
         }
-        results += [result_compiled]
+        results += [rn.expr]
       }
       var has_otherwise = false
       var otherwise_expr = FLiteral(value.SqlNull)
       if node.otherwise != null {
         let otherwise_compiled = compile_node(node.otherwise ?? ast.Literal(value.SqlNull), scopes)
         if otherwise_compiled == null { return null }
+        let on = otherwise_compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+        if syn == null and on.syn != null { syn = on.syn }
         has_otherwise = true
-        otherwise_expr = otherwise_compiled
+        otherwise_expr = on.expr
       }
-      let meta = syntactic_collation(expr)
-      FCase(has_subject, conditions, results, has_otherwise, otherwise_expr, meta, meta != null)
+      let meta = syn
+      let out: CompiledNode? = CompiledNode(expr: FCase(has_subject, conditions, results, has_otherwise, otherwise_expr, meta, meta != null), syn: meta, truth: always_truth(expr))
+      out
     },
     else => null,
   }
 }
 
-pure compile_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
+pure compile_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr) -> CompiledNode? {
   match op {
-    ast.LogicalAnd => compile_logical(true, left, right, scopes),
-    ast.LogicalOr => compile_logical(false, left, right, scopes),
-    ast.Is => compile_is(false, left, right, scopes),
-    ast.IsNot => compile_is(true, left, right, scopes),
-    ast.Less => compile_comparison(op, left, right, scopes),
-    ast.LessEqual => compile_comparison(op, left, right, scopes),
-    ast.Greater => compile_comparison(op, left, right, scopes),
-    ast.GreaterEqual => compile_comparison(op, left, right, scopes),
-    ast.Equal => compile_comparison(op, left, right, scopes),
-    ast.NotEqual => compile_comparison(op, left, right, scopes),
+    ast.LogicalAnd => compile_logical_binary(true, left, right, scopes, original),
+    ast.LogicalOr => compile_logical_binary(false, left, right, scopes, original),
+    ast.Is => compile_is_binary(false, left, right, scopes, original),
+    ast.IsNot => compile_is_binary(true, left, right, scopes, original),
+    ast.Less => compile_comparison_binary(op, left, right, scopes, original),
+    ast.LessEqual => compile_comparison_binary(op, left, right, scopes, original),
+    ast.Greater => compile_comparison_binary(op, left, right, scopes, original),
+    ast.GreaterEqual => compile_comparison_binary(op, left, right, scopes, original),
+    ast.Equal => compile_comparison_binary(op, left, right, scopes, original),
+    ast.NotEqual => compile_comparison_binary(op, left, right, scopes, original),
     ast.JsonExtract => null,
     ast.JsonExtractText => null,
-    else => compile_arithmetic(op, left, right, scopes),
+    else => compile_arithmetic_binary(op, left, right, scopes, original),
   }
 }
 
-pure compile_logical(is_and: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
-  let original = if is_and { ast.Binary(ast.LogicalAnd, left, right) } else { ast.Binary(ast.LogicalOr, left, right) }
-  let meta = syntactic_collation(original)
-  let simplified = simplify_and_or(original)
-  match simplified {
-    ast.Binary(op, left2, right2) => match op {
-      ast.LogicalAnd => {
-        let l = compile_node(left2, scopes)
-        if l == null { return null }
-        let r = compile_node(right2, scopes)
-        if r == null { return null }
-        FLogical(l ?? FLiteral(value.SqlNull), r ?? FLiteral(value.SqlNull), true, meta, meta != null)
-      },
-      ast.LogicalOr => {
-        let l = compile_node(left2, scopes)
-        if l == null { return null }
-        let r = compile_node(right2, scopes)
-        if r == null { return null }
-        FLogical(l ?? FLiteral(value.SqlNull), r ?? FLiteral(value.SqlNull), false, meta, meta != null)
-      },
-      else => {
-        let child = compile_node(simplified, scopes)
-        if child == null { return null }
-        FBoolOf(child ?? FLiteral(value.SqlNull), meta, meta != null)
-      },
-    },
-    else => {
-      let child = compile_node(simplified, scopes)
-      if child == null { return null }
-      FBoolOf(child ?? FLiteral(value.SqlNull), meta, meta != null)
-    },
+pure compile_logical_binary(is_and: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr) -> CompiledNode? {
+  let l = compile_node(left, scopes)
+  if l == null { return null }
+  let r = compile_node(right, scopes)
+  if r == null { return null }
+  let ln = l ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let rn = r ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let meta = first_syn(ln.syn, rn.syn)
+  let left_truth = ln.truth
+  let right_truth = rn.truth
+  var folded = false
+  var chosen = ln
+  if left_truth == 1 or right_truth == 0 {
+    folded = true
+    if !is_and { chosen = ln } else { chosen = rn }
+  } else if right_truth == 1 or left_truth == 0 {
+    folded = true
+    if is_and { chosen = ln } else { chosen = rn }
   }
+  if !folded {
+    let out: CompiledNode? = CompiledNode(expr: FLogical(ln.expr, rn.expr, is_and, meta, meta != null), syn: meta, truth: null)
+    return out
+  }
+  let chosen_expr = chosen.expr
+  let built = match chosen_expr {
+    FLogical(cl, cr, cflag, _, _) => FLogical(cl, cr, cflag, meta, meta != null),
+    else => FBoolOf(chosen_expr, meta, meta != null),
+  }
+  let out: CompiledNode? = CompiledNode(expr: built, syn: meta, truth: chosen.truth)
+  out
 }
 
-pure compile_comparison(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
+pure compile_comparison_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr) -> CompiledNode? {
   if is_row_value(left) or is_row_value(right) { return null }
   let l = compile_node(left, scopes)
   if l == null { return null }
   let r = compile_node(right, scopes)
   if r == null { return null }
-  let left_expr = l ?? FLiteral(value.SqlNull)
-  let right_expr = r ?? FLiteral(value.SqlNull)
-  let collation_kind = resolve_compare_meta(left_expr, right_expr)
+  let ln = l ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let rn = r ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let collation_kind = resolve_compare_meta(ln.expr, rn.expr)
   if collation_kind == null { return null }
-  let meta = explicit_of_pair(left_expr, right_expr)
-  FCompare(op, left_expr, right_expr, compare_affinity(affinity_of(left_expr), affinity_of(right_expr)), collation_kind ?? value.Binary, meta, meta != null)
+  let meta = explicit_of_pair(ln.expr, rn.expr)
+  let syn = first_syn(ln.syn, rn.syn)
+  let out: CompiledNode? = CompiledNode(expr: FCompare(op, ln.expr, rn.expr, compare_affinity(affinity_of(ln.expr), affinity_of(rn.expr)), collation_kind ?? value.Binary, meta, meta != null), syn: syn, truth: always_truth(original))
+  out
 }
 
-pure compile_is(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
+pure compile_is_binary(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr) -> CompiledNode? {
   let flag = truth_literal(right)
   if flag != null {
     let l = compile_node(left, scopes)
     if l == null { return null }
-    let left_expr = l ?? FLiteral(value.SqlNull)
-    let meta: Str? = if explicit_of(left_expr) { collation_of(left_expr) } else { null }
-    FIsTruth(left_expr, flag ?? false, negated, meta, meta != null)
+    let ln = l ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+    let meta: Str? = if explicit_of(ln.expr) { collation_of(ln.expr) } else { null }
+    let out: CompiledNode? = CompiledNode(expr: FIsTruth(ln.expr, flag ?? false, negated, meta, meta != null), syn: ln.syn, truth: always_truth(original))
+    out
   } else {
     if is_row_value(left) or is_row_value(right) { return null }
     let l = compile_node(left, scopes)
     if l == null { return null }
     let r = compile_node(right, scopes)
     if r == null { return null }
-    let left_expr = l ?? FLiteral(value.SqlNull)
-    let right_expr = r ?? FLiteral(value.SqlNull)
-    let collation_kind = resolve_compare_meta(left_expr, right_expr)
+    let ln = l ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+    let rn = r ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+    let collation_kind = resolve_compare_meta(ln.expr, rn.expr)
     if collation_kind == null { return null }
-    let meta = explicit_of_pair(left_expr, right_expr)
-    FIs(left_expr, right_expr, negated, compare_affinity(affinity_of(left_expr), affinity_of(right_expr)), collation_kind ?? value.Binary, meta, meta != null)
+    let meta = explicit_of_pair(ln.expr, rn.expr)
+    let syn = first_syn(ln.syn, rn.syn)
+    let out: CompiledNode? = CompiledNode(expr: FIs(ln.expr, rn.expr, negated, compare_affinity(affinity_of(ln.expr), affinity_of(rn.expr)), collation_kind ?? value.Binary, meta, meta != null), syn: syn, truth: always_truth(original))
+    out
   }
 }
 
-pure compile_arithmetic(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
+pure compile_arithmetic_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr) -> CompiledNode? {
   if is_row_value(left) or is_row_value(right) { return null }
   let l = compile_node(left, scopes)
   if l == null { return null }
   let r = compile_node(right, scopes)
   if r == null { return null }
-  let left_expr = l ?? FLiteral(value.SqlNull)
-  let right_expr = r ?? FLiteral(value.SqlNull)
-  let meta = explicit_of_pair(left_expr, right_expr)
-  FArith(op, left_expr, right_expr, meta, meta != null)
+  let ln = l ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let rn = r ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let meta = explicit_of_pair(ln.expr, rn.expr)
+  let syn = first_syn(ln.syn, rn.syn)
+  let out: CompiledNode? = CompiledNode(expr: FArith(op, ln.expr, rn.expr, meta, meta != null), syn: syn, truth: always_truth(original))
+  out
 }
 
 ## Compiles expr for scopes into a fast tree, or null when any node is outside the supported subset.
 export pure compile(expr: ast.Expr, scopes: List[relation.Scope]) -> FExpr? {
-  compile_node(expr, scopes)
+  let compiled = compile_node(expr, scopes)
+  if compiled == null { return null }
+  let node = compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
+  let out: FExpr? = node.expr
+  out
 }
 
 ## The comparison affinity two compiled operands use together.
@@ -645,6 +715,14 @@ export pure compare_collation_of(left: FExpr, right: FExpr) -> value.Collation? 
   resolve_compare_meta(left, right)
 }
 
+pure eval_operand(expr: FExpr, rows: List[List[value.Value]], parameters: List[value.Value]) -> value.Value {
+  match expr {
+    FLiteral(item) => item,
+    FColumn(depth, position, _, _) => rows[depth][position],
+    else => eval(expr, rows, parameters),
+  }
+}
+
 ## Evaluates a compiled expression over split rows and parameters. Columns index rows[depth][position].
 export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[value.Value]) -> value.Value {
   match expr {
@@ -665,19 +743,19 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
     },
     FCollate(inner, _) => eval(inner, rows, parameters),
     FCompare(op, left, right, cmp_affinity, cmp_collation, _, _) => {
-      let left_value = eval(left, rows, parameters)
-      let right_value = eval(right, rows, parameters)
-      truth_value(value_compare.compare_truth_with_affinity(cmp_affinity, comparison_operator(op), left_value, right_value, cmp_collation))
+      let left_value = eval_operand(left, rows, parameters)
+      let right_value = eval_operand(right, rows, parameters)
+      truth_value(compare_truth_fast(cmp_affinity, op, left_value, right_value, cmp_collation))
     },
     FIs(left, right, negated, cmp_affinity, cmp_collation, _, _) => {
-      let left_value = eval(left, rows, parameters)
-      let right_value = eval(right, rows, parameters)
-      let equal = value_compare.is_equal_with_affinity(cmp_affinity, left_value, right_value, cmp_collation)
+      let left_value = eval_operand(left, rows, parameters)
+      let right_value = eval_operand(right, rows, parameters)
+      let equal = is_equal_fast(cmp_affinity, left_value, right_value, cmp_collation)
       let answer = if negated { !equal } else { equal }
       if answer { value.SqlInt(1) } else { value.SqlInt(0) }
     },
     FIsTruth(left, expected_true, negated, _, _) => {
-      let left_truth = arithmetic.truth_of(eval(left, rows, parameters))
+      let left_truth = arithmetic.truth_of(eval_operand(left, rows, parameters))
       let matched = if expected_true { left_truth == value.IsTrue } else { left_truth == value.IsFalse }
       let answer = if negated { !matched } else { matched }
       if answer { value.SqlInt(1) } else { value.SqlInt(0) }
@@ -685,12 +763,18 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
     FBoolOf(child, _, _) => truth_value(arithmetic.truth_of(eval(child, rows, parameters))),
     FLogical(left, right, is_and, _, _) => {
       let left_truth = arithmetic.truth_of(eval(left, rows, parameters))
+      if is_and {
+        if left_truth == value.IsFalse { return value.SqlInt(0) }
+        let right_truth = arithmetic.truth_of(eval(right, rows, parameters))
+        return truth_value(arithmetic.and_truth(left_truth, right_truth))
+      }
+      if left_truth == value.IsTrue { return value.SqlInt(1) }
       let right_truth = arithmetic.truth_of(eval(right, rows, parameters))
-      if is_and { truth_value(arithmetic.and_truth(left_truth, right_truth)) } else { truth_value(arithmetic.or_truth(left_truth, right_truth)) }
+      truth_value(arithmetic.or_truth(left_truth, right_truth))
     },
     FArith(op, left, right, _, _) => {
-      let left_value = eval(left, rows, parameters)
-      let right_value = eval(right, rows, parameters)
+      let left_value = eval_operand(left, rows, parameters)
+      let right_value = eval_operand(right, rows, parameters)
       match op {
         ast.Concat => arithmetic.concat(left_value, right_value),
         ast.Multiply => arithmetic.multiply(left_value, right_value),
@@ -706,23 +790,27 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
       }
     },
     FBetween(subject, low, high, negated, low_affinity, high_affinity, low_collation, high_collation, _, _) => {
-      let subject_value = eval(subject, rows, parameters)
-      let low_value = eval(low, rows, parameters)
-      let high_value = eval(high, rows, parameters)
-      let left_truth = value_compare.compare_truth_with_affinity(low_affinity, value_compare.GreaterEqual, subject_value, low_value, low_collation)
-      let right_truth = value_compare.compare_truth_with_affinity(high_affinity, value_compare.LessEqual, subject_value, high_value, high_collation)
+      let subject_value = eval_operand(subject, rows, parameters)
+      let low_value = eval_operand(low, rows, parameters)
+      let high_value = eval_operand(high, rows, parameters)
+      let left_truth = compare_truth_fast(low_affinity, ast.GreaterEqual, subject_value, low_value, low_collation)
+      let right_truth = compare_truth_fast(high_affinity, ast.LessEqual, subject_value, high_value, high_collation)
       let combined = arithmetic.and_truth(left_truth, right_truth)
       let final_truth = if negated { arithmetic.not_truth(combined) } else { combined }
       truth_value(final_truth)
     },
     FInList(subject, items, negated, cmp_affinity, cmp_collation, _, _) => {
-      let subject_value = eval(subject, rows, parameters)
+      let subject_value = eval_operand(subject, rows, parameters)
       var matched = false
       var saw_unknown = false
       var index = 0
       while index < items.len() {
-        let right_value = eval(items[index], rows, parameters)
-        let field_truth = value_compare.compare_truth_with_affinity(cmp_affinity, value_compare.Equal, subject_value, right_value, cmp_collation)
+        let right_value = match items[index] {
+          FLiteral(item) => item,
+          FColumn(depth, position, _, _) => rows[depth][position],
+          else => eval(items[index], rows, parameters),
+        }
+        let field_truth = compare_truth_fast(cmp_affinity, ast.Equal, subject_value, right_value, cmp_collation)
         if field_truth == value.IsTrue {
           matched = true
           break
@@ -766,7 +854,164 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
 
 ## Evaluates a compiled expression to SQLite three-valued truth.
 export pure eval_truth(expr: FExpr, rows: List[List[value.Value]], parameters: List[value.Value]) -> value.Truth {
-  arithmetic.truth_of(eval(expr, rows, parameters))
+  match expr {
+    FLogical(left, right, is_and, _, _) => {
+      let left_truth = eval_truth(left, rows, parameters)
+      if is_and {
+        if left_truth == value.IsFalse { return value.IsFalse }
+        let right_truth = eval_truth(right, rows, parameters)
+        if left_truth == value.IsTrue and right_truth == value.IsTrue { return value.IsTrue }
+        if right_truth == value.IsFalse { return value.IsFalse }
+        return value.IsUnknown
+      }
+      if left_truth == value.IsTrue { return value.IsTrue }
+      let right_truth = eval_truth(right, rows, parameters)
+      if left_truth == value.IsFalse and right_truth == value.IsFalse { return value.IsFalse }
+      if right_truth == value.IsTrue { return value.IsTrue }
+      value.IsUnknown
+    },
+    FCompare(op, left, right, cmp_affinity, cmp_collation, _, _) => {
+      let lv = eval_operand(left, rows, parameters)
+      let rv = eval_operand(right, rows, parameters)
+      var l = lv
+      var r = rv
+      let left_text = match lv { value.SqlText(_) => true, else => false }
+      let right_text = match rv { value.SqlText(_) => true, else => false }
+      var convert = false
+      match cmp_affinity {
+        value.NumericAffinity => if left_text or right_text { convert = true },
+        value.IntegerAffinity => if left_text or right_text { convert = true },
+        value.RealAffinity => if left_text or right_text { convert = true },
+        value.TextAffinity => if left_text or right_text { if !(left_text and right_text) { convert = true } },
+        else => {},
+      }
+      if convert {
+        let pair = value_affinity.comparison_pair(cmp_affinity, lv, rv)
+        l = pair.left
+        r = pair.right
+      }
+      match l {
+        value.SqlNull => return value.IsUnknown,
+        value.SqlReal(lr) => if number.real_is_nan(lr) { return value.IsUnknown },
+        else => {},
+      }
+      match r {
+        value.SqlNull => return value.IsUnknown,
+        value.SqlReal(rr) => if number.real_is_nan(rr) { return value.IsUnknown },
+        else => {},
+      }
+      let order = match l {
+        value.SqlInt(li) => match r {
+          value.SqlInt(ri) => if li < ri { -1 } else if li > ri { 1 } else { 0 },
+          value.SqlReal(_) => value_compare.compare_values(l, r, cmp_collation),
+          else => -1,
+        },
+        value.SqlReal(lr) => match r {
+          value.SqlReal(rr) => if lr < rr { -1 } else if lr > rr { 1 } else { 0 },
+          value.SqlInt(_) => value_compare.compare_values(l, r, cmp_collation),
+          else => -1,
+        },
+        value.SqlText(ld) => match r {
+          value.SqlText(rd) => value_compare.collate(cmp_collation, ld, rd),
+          else => 1,
+        },
+        value.SqlBlob(_) => value_compare.compare_values(l, r, cmp_collation),
+        value.SqlNull => 0,
+      }
+      match op {
+        ast.Less => if order < 0 { value.IsTrue } else { value.IsFalse },
+        ast.LessEqual => if order <= 0 { value.IsTrue } else { value.IsFalse },
+        ast.Greater => if order > 0 { value.IsTrue } else { value.IsFalse },
+        ast.GreaterEqual => if order >= 0 { value.IsTrue } else { value.IsFalse },
+        ast.NotEqual => if order != 0 { value.IsTrue } else { value.IsFalse },
+        else => if order == 0 { value.IsTrue } else { value.IsFalse },
+      }
+    },
+    FIs(left, right, negated, cmp_affinity, cmp_collation, _, _) => {
+      let left_value = eval_operand(left, rows, parameters)
+      let right_value = eval_operand(right, rows, parameters)
+      let equal = is_equal_fast(cmp_affinity, left_value, right_value, cmp_collation)
+      let answer = if negated { !equal } else { equal }
+      if answer { value.IsTrue } else { value.IsFalse }
+    },
+    FIsTruth(left, expected_true, negated, _, _) => {
+      let left_truth = eval_truth(left, rows, parameters)
+      let matched = if expected_true { left_truth == value.IsTrue } else { left_truth == value.IsFalse }
+      let answer = if negated { !matched } else { matched }
+      if answer { value.IsTrue } else { value.IsFalse }
+    },
+    FBoolOf(child, _, _) => eval_truth(child, rows, parameters),
+    FCollate(inner, _) => eval_truth(inner, rows, parameters),
+    FUnary(ast.LogicalNot, inner, _, _) => {
+      let inner_truth = eval_truth(inner, rows, parameters)
+      if inner_truth == value.IsTrue { value.IsFalse } else if inner_truth == value.IsFalse { value.IsTrue } else { value.IsUnknown }
+    },
+    FUnary(ast.IsNullTest, inner, _, _) => {
+      let v = eval_operand(inner, rows, parameters)
+      let isnull = match v {
+        value.SqlNull => true,
+        value.SqlReal(x) => number.real_is_nan(x),
+        else => false,
+      }
+      if isnull { value.IsTrue } else { value.IsFalse }
+    },
+    FUnary(ast.NotNullTest, inner, _, _) => {
+      let v = eval_operand(inner, rows, parameters)
+      let isnull = match v {
+        value.SqlNull => true,
+        value.SqlReal(x) => number.real_is_nan(x),
+        else => false,
+      }
+      if isnull { value.IsFalse } else { value.IsTrue }
+    },
+    FBetween(subject, low, high, negated, low_affinity, high_affinity, low_collation, high_collation, _, _) => {
+      let subject_value = eval_operand(subject, rows, parameters)
+      let low_value = eval_operand(low, rows, parameters)
+      let high_value = eval_operand(high, rows, parameters)
+      let left_truth = compare_truth_fast(low_affinity, ast.GreaterEqual, subject_value, low_value, low_collation)
+      let right_truth = compare_truth_fast(high_affinity, ast.LessEqual, subject_value, high_value, high_collation)
+      var combined = value.IsUnknown
+      if left_truth == value.IsFalse or right_truth == value.IsFalse {
+        combined = value.IsFalse
+      } else if left_truth == value.IsTrue and right_truth == value.IsTrue {
+        combined = value.IsTrue
+      }
+      if negated {
+        if combined == value.IsTrue { value.IsFalse } else if combined == value.IsFalse { value.IsTrue } else { value.IsUnknown }
+      } else {
+        combined
+      }
+    },
+    FInList(subject, items, negated, cmp_affinity, cmp_collation, _, _) => {
+      let subject_value = eval_operand(subject, rows, parameters)
+      var matched = false
+      var saw_unknown = false
+      var index = 0
+      while index < items.len() {
+        let right_value = match items[index] {
+          FLiteral(item) => item,
+          FColumn(depth, position, _, _) => rows[depth][position],
+          else => eval(items[index], rows, parameters),
+        }
+        let field_truth = compare_truth_fast(cmp_affinity, ast.Equal, subject_value, right_value, cmp_collation)
+        if field_truth == value.IsTrue {
+          matched = true
+          break
+        }
+        if field_truth == value.IsUnknown { saw_unknown = true }
+        index += 1
+      }
+      var base_truth = value.IsFalse
+      if matched { base_truth = value.IsTrue } else if saw_unknown { base_truth = value.IsUnknown }
+      if negated {
+        if base_truth == value.IsTrue { value.IsFalse } else if base_truth == value.IsFalse { value.IsTrue } else { value.IsUnknown }
+      } else {
+        base_truth
+      }
+    },
+    FLiteral(item) => arithmetic.truth_of(item),
+    else => arithmetic.truth_of(eval(expr, rows, parameters)),
+  }
 }
 
 ## One conjunct of a compiled filter comparing an inner row column with an outer-only expression.
@@ -877,5 +1122,5 @@ export pure depth0_column(expr: FExpr) -> Int? {
 
 ## Evaluates one comparison operator after applying comparison affinity and collation, matching FCompare evaluation.
 export pure compare_condition(affinity_kind: value.Affinity, op: ast.BinaryOp, left: value.Value, right: value.Value, collation: value.Collation) -> value.Truth {
-  value_compare.compare_truth_with_affinity(affinity_kind, comparison_operator(op), left, right, collation)
+  compare_truth_fast(affinity_kind, op, left, right, collation)
 }
