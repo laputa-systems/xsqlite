@@ -304,7 +304,26 @@ proc main() {
     q("SELECT id FROM t WHERE x'01' < x'02' ORDER BY id", true),
     q("SELECT id FROM t WHERE x'' < NULL ORDER BY id", true),
     q("SELECT id FROM t WHERE a < '2' ORDER BY id", true),
-    q("SELECT id FROM t WHERE b < '3' ORDER BY id", true)
+    q("SELECT id FROM t WHERE b < '3' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c COLLATE NOCASE IN (SELECT c FROM t WHERE a > 2) ORDER BY id", true),
+    q("SELECT id FROM t WHERE c IN (SELECT c COLLATE NOCASE FROM t WHERE a > 2) ORDER BY id", true),
+    q("SELECT id FROM t WHERE CAST(a AS TEXT) IN (SELECT c FROM t WHERE c IS NOT NULL) ORDER BY id", true),
+    q("SELECT id FROM t WHERE (a + 1) IN (SELECT a FROM t WHERE a IS NOT NULL) ORDER BY id", true),
+    q("SELECT id FROM t WHERE b IN (SELECT a FROM t) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IN (SELECT c FROM t) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a NOT IN (SELECT b FROM t WHERE b > 100) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IN (SELECT b FROM t WHERE b > 100) ORDER BY id", true),
+    q("SELECT id FROM t WHERE (a IS NULL) IN (SELECT 1) ORDER BY id", true),
+    q("SELECT id FROM t WHERE (a = 1) IN (SELECT 1) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IN (SELECT b FROM t WHERE b > 2) AND (c = 'x' OR a > 2) ORDER BY id", true),
+    q("SELECT id FROM t WHERE (a IN (SELECT a FROM t WHERE a > 2) OR b IS NULL) AND NOT (c IN (SELECT c FROM t WHERE c IS NOT NULL)) ORDER BY id", true),
+    q("SELECT id FROM t WHERE t.a IN (SELECT u.k FROM u WHERE u.v > 30) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IN (SELECT k FROM u WHERE v = 10 OR v = 50) ORDER BY id", true),
+    q("SELECT id FROM t WHERE c IN (SELECT d FROM t WHERE a < 5) ORDER BY id", true),
+    q("SELECT id FROM t WHERE d IN (SELECT d FROM t WHERE d IS NOT NULL AND a > 1) OR a IS NULL ORDER BY id", true),
+    q("SELECT id, a IN (SELECT b FROM t) FROM t ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IN (SELECT x.a FROM t AS x WHERE x.a = t.a + 1) ORDER BY id", true),
+    q("SELECT id FROM t WHERE a NOT IN (SELECT x.a FROM t AS x WHERE x.a = t.a + 1) ORDER BY id", true)
   ]
   var from_even: List[Str] = []
   var from_odd: List[Str] = []
