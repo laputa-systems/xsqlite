@@ -7,10 +7,11 @@ use src.contracts.value
 use src.storage.codec.ordering
 use src.storage.codec.page as pagecodec
 use src.storage.codec.record
-use src.storage.codec.varint
 use src.storage.space
 use src.storage.tree.payload
+use src.storage.tree.page_image
 use src.storage.tree.source
+use src.storage.tree.record_fast
 use src.storage.tree.types as tree
 
 const MAX_RECORD_BYTES = 9223372036854775807
@@ -215,13 +216,13 @@ proc write_page(snapshot: page.Snapshot, number: Int, content: pagecodec.PageCon
     let head = source.read_page(snapshot, 1)?
     prefix = head[..100]
   }
-  let encoded = pagecodec.encode(content, number, snapshot.format.page_size, snapshot.format.usable_size, prefix)?
+  let encoded = page_image.encode(content, number, snapshot.format.page_size, snapshot.format.usable_size, prefix)?
   space.put_page(snapshot, number, encoded, limits)
 }
 
 proc decode_cell(snapshot: page.Snapshot, page_number: Int, payload_ref: Payload, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
   let full = payload.assemble_payload(snapshot, page_number, payload_ref.payload_size, payload_ref.local_payload, payload_ref.overflow_page, MAX_RECORD_BYTES)?
-  match record.decode(full) {
+  match record_fast.decode(full) {
     Ok(values) => {
       if values.len() < keys.len() {
         return Err(failure.DbError.Corrupt(page: page_number, message: f"index record has {values.len()} values, fewer than {keys.len()} key parts"))
@@ -234,10 +235,48 @@ proc decode_cell(snapshot: page.Snapshot, page_number: Int, payload_ref: Payload
 }
 
 proc compare_records(left: List[value.Value], right: List[value.Value], keys: List[ordering.KeyPart], page_number: Int) -> Result[Int, failure.DbError] {
-  match ordering.compare_index(left, right, keys, keys.len()) {
-    Ok(order) => Ok(order)
-    Err(_) => Err(failure.DbError.Corrupt(page: page_number, message: "index records do not match the key parts"))
+  let prefix = keys.len()
+  if left.len() < prefix or right.len() < prefix {
+    return Err(failure.DbError.Corrupt(page: page_number, message: "index records do not match the key parts"))
   }
+  var i = 0
+  while i < prefix {
+    let part = keys[i]
+    let a = left[i]
+    let b = right[i]
+    var order = 0
+    match a {
+      value.SqlNull => match b {
+        value.SqlNull => order = 0,
+        else => order = -1,
+      },
+      value.SqlInt(ai) => match b {
+        value.SqlInt(bi) => order = if ai < bi { -1 } else if ai > bi { 1 } else { 0 },
+        value.SqlReal(_) => order = ordering.compare_values(a, b, part.collation),
+        value.SqlNull => order = 1,
+        else => order = -1,
+      },
+      value.SqlReal(ar) => match b {
+        value.SqlReal(br) => if ar != ar or br != br { order = ordering.compare_values(a, b, part.collation) } else { order = if ar < br { -1 } else if ar > br { 1 } else { 0 } },
+        value.SqlInt(_) => order = ordering.compare_values(a, b, part.collation),
+        value.SqlNull => order = 1,
+        else => order = -1,
+      },
+      value.SqlText(at) => match b {
+        value.SqlText(bt) => order = ordering.compare_text(at, bt, part.collation),
+        value.SqlNull => order = 1,
+        value.SqlBlob(_) => order = -1,
+        else => order = 1,
+      },
+      value.SqlBlob(_) => order = ordering.compare_values(a, b, part.collation),
+    }
+    if order != 0 {
+      if part.descending { return Ok(0 - order) }
+      return Ok(order)
+    }
+    i += 1
+  }
+  Ok(0)
 }
 
 proc validate_records(records: List[List[value.Value]], keys: List[ordering.KeyPart], bounds: KeyBounds, page_number: Int) -> Result[Unit, failure.DbError] {
@@ -378,7 +417,16 @@ proc free_overflow(snapshot: page.Snapshot, first: Int, limits: transaction.Limi
 }
 
 pure varint_len(value: Int) -> Int {
-  varint.encode(value).len()
+  if value.word_shr(56) != 0 { return 9 }
+  if value < 128 { return 1 }
+  if value < 16384 { return 2 }
+  if value < 2097152 { return 3 }
+  if value < 268435456 { return 4 }
+  if value < 34359738368 { return 5 }
+  if value < 4398046511104 { return 6 }
+  if value < 562949953421312 { return 7 }
+  if value < 72057594037927936 { return 8 }
+  9
 }
 
 pure padded_cell_size(raw: Int) -> Int {
@@ -551,20 +599,17 @@ proc insert_into(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
 proc insert_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
   let cells = leaf_cells_of(decoded.cells, number)?
   let records = leaf_records(snapshot, number, cells, keys, bounds)?
-  var position = cells.len()
-  var found = false
+  var lo = 0
+  var hi = records.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let order = compare_records(records[mid], values, keys, number)?
+    if order < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  let position = lo
   var equal = false
-  for i in range(records.len()) {
-    if !found {
-      let order = compare_records(records[i], values, keys, number)?
-      if order >= 0 {
-        found = true
-        position = i
-        if order == 0 {
-          equal = true
-        }
-      }
-    }
+  if position < records.len() {
+    equal = compare_records(records[position], values, keys, number)? == 0
   }
   var current = snapshot
   if equal {
@@ -605,20 +650,17 @@ proc insert_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
   let records = interior_records(snapshot, number, cells, keys, bounds)?
-  var j = n
-  var found = false
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let order = compare_records(records[mid], values, keys, number)?
+    if order < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  let j = lo
   var equal = false
-  for i in range(n) {
-    if !found {
-      let order = compare_records(records[i], values, keys, number)?
-      if order >= 0 {
-        found = true
-        j = i
-        if order == 0 {
-          equal = true
-        }
-      }
-    }
+  if j < n {
+    equal = compare_records(records[j], values, keys, number)? == 0
   }
   if equal {
     let old = cells[j]
@@ -712,13 +754,17 @@ pure split_step(snapshot: page.Snapshot, split_right: Int, promoted: Payload) ->
 proc delete_leaf(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], is_root: Bool, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
   let cells = leaf_cells_of(decoded.cells, number)?
   let records = leaf_records(snapshot, number, cells, keys, bounds)?
+  var lo = 0
+  var hi = records.len()
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let order = compare_records(records[mid], values, keys, number)?
+    if order < 0 { lo = mid + 1 } else { hi = mid }
+  }
   var position = -1
-  for i in range(records.len()) {
-    if position < 0 {
-      let order = compare_records(records[i], values, keys, number)?
-      if order == 0 {
-        position = i
-      }
+  if lo < records.len() {
+    if compare_records(records[lo], values, keys, number)? == 0 {
+      position = lo
     }
   }
   if position < 0 {
@@ -763,20 +809,17 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
   let records = interior_records(snapshot, number, cells, keys, bounds)?
-  var j = n
-  var found = false
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let order = compare_records(records[mid], values, keys, number)?
+    if order < 0 { lo = mid + 1 } else { hi = mid }
+  }
+  let j = lo
   var equal = false
-  for i in range(n) {
-    if !found {
-      let order = compare_records(records[i], values, keys, number)?
-      if order >= 0 {
-        found = true
-        j = i
-        if order == 0 {
-          equal = true
-        }
-      }
-    }
+  if j < n {
+    equal = compare_records(records[j], values, keys, number)? == 0
   }
   if equal {
     return delete_interior_entry(snapshot, number, keys, cells, records, right, bounds, j, depth, limits)

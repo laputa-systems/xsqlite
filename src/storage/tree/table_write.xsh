@@ -4,8 +4,8 @@ use src.contracts.failure
 use src.contracts.page as page
 use src.contracts.transaction
 use src.storage.codec.page as pagecodec
-use src.storage.codec.varint
 use src.storage.space
+use src.storage.tree.page_image
 use src.storage.tree.source
 use src.storage.tree.types as tree
 
@@ -455,7 +455,7 @@ proc write_page(snapshot: page.Snapshot, number: Int, content: pagecodec.PageCon
     let head = source.read_page(snapshot, 1)?
     prefix = head[..100]
   }
-  let encoded = pagecodec.encode(content, number, snapshot.format.page_size, snapshot.format.usable_size, prefix)?
+  let encoded = page_image.encode(content, number, snapshot.format.page_size, snapshot.format.usable_size, prefix)?
   space.put_page(snapshot, number, encoded, limits)
 }
 
@@ -593,7 +593,16 @@ proc check_interior_order(cells: List[pagecodec.TableInteriorCell], number: Int)
 }
 
 pure varint_len(value: Int) -> Int {
-  varint.encode(value).len()
+  if value.word_shr(56) != 0 { return 9 }
+  if value < 128 { return 1 }
+  if value < 16384 { return 2 }
+  if value < 2097152 { return 3 }
+  if value < 268435456 { return 4 }
+  if value < 34359738368 { return 5 }
+  if value < 4398046511104 { return 6 }
+  if value < 562949953421312 { return 7 }
+  if value < 72057594037927936 { return 8 }
+  9
 }
 
 pure padded_cell_size(raw: Int) -> Int {
