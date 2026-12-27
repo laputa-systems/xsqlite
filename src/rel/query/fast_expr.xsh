@@ -20,13 +20,15 @@ export enum FExpr {
   FBoolean(Bool),
   FParameter(Int),
   FColumn(Int, Int, value.Affinity, Str?),
+  FColumnConst(ast.BinaryOp, Int, Int, value.Affinity, value.Collation, value.Value),
+  FColumnIsNull(Int, Int, Bool),
   FUnary(ast.UnaryOp, FExpr, Str?, Bool),
   FCollate(FExpr, Str),
   FCompare(ast.BinaryOp, FExpr, FExpr, value.Affinity, value.Collation, Str?, Bool),
   FIs(FExpr, FExpr, Bool, value.Affinity, value.Collation, Str?, Bool),
   FIsTruth(FExpr, Bool, Bool, Str?, Bool),
   FBoolOf(FExpr, Str?, Bool),
-  FLogical(FExpr, FExpr, Bool, Str?, Bool),
+  FLogicalChain(List[FExpr], Bool, Str?, Bool),
   FArith(ast.BinaryOp, FExpr, FExpr, Str?, Bool),
   FBetween(FExpr, FExpr, FExpr, Bool, value.Affinity, value.Affinity, value.Collation, value.Collation, Str?, Bool),
   FInList(FExpr, List[FExpr], Bool, value.Affinity, value.Collation, Str?, Bool),
@@ -43,6 +45,7 @@ pure ascii_fold(text: Str) -> Str {
 }
 
 pure ident_eq(left: Str, right: Str) -> Bool {
+  if left == right { return true }
   let length = left.byte_len()
   if length != right.byte_len() { return false }
   var index = 0
@@ -236,6 +239,44 @@ pure compare_truth_fast(affinity_kind: value.Affinity, op: ast.BinaryOp, left_in
   if holds { value.IsTrue } else { value.IsFalse }
 }
 
+pure holds_truth(op: ast.BinaryOp, order: Int) -> value.Truth {
+  let holds = match op {
+    ast.Less => order < 0,
+    ast.LessEqual => order <= 0,
+    ast.Greater => order > 0,
+    ast.GreaterEqual => order >= 0,
+    ast.NotEqual => order != 0,
+    else => order == 0,
+  }
+  if holds { value.IsTrue } else { value.IsFalse }
+}
+
+pure compare_column_literal(op: ast.BinaryOp, affinity_kind: value.Affinity, collation: value.Collation, left_value: value.Value, right_value: value.Value) -> value.Truth {
+  match left_value {
+    value.SqlNull => { return value.IsUnknown },
+    value.SqlInt(li) => match right_value {
+      value.SqlInt(ri) => {
+        let order = if li < ri { -1 } else if li > ri { 1 } else { 0 }
+        return holds_truth(op, order)
+      },
+      else => {},
+    },
+    value.SqlReal(lr) => {
+      if lr != lr { return value.IsUnknown }
+      match right_value {
+        value.SqlReal(rr) => {
+          if rr != rr { return value.IsUnknown }
+          let order = if lr < rr { -1 } else if lr > rr { 1 } else { 0 }
+          return holds_truth(op, order)
+        },
+        else => {},
+      }
+    },
+    else => {},
+  }
+  compare_truth_fast(affinity_kind, op, left_value, right_value, collation)
+}
+
 pure is_equal_raw(left_in: value.Value, right_in: value.Value, collation: value.Collation) -> Bool {
   let left = match left_in {
     value.SqlReal(real_value) => if number.real_is_nan(real_value) { value.SqlNull } else { left_in },
@@ -321,13 +362,15 @@ pure affinity_of(expr: FExpr) -> value.Affinity {
     FBoolean(_) => value.NoAffinity,
     FParameter(_) => value.NoAffinity,
     FColumn(_, _, affinity, _) => affinity,
+    FColumnConst(_, _, _, _, _, _) => value.NoAffinity,
+    FColumnIsNull(_, _, _) => value.NoAffinity,
     FUnary(_, _, _, _) => value.NoAffinity,
     FCollate(inner, _) => affinity_of(inner),
     FCompare(_, _, _, _, _, _, _) => value.NoAffinity,
     FIs(_, _, _, _, _, _, _) => value.NoAffinity,
     FIsTruth(_, _, _, _, _) => value.NoAffinity,
     FBoolOf(_, _, _) => value.NoAffinity,
-    FLogical(_, _, _, _, _) => value.NoAffinity,
+    FLogicalChain(_, _, _, _) => value.NoAffinity,
     FArith(_, _, _, _, _) => value.NoAffinity,
     FBetween(_, _, _, _, _, _, _, _, _, _) => value.NoAffinity,
     FInList(_, _, _, _, _, _, _) => value.NoAffinity,
@@ -343,13 +386,15 @@ pure collation_of(expr: FExpr) -> Str? {
     FBoolean(_) => null,
     FParameter(_) => null,
     FColumn(_, _, _, collation) => collation,
+    FColumnConst(_, _, _, _, _, _) => null,
+    FColumnIsNull(_, _, _) => null,
     FUnary(_, _, collation, _) => collation,
     FCollate(_, name) => name,
     FCompare(_, _, _, _, _, meta, _) => meta,
     FIs(_, _, _, _, _, meta, _) => meta,
     FIsTruth(_, _, _, meta, _) => meta,
     FBoolOf(_, meta, _) => meta,
-    FLogical(_, _, _, meta, _) => meta,
+    FLogicalChain(_, _, meta, _) => meta,
     FArith(_, _, _, meta, _) => meta,
     FBetween(_, _, _, _, _, _, _, _, meta, _) => meta,
     FInList(_, _, _, _, _, meta, _) => meta,
@@ -365,13 +410,15 @@ pure explicit_of(expr: FExpr) -> Bool {
     FBoolean(_) => false,
     FParameter(_) => false,
     FColumn(_, _, _, _) => false,
+    FColumnConst(_, _, _, _, _, _) => false,
+    FColumnIsNull(_, _, _) => false,
     FUnary(_, _, _, explicit) => explicit,
     FCollate(_, _) => true,
     FCompare(_, _, _, _, _, _, explicit) => explicit,
     FIs(_, _, _, _, _, _, explicit) => explicit,
     FIsTruth(_, _, _, _, explicit) => explicit,
     FBoolOf(_, _, explicit) => explicit,
-    FLogical(_, _, _, _, explicit) => explicit,
+    FLogicalChain(_, _, _, explicit) => explicit,
     FArith(_, _, _, _, explicit) => explicit,
     FBetween(_, _, _, _, _, _, _, _, _, explicit) => explicit,
     FInList(_, _, _, _, _, _, explicit) => explicit,
@@ -681,12 +728,21 @@ pure compile_logical_binary(is_and: Bool, left: ast.Expr, right: ast.Expr, scope
     if is_and { chosen = ln } else { chosen = rn }
   }
   if !folded {
-    let out: CompiledNode? = CompiledNode(expr: FLogical(ln.expr, rn.expr, is_and, meta, meta != null), syn: meta, truth: null)
+    var items: List[FExpr] = []
+    match ln.expr {
+      FLogicalChain(inner, flag, _, _) => if flag == is_and { items = inner } else { items += [ln.expr] },
+      else => { items += [ln.expr] },
+    }
+    match rn.expr {
+      FLogicalChain(inner, flag, _, _) => if flag == is_and { items += inner } else { items += [rn.expr] },
+      else => { items += [rn.expr] },
+    }
+    let out: CompiledNode? = CompiledNode(expr: FLogicalChain(items, is_and, meta, meta != null), syn: meta, truth: null)
     return out
   }
   let chosen_expr = chosen.expr
   let built = match chosen_expr {
-    FLogical(cl, cr, cflag, _, _) => FLogical(cl, cr, cflag, meta, meta != null),
+    FLogicalChain(items, flag, _, _) => FLogicalChain(items, flag, meta, meta != null),
     else => FBoolOf(chosen_expr, meta, meta != null),
   }
   let out: CompiledNode? = CompiledNode(expr: built, syn: meta, truth: chosen.truth)
@@ -705,7 +761,27 @@ pure compile_comparison_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr
   if collation_kind == null { return null }
   let meta = explicit_of_pair(ln.expr, rn.expr)
   let syn = first_syn(ln.syn, rn.syn)
-  let out: CompiledNode? = CompiledNode(expr: FCompare(op, ln.expr, rn.expr, compare_affinity(affinity_of(ln.expr), affinity_of(rn.expr)), collation_kind ?? value.Binary, meta, meta != null), syn: syn, truth: always_truth(original))
+  let cmp_affinity = compare_affinity(affinity_of(ln.expr), affinity_of(rn.expr))
+  if meta == null {
+    match ln.expr {
+      FColumn(depth, position, _, _) => match rn.expr {
+        FLiteral(item) => match item {
+          value.SqlInt(_) => {
+            let out: CompiledNode? = CompiledNode(expr: FColumnConst(op, depth, position, cmp_affinity, collation_kind ?? value.Binary, item), syn: syn, truth: always_truth(original))
+            return out
+          },
+          value.SqlReal(_) => {
+            let out: CompiledNode? = CompiledNode(expr: FColumnConst(op, depth, position, cmp_affinity, collation_kind ?? value.Binary, item), syn: syn, truth: always_truth(original))
+            return out
+          },
+          else => {},
+        },
+        else => {},
+      },
+      else => {},
+    }
+  }
+  let out: CompiledNode? = CompiledNode(expr: FCompare(op, ln.expr, rn.expr, cmp_affinity, collation_kind ?? value.Binary, meta, meta != null), syn: syn, truth: always_truth(original))
   out
 }
 
@@ -730,6 +806,28 @@ pure compile_is_binary(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: L
     if collation_kind == null { return null }
     let meta = explicit_of_pair(ln.expr, rn.expr)
     let syn = first_syn(ln.syn, rn.syn)
+    if meta == null {
+      match rn.expr {
+        FLiteral(value.SqlNull) => match ln.expr {
+          FColumn(depth, position, _, _) => {
+            let out: CompiledNode? = CompiledNode(expr: FColumnIsNull(depth, position, negated), syn: syn, truth: always_truth(original))
+            return out
+          },
+          else => {},
+        },
+        else => {},
+      }
+      match ln.expr {
+        FLiteral(value.SqlNull) => match rn.expr {
+          FColumn(depth, position, _, _) => {
+            let out: CompiledNode? = CompiledNode(expr: FColumnIsNull(depth, position, negated), syn: syn, truth: always_truth(original))
+            return out
+          },
+          else => {},
+        },
+        else => {},
+      }
+    }
     let out: CompiledNode? = CompiledNode(expr: FIs(ln.expr, rn.expr, negated, compare_affinity(affinity_of(ln.expr), affinity_of(rn.expr)), collation_kind ?? value.Binary, meta, meta != null), syn: syn, truth: always_truth(original))
     out
   }
@@ -818,6 +916,17 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
     FBoolean(flag) => if flag { value.SqlInt(1) } else { value.SqlInt(0) },
     FParameter(index) => if index >= 1 and index <= parameters.len() { parameters[index - 1] } else { value.SqlNull },
     FColumn(depth, position, _, _) => rows[depth][position],
+    FColumnConst(op, depth, position, affinity, collation, literal_item) => truth_value(compare_column_literal(op, affinity, collation, rows[depth][position], literal_item)),
+    FColumnIsNull(depth, position, negated) => {
+      let item = rows[depth][position]
+      let isnull = match item {
+        value.SqlNull => true,
+        value.SqlReal(real_value) => real_value != real_value,
+        else => false,
+      }
+      let answer = if negated { !isnull } else { isnull }
+      if answer { value.SqlInt(1) } else { value.SqlInt(0) }
+    },
     FUnary(op, inner, _, _) => {
       let item = eval(inner, rows, parameters)
       match op {
@@ -869,16 +978,25 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
       if answer { value.SqlInt(1) } else { value.SqlInt(0) }
     },
     FBoolOf(child, _, _) => truth_value(arithmetic.truth_of(eval(child, rows, parameters))),
-    FLogical(left, right, is_and, _, _) => {
-      let left_truth = arithmetic.truth_of(eval(left, rows, parameters))
+    FLogicalChain(items, is_and, _, _) => {
       if is_and {
-        if left_truth == value.IsFalse { return value.SqlInt(0) }
-        let right_truth = arithmetic.truth_of(eval(right, rows, parameters))
-        return truth_value(arithmetic.and_truth(left_truth, right_truth))
+        var saw_unknown = false
+        for item in items {
+          let item_truth = eval_truth(item, rows, parameters)
+          if item_truth == value.IsFalse { return value.SqlInt(0) }
+          if item_truth == value.IsUnknown { saw_unknown = true }
+        }
+        if saw_unknown { return value.SqlNull }
+        return value.SqlInt(1)
       }
-      if left_truth == value.IsTrue { return value.SqlInt(1) }
-      let right_truth = arithmetic.truth_of(eval(right, rows, parameters))
-      truth_value(arithmetic.or_truth(left_truth, right_truth))
+      var saw_unknown = false
+      for item in items {
+        let item_truth = eval_truth(item, rows, parameters)
+        if item_truth == value.IsTrue { return value.SqlInt(1) }
+        if item_truth == value.IsUnknown { saw_unknown = true }
+      }
+      if saw_unknown { return value.SqlNull }
+      value.SqlInt(0)
     },
     FArith(op, left, right, _, _) => {
       let left_value = match left {
@@ -995,20 +1113,36 @@ export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[va
 ## Evaluates a compiled expression to SQLite three-valued truth.
 export pure eval_truth(expr: FExpr, rows: List[List[value.Value]], parameters: List[value.Value]) -> value.Truth {
   match expr {
-    FLogical(left, right, is_and, _, _) => {
-      let left_truth = eval_truth(left, rows, parameters)
+    FLogicalChain(items, is_and, _, _) => {
       if is_and {
-        if left_truth == value.IsFalse { return value.IsFalse }
-        let right_truth = eval_truth(right, rows, parameters)
-        if left_truth == value.IsTrue and right_truth == value.IsTrue { return value.IsTrue }
-        if right_truth == value.IsFalse { return value.IsFalse }
-        return value.IsUnknown
+        var saw_unknown = false
+        for item in items {
+          let item_truth = eval_truth(item, rows, parameters)
+          if item_truth == value.IsFalse { return value.IsFalse }
+          if item_truth == value.IsUnknown { saw_unknown = true }
+        }
+        if saw_unknown { return value.IsUnknown }
+        return value.IsTrue
       }
-      if left_truth == value.IsTrue { return value.IsTrue }
-      let right_truth = eval_truth(right, rows, parameters)
-      if left_truth == value.IsFalse and right_truth == value.IsFalse { return value.IsFalse }
-      if right_truth == value.IsTrue { return value.IsTrue }
-      value.IsUnknown
+      var saw_unknown = false
+      for item in items {
+        let item_truth = eval_truth(item, rows, parameters)
+        if item_truth == value.IsTrue { return value.IsTrue }
+        if item_truth == value.IsUnknown { saw_unknown = true }
+      }
+      if saw_unknown { return value.IsUnknown }
+      value.IsFalse
+    },
+    FColumnConst(op, depth, position, affinity, collation, literal_item) => compare_column_literal(op, affinity, collation, rows[depth][position], literal_item),
+    FColumnIsNull(depth, position, negated) => {
+      let item = rows[depth][position]
+      let isnull = match item {
+        value.SqlNull => true,
+        value.SqlReal(real_value) => real_value != real_value,
+        else => false,
+      }
+      let answer = if negated { !isnull } else { isnull }
+      if answer { value.IsTrue } else { value.IsFalse }
     },
     FCompare(op, left, right, cmp_affinity, cmp_collation, _, _) => {
       let left_value = match left {
@@ -1160,13 +1294,20 @@ export pure references_depth(expr: FExpr, depth: Int) -> Bool {
     FBoolean(_) => false,
     FParameter(_) => false,
     FColumn(d, _, _, _) => d == depth,
+    FColumnConst(_, d, _, _, _, _) => d == depth,
+    FColumnIsNull(d, _, _) => d == depth,
     FUnary(_, inner, _, _) => references_depth(inner, depth),
     FCollate(inner, _) => references_depth(inner, depth),
     FCompare(_, left, right, _, _, _, _) => references_depth(left, depth) or references_depth(right, depth),
     FIs(left, right, _, _, _, _, _) => references_depth(left, depth) or references_depth(right, depth),
     FIsTruth(left, _, _, _, _) => references_depth(left, depth),
     FBoolOf(left, _, _) => references_depth(left, depth),
-    FLogical(left, right, _, _, _) => references_depth(left, depth) or references_depth(right, depth),
+    FLogicalChain(items, _, _, _) => {
+      for item in items {
+        if references_depth(item, depth) { return true }
+      }
+      false
+    },
     FArith(_, left, right, _, _) => references_depth(left, depth) or references_depth(right, depth),
     FBetween(subject, low, high, _, _, _, _, _, _, _) => references_depth(subject, depth) or references_depth(low, depth) or references_depth(high, depth),
     FInList(subject, items, _, _, _, _, _) => {
@@ -1227,15 +1368,19 @@ pure conjunct_comparisons(expr: FExpr) -> List[InnerComparison]? {
       }
       null
     },
-    FLogical(left, right, is_and, _, _) => {
+    FLogicalChain(items, is_and, _, _) => {
       if !is_and { return null }
-      let left_opt = conjunct_comparisons(left)
-      if left_opt == null { return null }
-      let right_opt = conjunct_comparisons(right)
-      if right_opt == null { return null }
-      let left_list = left_opt
-      let right_list = right_opt
-      return left_list + right_list
+      var out: List[InnerComparison] = []
+      for item in items {
+        let part = conjunct_comparisons(item)
+        if part == null { return null }
+        out += part ?? []
+      }
+      return out
+    },
+    FColumnConst(op, depth, position, affinity, collation, literal_item) => {
+      if depth != 0 { return null }
+      return [InnerComparison(column: position, op: op, affinity: affinity, collation: collation, outer: FLiteral(literal_item))]
     },
     else => null,
   }

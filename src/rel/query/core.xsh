@@ -136,6 +136,12 @@ type SubqueryCall = {entry: SubqueryEntry}
 type SubqueryCallEnvelope = {subquery_call: SubqueryCall}
 type SubqueryCallEnv = {scopes: List[relation.Scope], rows: List[List[value.Value]], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subquery_call: SubqueryCall}
 type RewrittenExpr = {expr: ast.Expr, subs: List[SubqueryEntry]}
+
+pure merge_subs(left: List[SubqueryEntry], right: List[SubqueryEntry]) -> List[SubqueryEntry] {
+  if left.len() == 0 { return right }
+  if right.len() == 0 { return left }
+  left + right
+}
 type QueryPlan = {
   columns: List[ColumnMeta],
   output: List[OutputItem],
@@ -322,8 +328,10 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
     var depth = 0
     while depth < scopes.len() {
       let scope = scopes[depth]
-      var real_matches: List[Int] = []
-      var rowid_matches: List[Int] = []
+      var real_index = -1
+      var real_count = 0
+      var rowid_index = -1
+      var rowid_count = 0
       var index = 0
       while index < scope.columns.len() {
         let column = scope.columns[index]
@@ -331,24 +339,26 @@ pure resolve_column_ref(reference: ast.ColumnRef, scopes: List[relation.Scope]) 
         if usable and column_qualifies(column, reference) {
           if column.rowid {
             if is_rowid_name(reference.name) or ident_eq(column.name, reference.name) {
-              rowid_matches += [index]
+              rowid_index = index
+              rowid_count += 1
             }
           } else if ident_eq(column.name, reference.name) {
-            real_matches += [index]
+            real_index = index
+            real_count += 1
           }
         }
         index += 1
       }
-      if real_matches.len() == 1 {
-        return Ok(ColumnFound(depth, real_matches[0], false))
+      if real_count == 1 {
+        return Ok(ColumnFound(depth, real_index, false))
       }
-      if real_matches.len() > 1 {
+      if real_count > 1 {
         return Err(failure.DbError.Sql(message: "ambiguous column name: " + column_display(reference)))
       }
-      if rowid_matches.len() == 1 {
-        return Ok(ColumnFound(depth, rowid_matches[0], true))
+      if rowid_count == 1 {
+        return Ok(ColumnFound(depth, rowid_index, true))
       }
-      if rowid_matches.len() > 1 {
+      if rowid_count > 1 {
         return Err(failure.DbError.Sql(message: "ambiguous column name: " + column_display(reference)))
       }
       depth += 1
@@ -843,7 +853,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       let row_context = binary_allows_row(op) and !scalar_is_test
       let left_compiled = compile_expr(ctx, base, left, scopes, allow_aggregate, row_context)?
       let right_compiled = compile_expr(ctx, base + left_compiled.subs.len(), right, scopes, allow_aggregate, row_context)?
-      let subs = left_compiled.subs + right_compiled.subs
+      let subs = merge_subs(left_compiled.subs, right_compiled.subs)
       Ok(RewrittenExpr(expr: ast.Binary(op, left_compiled.expr, right_compiled.expr), subs: subs))
     },
     ast.Pattern(test) => {
@@ -882,7 +892,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
       let subject = compile_expr(ctx, base, range.subject, scopes, allow_aggregate, true)?
       let low = compile_expr(ctx, base + subject.subs.len(), range.low, scopes, allow_aggregate, true)?
       let high = compile_expr(ctx, base + subject.subs.len() + low.subs.len(), range.high, scopes, allow_aggregate, true)?
-      let subs = subject.subs + low.subs + high.subs
+      let subs = merge_subs(merge_subs(subject.subs, low.subs), high.subs)
       let rebuilt = ast.Between(ast.RangeTest(negated: range.negated, subject: subject.expr, low: low.expr, high: high.expr))
       Ok(RewrittenExpr(expr: rebuilt, subs: subs))
     },
