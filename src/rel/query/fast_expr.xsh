@@ -162,6 +162,7 @@ pure compare_order(left: value.Value, right: value.Value, collation: value.Colla
     },
     value.SqlText(ld) => match right {
       value.SqlText(rd) => value_compare.collate(collation, ld, rd),
+      value.SqlBlob(_) => -1,
       else => 1,
     },
     value.SqlNull => match right {
@@ -871,61 +872,9 @@ export pure eval_truth(expr: FExpr, rows: List[List[value.Value]], parameters: L
       value.IsUnknown
     },
     FCompare(op, left, right, cmp_affinity, cmp_collation, _, _) => {
-      let lv = eval_operand(left, rows, parameters)
-      let rv = eval_operand(right, rows, parameters)
-      var l = lv
-      var r = rv
-      let left_text = match lv { value.SqlText(_) => true, else => false }
-      let right_text = match rv { value.SqlText(_) => true, else => false }
-      var convert = false
-      match cmp_affinity {
-        value.NumericAffinity => if left_text or right_text { convert = true },
-        value.IntegerAffinity => if left_text or right_text { convert = true },
-        value.RealAffinity => if left_text or right_text { convert = true },
-        value.TextAffinity => if left_text or right_text { if !(left_text and right_text) { convert = true } },
-        else => {},
-      }
-      if convert {
-        let pair = value_affinity.comparison_pair(cmp_affinity, lv, rv)
-        l = pair.left
-        r = pair.right
-      }
-      match l {
-        value.SqlNull => return value.IsUnknown,
-        value.SqlReal(lr) => if number.real_is_nan(lr) { return value.IsUnknown },
-        else => {},
-      }
-      match r {
-        value.SqlNull => return value.IsUnknown,
-        value.SqlReal(rr) => if number.real_is_nan(rr) { return value.IsUnknown },
-        else => {},
-      }
-      let order = match l {
-        value.SqlInt(li) => match r {
-          value.SqlInt(ri) => if li < ri { -1 } else if li > ri { 1 } else { 0 },
-          value.SqlReal(_) => value_compare.compare_values(l, r, cmp_collation),
-          else => -1,
-        },
-        value.SqlReal(lr) => match r {
-          value.SqlReal(rr) => if lr < rr { -1 } else if lr > rr { 1 } else { 0 },
-          value.SqlInt(_) => value_compare.compare_values(l, r, cmp_collation),
-          else => -1,
-        },
-        value.SqlText(ld) => match r {
-          value.SqlText(rd) => value_compare.collate(cmp_collation, ld, rd),
-          else => 1,
-        },
-        value.SqlBlob(_) => value_compare.compare_values(l, r, cmp_collation),
-        value.SqlNull => 0,
-      }
-      match op {
-        ast.Less => if order < 0 { value.IsTrue } else { value.IsFalse },
-        ast.LessEqual => if order <= 0 { value.IsTrue } else { value.IsFalse },
-        ast.Greater => if order > 0 { value.IsTrue } else { value.IsFalse },
-        ast.GreaterEqual => if order >= 0 { value.IsTrue } else { value.IsFalse },
-        ast.NotEqual => if order != 0 { value.IsTrue } else { value.IsFalse },
-        else => if order == 0 { value.IsTrue } else { value.IsFalse },
-      }
+      let left_value = eval_operand(left, rows, parameters)
+      let right_value = eval_operand(right, rows, parameters)
+      compare_truth_fast(cmp_affinity, op, left_value, right_value, cmp_collation)
     },
     FIs(left, right, negated, cmp_affinity, cmp_collation, _, _) => {
       let left_value = eval_operand(left, rows, parameters)

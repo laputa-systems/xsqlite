@@ -286,7 +286,25 @@ proc main() {
     q("SELECT id FROM t WHERE b + 1 > 3 AND (a * 2 = 6 OR c = 'b') ORDER BY id", true),
     q("SELECT id, a * 2, CASE WHEN a > 2 THEN c ELSE d END FROM t WHERE a IS NOT NULL ORDER BY id", true),
     q("SELECT id FROM t WHERE abs(a - 3) <= 1 ORDER BY id", true),
-    q("SELECT id FROM t WHERE a > 2 ORDER BY id LIMIT 2 OFFSET 1", true)
+    q("SELECT id FROM t WHERE a > 2 ORDER BY id LIMIT 2 OFFSET 1", true),
+    q("SELECT id FROM t WHERE c > x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c < x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c = x'78' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c < x'78' ORDER BY id", true),
+    q("SELECT id FROM t WHERE x'' > c ORDER BY id", true),
+    q("SELECT id FROM t WHERE a > x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE a < x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE a IS x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c IS NOT x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c IN (x'', x'78', 'x') ORDER BY id", true),
+    q("SELECT id FROM t WHERE c NOT IN (x'', NULL) ORDER BY id", true),
+    q("SELECT id FROM t WHERE c BETWEEN x'' AND x'ff' ORDER BY id", true),
+    q("SELECT id FROM t WHERE c COLLATE NOCASE > x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE CAST(c AS BLOB) > x'' ORDER BY id", true),
+    q("SELECT id FROM t WHERE x'01' < x'02' ORDER BY id", true),
+    q("SELECT id FROM t WHERE x'' < NULL ORDER BY id", true),
+    q("SELECT id FROM t WHERE a < '2' ORDER BY id", true),
+    q("SELECT id FROM t WHERE b < '3' ORDER BY id", true)
   ]
   var from_even: List[Str] = []
   var from_odd: List[Str] = []
