@@ -81,6 +81,7 @@ qualify-full	E	qualification	active	conformance/receipts/,conformance/qualificat
 dml-debt	E	qualification	active	src/rel/dml/,tests/rel/dml/,src/api/pragma.xsh,tests/api/pragma_reference.xsh	sh dev/conformance/pack.sh both write_conflict write_foreign_key write_trigger write_update_delete
 schema-fn-debt	E	qualification	active	src/rel/functions/,tests/rel/functions/,tests/catalog/,src/catalog/,src/rel/query/functions.xsh,src/rel/query/core.xsh,src/rel/row_expr.xsh,tests/rel/query/window_reference.xsh,src/api/engine.xsh	sh dev/conformance/pack.sh both function_date function_scalar schema_alter_drop schema_create
 corpus-debt	E	qualification	landed	src/contracts/ast.xsh,src/sql/parser.xsh,src/api/engine.xsh,src/rel/query/,tests/sql/,tests/rel/query/,tests/api/engine_reference.xsh,src/catalog/create.xsh,src/catalog/change.xsh,src/api/file.xsh,tests/cli/protocol.xsh	xsh dev/conformance/run.xsh --driver native --memory --select slt:evidence/slt_lang_reindex --select slt:evidence/slt_lang_createview --out .work/tmp/corpus-debt.tsv && xsh tests/cli/protocol.xsh
+tractability	B	qualification	pending	src/rel/query/,src/rel/operators/,src/storage/tree/,tests/rel/query/,dev/tractability/	sh dev/tractability/check.sh
 perf-baseline	coordinator	qualification	pending	bench/	make qualify
 perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
 adoption	coordinator	perf-hill	pending	docs/adoption.md	make qualify
