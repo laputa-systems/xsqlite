@@ -5198,7 +5198,7 @@ proc compute_window_results(records: List[List[value.Value]], group_values_in: L
   while pass_position < pass_inputs.len() {
     let current = pass_inputs[pass_position]
     var fed: List[List[value.Value]] = current.input
-    if current.has_keys and output_order.len() == count {
+    if output_order.len() == count {
       var reordered: List[List[value.Value]] = []
       for item in output_order {
         reordered += [current.input[item]]
