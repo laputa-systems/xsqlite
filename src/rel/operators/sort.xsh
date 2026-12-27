@@ -120,7 +120,8 @@ pure merge_sort(entries: List[Entry], keys: List[SortKey]) -> List[Entry] {
   merge_entries(left, right, keys)
 }
 
-pure check_sort_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
+## Rejects a held row count at or beyond limits.sort_rows for a sort that keeps every input row.
+export pure check_sort_capacity(held: Int, limits: transaction.Limits) -> Result[Unit, failure.DbError] {
   if held >= limits.sort_rows {
     return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"sort would hold {held + 1} rows, exceeding the limit of {limits.sort_rows}"))
   }
