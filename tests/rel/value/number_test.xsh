@@ -48,6 +48,23 @@ test real_text_parses_sqlite_boundaries { |_|
   assert bytes.pack_float(negative_zero.value, "binary64", "big")? == bytes.from_ints([128, 0, 0, 0, 0, 0, 0, 0])?, "negative zero keeps its sign"
 }
 
+test real_is_nan_classifies_specials { |_|
+  let nan = bytes.unpack_float(bytes.from_ints([127, 248, 0, 0, 0, 0, 0, 0])?, 0, "binary64", "big")?
+  let neg_nan = bytes.unpack_float(bytes.from_ints([255, 248, 0, 0, 0, 0, 0, 1])?, 0, "binary64", "big")?
+  assert number.real_is_nan(nan), "quiet NaN is NaN"
+  assert number.real_is_nan(neg_nan), "negative NaN is NaN"
+  let inf = number.parse_real_text(bytes.from_text("1e400")).value
+  let neg_inf = number.parse_real_text(bytes.from_text("-1e400")).value
+  assert !number.real_is_nan(inf), "positive infinity is not NaN"
+  assert !number.real_is_nan(neg_inf), "negative infinity is not NaN"
+  assert !number.real_is_nan(0.0), "positive zero is not NaN"
+  assert !number.real_is_nan(-0.0), "negative zero is not NaN"
+  let subnormal = number.parse_real_text(bytes.from_text("4.9406564584124654e-324")).value
+  assert !number.real_is_nan(subnormal), "the smallest subnormal is not NaN"
+  let max_finite = number.parse_real_text(bytes.from_text("1.7976931348623157e308")).value
+  assert !number.real_is_nan(max_finite), "the largest finite double is not NaN"
+}
+
 test real_to_text_matches_sqlite_rendering { |_|
   let one = number.parse_real_text(bytes.from_text("1"))
   assert number.real_to_text(one.value) == value.SqlText(b"1.0"), "an integer real keeps a decimal part"
