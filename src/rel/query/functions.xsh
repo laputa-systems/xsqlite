@@ -88,7 +88,10 @@ export pure classify_call(name: Str, argc: Int) -> CallClass {
       Err(_) => return CallWrongArgs,
     }
   }
-  if is_date_name(lower) { return CallScalar }
+  if is_date_name(lower) {
+    if lower == "timediff" and argc != 2 { return CallWrongArgs }
+    return CallScalar
+  }
   CallUnknown
 }
 
@@ -177,7 +180,7 @@ pure is_scalar_name(name: Str) -> Bool {
 }
 
 pure is_date_name(name: Str) -> Bool {
-  let names = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
+  let names = ["date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff"]
   name_in(names, name)
 }
 
@@ -192,6 +195,7 @@ export pure check_json_call(name: Str, argc: Int) -> Result[Unit, failure.DbErro
 
 ## Checks a function call before evaluation: unknown names and wrong arities fail with Sqlite's errors; aggregate and window calls fail Unsupported naming the feature, and JSON calls check their arity.
 export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool, has_order: Bool, has_filter: Bool, has_over: Bool) -> Result[Unit, failure.DbError] {
+  if argc > 1000 { return Err(failure.DbError.Sql(message: "too many arguments on function " + name)) }
   let lower = ascii_fold(name)
   if name_in(JSON_NAMES, lower) {
     check_json_call(name, argc)?
@@ -211,6 +215,7 @@ export pure check_call(name: Str, argc: Int, has_star: Bool, has_distinct: Bool,
     return check_scalar_arity(name, lower, argc)
   }
   if is_date_name(lower) {
+    if lower == "timediff" and argc != 2 { return Err(wrong_arguments(name)) }
     return Ok(())
   }
   Err(failure.DbError.Sql(message: "no such function: " + name))

@@ -73,7 +73,7 @@ proc no_subquery(select: ast.Select, outer: relation.Env, row_limit: Int) -> Res
   Err(failure.DbError.Unsupported(feature: "subquery", message: "subqueries are not supported"))
 }
 
-const TIME_FUNCTIONS: List[Str] = ["date", "time", "datetime", "julianday", "unixepoch", "strftime"]
+const TIME_FUNCTIONS: List[Str] = ["date", "time", "datetime", "julianday", "unixepoch", "strftime", "timediff"]
 
 pure is_time_call(name: Str) -> Bool {
   let lower = ascii_fold(name)
@@ -102,10 +102,17 @@ pure nondeterministic_time_call(expr: ast.Expr) -> Str? {
   match expr {
     ast.Function(call) => {
       if is_time_call(call.name) {
-        let arg_opt = time_value_arg(call)
-        if arg_opt == null { return ascii_fold(call.name) }
-        let arg = arg_opt ?? ast.Literal(value.SqlNull)
-        if is_now_literal(arg) { return ascii_fold(call.name) }
+        let lower_name = ascii_fold(call.name)
+        if lower_name == "timediff" {
+          for arg in call.args {
+            if is_now_literal(arg) { return lower_name }
+          }
+        } else {
+          let arg_opt = time_value_arg(call)
+          if arg_opt == null { return lower_name }
+          let arg = arg_opt ?? ast.Literal(value.SqlNull)
+          if is_now_literal(arg) { return lower_name }
+        }
       }
       for arg in call.args {
         let found = nondeterministic_time_call(arg)

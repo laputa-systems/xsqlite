@@ -1264,7 +1264,12 @@ export proc call(name: Str, args: List[relation.Operand], facts: relation.Facts)
   for operand in args {
     values += [operand.value]
   }
-  match parse_scalar_name(name) {
+  let kind = parse_scalar_name(name)
+  if kind == Unknown { return Ok(null) }
+  if values.len() > 1000 {
+    return Err(failure.DbError.Sql(message: "too many arguments on function " + name))
+  }
+  match kind {
     Abs => return abs_function(values)
     Char => return char_function(values)
     Coalesce => return coalesce_function(values, name)
