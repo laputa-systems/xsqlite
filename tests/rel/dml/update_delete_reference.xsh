@@ -991,8 +991,6 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
   var c = ran.connection
   var saved = snapshot_pages(c.snapshot)?
   let refusals = [
-    RefusalCase(sql: "WITH q AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "WITH q AS (SELECT 1 AS x) DELETE FROM base", feature: "common table expression", part: "WITH"),
     RefusalCase(sql: "UPDATE gen SET a = 1", feature: "generated column", part: "generated"),
     RefusalCase(sql: "DELETE FROM gen", feature: "generated column", part: "generated"),
     RefusalCase(sql: "UPDATE ft SET minx = 1.0", feature: "virtual table", part: "virtual table"),
@@ -1005,7 +1003,6 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "UPDATE base SET a = json_insert('{}','$.a',1)", feature: "json function", part: "json"),
     RefusalCase(sql: "UPDATE base SET a = 1 WHERE json_quote(b) = 'y'", feature: "json function", part: "JSON function"),
     RefusalCase(sql: "DELETE FROM base RETURNING json_pretty('x')", feature: "json function", part: "json"),
-    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subqueries"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM base AS b JOIN base AS c ON b.id = c.id", feature: "join", part: "join"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM json_each('[]') AS j", feature: "table-valued function", part: "table-valued"),
     RefusalCase(sql: "UPDATE base SET a = 1 FROM v_src AS q WHERE q.id = base.id", feature: "view", part: "view"),
@@ -1323,6 +1320,71 @@ proc check_negative_control(stats_in: Stats) -> Stats {
   Stats(scenarios: next.scenarios, comparisons: next.comparisons, disagreements: next.disagreements, reported: next.reported, refusals: next.refusals, negative_checks: stats_in.negative_checks + 1)
 }
 
+proc scenario_cte_and_subqueries(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE t(id INTEGER PRIMARY KEY, grp TEXT, qty INTEGER, note TEXT)",
+    "INSERT INTO t VALUES(1,'a',10,'one'),(2,'a',20,'two'),(3,'b',30,'three'),(4,'b',40,'four'),(5,'c',50,'five')",
+    "CREATE TABLE src(id INTEGER PRIMARY KEY, delta INTEGER, label TEXT)",
+    "INSERT INTO src VALUES(1,5,'s1'),(2,NULL,'s2'),(6,99,'absent')",
+    "CREATE TABLE adj(id INTEGER PRIMARY KEY, factor INTEGER)",
+    "INSERT INTO adj VALUES(4,10),(5,20)",
+    "CREATE TABLE u(id INTEGER PRIMARY KEY, v TEXT)",
+    "INSERT INTO u VALUES(1,'x'),(2,'y')",
+  ]
+  prepare_images(dir, "cte", setup, 4096)?
+  let odb = sqlite.open(dir / "cte_oracle.db")?
+  let start_snapshot = source.open_quiescent(dir / "cte_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, false)
+  let statements = [
+    "WITH inc AS (SELECT 2 AS delta) UPDATE t SET qty = qty + (SELECT delta FROM inc) WHERE id = 5 RETURNING id, qty",
+    "WITH a AS (SELECT 3 AS d), b AS (SELECT d + 1 AS e FROM a) UPDATE t SET qty = qty + (SELECT e FROM b) WHERE id = 1 RETURNING id, qty",
+    "WITH lim AS (SELECT 20 AS lo) UPDATE t SET note = 'above' WHERE qty >= (SELECT lo FROM lim) RETURNING id, note",
+    "WITH bump(x) AS (VALUES(7)) UPDATE t SET qty = qty + (SELECT x FROM bump) WHERE id = 2 RETURNING id, qty",
+    "WITH tag AS (SELECT 'tag' AS s) UPDATE t SET note = (SELECT s FROM tag) WHERE id = 1 RETURNING id, note, (SELECT s FROM tag)",
+    "WITH unused AS (SELECT 1 AS x) UPDATE t SET qty = qty WHERE id = 999",
+    "WITH q AS (SELECT 1 AS x), q AS (SELECT 2 AS x) UPDATE t SET qty = 1",
+    "WITH low AS (SELECT id FROM t WHERE qty < 35) DELETE FROM t WHERE id IN (SELECT id FROM low) RETURNING id",
+    "WITH cutoff AS (SELECT 4 AS id) DELETE FROM t WHERE id = (SELECT id FROM cutoff)",
+    "WITH c(x) AS (VALUES(2)) UPDATE t SET qty = qty + x FROM c WHERE t.id = c.x RETURNING id, qty",
+    "WITH c AS (SELECT id, delta FROM src WHERE delta IS NOT NULL) UPDATE t SET qty = t.qty + c.delta FROM c WHERE c.id = t.id RETURNING id, qty",
+    "WITH c AS (SELECT id, delta FROM src) UPDATE t SET qty = qty + c.delta FROM c AS s WHERE s.id = t.id RETURNING id, qty",
+    "WITH c AS (SELECT id, label FROM src) UPDATE t SET note = c.label FROM (SELECT id, label FROM c) AS c WHERE c.id = t.id RETURNING id, note",
+    "UPDATE t SET qty = t.qty - s.total FROM (SELECT SUM(factor) AS total FROM adj) AS s WHERE t.id = 1 RETURNING id, qty",
+    "UPDATE t SET note = s.label FROM (SELECT id, label FROM src) AS s WHERE s.id = t.id RETURNING id, note",
+    "UPDATE t SET note = 'none' FROM (SELECT id FROM src WHERE 0) AS s WHERE s.id = t.id RETURNING id, note",
+    "UPDATE t SET note = x FROM (SELECT 'lit' AS x, 1 AS k) AS s WHERE s.k = t.id RETURNING id, note",
+    "UPDATE t SET (grp, qty) = (SELECT 'z', 99) WHERE id = 5 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT label, delta FROM src WHERE id = 2) WHERE id = 5 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT label, delta FROM src WHERE id = 6) WHERE id = 5 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT 'a', 1 WHERE 0) WHERE id = 5 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT 'a', 1, 2) WHERE id = 5",
+    "UPDATE t SET (grp, qty) = (SELECT 'a') WHERE id = 5",
+    "UPDATE t SET (grp, qty) = (SELECT 'a' WHERE 0) WHERE id = 5",
+    "UPDATE t SET qty = (SELECT 1, 2) WHERE id = 5",
+    "UPDATE t SET (grp, qty) = ((SELECT 'p'), (SELECT 8)) WHERE id = 4 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT a, b FROM (SELECT 'w' AS a, 11 AS b)) WHERE id = 3 RETURNING id, grp, qty",
+    "WITH two AS (SELECT 'w' AS a, 11 AS b) UPDATE t SET (grp, qty) = (SELECT a, b FROM two) WHERE id = 2 RETURNING id, grp, qty",
+    "UPDATE t SET (grp, qty) = (SELECT 'v', 7 FROM (SELECT 1) WHERE t.id = 5) WHERE id = 5 RETURNING id, grp, qty",
+    "UPDATE t SET (note, qty) = (SELECT CASE WHEN t.id = 1 THEN 'one!' ELSE 'other' END, t.qty + 1) WHERE id IN (1,2) RETURNING id, note, qty",
+    "UPDATE t SET (grp, qty) = (SELECT 'q', 77) FROM (SELECT 1 AS k) AS s WHERE s.k = t.id RETURNING id, grp, qty",
+    "UPDATE t SET note = s.label FROM (SELECT id, label FROM src) AS s WHERE t.id = s.id AND s.id = 6",
+    "UPDATE t SET note = 'miss' FROM (SELECT id, label FROM src) AS s WHERE s.id = t.id AND s.id = 999 RETURNING id, note",
+  ]
+  let ran = run_statements(stats, "cte", odb, connection, statements)?
+  stats = ran.stats
+  let queries = [
+    "SELECT id, grp, qty, note FROM t ORDER BY id",
+    "SELECT id, delta, label FROM src ORDER BY id",
+    "SELECT id, factor FROM adj ORDER BY id",
+    "SELECT id, v FROM u ORDER BY id",
+  ]
+  stats = verify_database(stats, "cte", odb, ran.connection.snapshot, dir / "cte_verify.db", queries)?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
@@ -1333,6 +1395,7 @@ proc main() {
   stats = scenario_core(stats, dir)?
   stats = scenario_without_rowid(stats, dir)?
   stats = scenario_update_from(stats, dir)?
+  stats = scenario_cte_and_subqueries(stats, dir)?
   stats = scenario_large(stats, dir)?
   stats = scenario_refusals(stats, dir)?
   stats = scenario_random(stats, dir)?

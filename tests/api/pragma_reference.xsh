@@ -1041,10 +1041,10 @@ proc scenario_refusals(stats_in: Stats) -> Result[Stats] {
   let names = [
     "analysis_limit", "automatic_index", "cache_spill", "case_sensitive_like", "cell_size_check",
     "checkpoint_fullfsync", "collation_list", "compile_options", "count_changes", "data_version",
-    "default_cache_size", "defer_foreign_keys", "empty_result_callbacks",
+    "default_cache_size", "empty_result_callbacks",
     "foreign_key_list", "freelist_count", "full_column_names", "fullfsync", "function_list",
     "hard_heap_limit", "index_info", "index_list", "index_xinfo", "lock_proxy_file", "module_list",
-    "pragma_list", "read_uncommitted", "recursive_triggers", "reverse_unordered_selects",
+    "pragma_list", "read_uncommitted", "reverse_unordered_selects",
     "schema_version", "secure_delete", "short_column_names", "shrink_memory", "soft_heap_limit",
     "table_list", "temp_store_directory", "threads", "writable_schema",
   ]
@@ -1078,6 +1078,67 @@ proc scenario_refusals(stats_in: Stats) -> Result[Stats] {
 
 pure next_random(state_in: Int) -> Int {
   (state_in * 1103515245 + 12345).word_and(2147483647)
+}
+
+proc scenario_pragma_settings(stats_in: Stats) -> Result[Stats] {
+  var stats = stats_in
+  let odb = sqlite.memory()?
+  let state = fresh_state()?
+  let sqls = [
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA recursive_triggers",
+    "PRAGMA defer_foreign_keys = 1",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 0",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = ON",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = OFF",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 2",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = -1",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = abc",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 'TRUE'",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = yes",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "PRAGMA defer_foreign_keys(x)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys(1)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA recursive_triggers = 1",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 0",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = ON",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = OFF",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 2",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = -1",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = abc",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 'TRUE'",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = yes",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 1",
+    "PRAGMA recursive_triggers(x)",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers(1)",
+    "PRAGMA recursive_triggers",
+    "PRAGMA defer_foreign_keys",
+  ]
+  let result = run_sqls(stats, state, odb, "settings", sqls)?
+  stats = result.stats
+  let _ = odb.close()?
+  Ok(stats)
 }
 
 proc scenario_random(stats_in: Stats) -> Result[Stats] {
@@ -1136,6 +1197,8 @@ proc check_settings_codec(stats_in: Stats) -> Result[Stats] {
   changed.ignore_check_constraints = true
   changed.legacy_alter_table = true
   changed.locking_mode = true
+  changed.defer_foreign_keys = true
+  changed.recursive_triggers = true
   changed.max_page_count = 1234
   changed.trusted_schema = false
   changed.query_only = true
@@ -1437,6 +1500,7 @@ proc main() {
   stats = scenario_tables(stats)?
   stats = scenario_foreign_keys(stats)?
   stats = scenario_refusals(stats)?
+  stats = scenario_pragma_settings(stats)?
   stats = scenario_random(stats)?
   stats = scenario_integrity_scope(stats, dir)?
   stats = check_settings_codec(stats)?

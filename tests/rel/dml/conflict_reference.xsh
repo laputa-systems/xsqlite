@@ -1171,8 +1171,6 @@ proc scenario_refusals(stats_in: Stats, dir: Path) -> Result[Stats] {
     RefusalCase(sql: "UPDATE gen SET a = 1", feature: "generated column", part: "generated"),
     RefusalCase(sql: "INSERT INTO rt VALUES(1, 0.0, 1.0, 0.0, 1.0)", feature: "virtual table", part: "virtual table"),
     RefusalCase(sql: "UPDATE rt SET minx = 2.0 WHERE id = 1", feature: "virtual table", part: "virtual table"),
-    RefusalCase(sql: "WITH c AS (SELECT 1 AS x) UPDATE base SET a = 1", feature: "common table expression", part: "WITH"),
-    RefusalCase(sql: "UPDATE base SET a = 1 FROM (SELECT id FROM base) AS q WHERE q.id = base.id", feature: "subquery", part: "subqueries in FROM"),
     RefusalCase(sql: "UPDATE base INDEXED BY base_a SET a = 1 WHERE id = 1", feature: "index hint", part: "index hint"),
   ]
   for item in refusals {
@@ -1573,6 +1571,53 @@ proc check_negative_control(stats_in: Stats) -> Stats {
   Stats(scenarios: next.scenarios, comparisons: next.comparisons, disagreements: next.disagreements, reported: next.reported, refusals: next.refusals, negative_checks: stats_in.negative_checks + 1)
 }
 
+proc scenario_partial_targets(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE part(id INTEGER PRIMARY KEY, email TEXT, active INTEGER)",
+    "CREATE UNIQUE INDEX part_email ON part(email) WHERE active = 1",
+    "INSERT INTO part VALUES(1,'a@x',1),(2,'a@x',0),(3,'b@x',1)",
+    "CREATE TABLE full_t(a INT UNIQUE, b INT)",
+    "CREATE INDEX full_t_b ON full_t(b)",
+    "INSERT INTO full_t VALUES(1,10),(2,20)",
+  ]
+  prepare_images(dir, "part", setup, 4096)?
+  let odb = sqlite.open(dir / "part_oracle.db")?
+  let start_snapshot = source.open_quiescent(dir / "part_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, false)
+  let statements = [
+    "INSERT INTO part VALUES(4,'b@x',1) ON CONFLICT(email) WHERE active = 1 DO UPDATE SET active = 0 RETURNING id, email, active",
+    "INSERT INTO part VALUES(4,'b@x',1) ON CONFLICT(email) WHERE active = 1 DO UPDATE SET active = excluded.active RETURNING id, email, active",
+    "INSERT INTO part VALUES(5,'a@x',0) ON CONFLICT(email) WHERE active = 1 DO NOTHING RETURNING id, email, active",
+    "INSERT INTO part VALUES(6,'a@x',1) ON CONFLICT(email) WHERE active = 1 DO NOTHING RETURNING id, email, active",
+    "INSERT INTO part VALUES(7,'a@x',1) ON CONFLICT(email) WHERE active = 1 DO UPDATE SET active = 2 RETURNING id, email, active",
+    "INSERT INTO part VALUES(8,'a@x',1) ON CONFLICT(email) WHERE part.active = 1 DO NOTHING RETURNING id, email, active",
+    "INSERT INTO part AS p VALUES(9,'c@x',1) ON CONFLICT(email) WHERE p.active = 1 DO UPDATE SET active = 3 RETURNING id, email, active",
+    "INSERT INTO part VALUES(10,'d@x',1) ON CONFLICT(email) WHERE (active = 1) DO UPDATE SET active = 4 RETURNING id, email, active",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE 1 = active DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE active = 2 DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE active = TRUE DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE active = 1.0 DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE nope = 1 DO NOTHING",
+    "INSERT INTO part VALUES(11,'e@x',1) ON CONFLICT(email) WHERE excluded.active = 1 DO NOTHING",
+    "INSERT INTO full_t VALUES(1,99) ON CONFLICT(a) WHERE 1 DO UPDATE SET b = 50 RETURNING a, b",
+    "INSERT INTO full_t VALUES(3,30) ON CONFLICT(a) WHERE a = 1 DO UPDATE SET b = 60 RETURNING a, b",
+    "INSERT INTO full_t VALUES(4,40) ON CONFLICT(a) WHERE nope = 1 DO NOTHING",
+    "INSERT INTO full_t VALUES(5,50) ON CONFLICT(b) WHERE 1 DO NOTHING",
+  ]
+  let ran = run_statements(stats, "part", odb, connection, statements)?
+  stats = ran.stats
+  let queries = [
+    "SELECT id, email, active FROM part ORDER BY id",
+    "SELECT a, b FROM full_t ORDER BY a",
+  ]
+  stats = verify_database(stats, "part", odb, ran.connection.snapshot, dir / "part_verify.db", queries)?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
@@ -1583,6 +1628,7 @@ proc main() {
   stats = scenario_core(stats, dir)?
   stats = scenario_error_precedence(stats, dir)?
   stats = scenario_upsert(stats, dir)?
+  stats = scenario_partial_targets(stats, dir)?
   stats = scenario_update(stats, dir)?
   stats = scenario_transactions(stats, dir)?
   stats = scenario_large(stats, dir)?

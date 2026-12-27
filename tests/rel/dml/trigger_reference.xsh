@@ -1,4 +1,4 @@
-##! Reference comparison of triggers against SQLite 3.54.1: BEFORE, AFTER and INSTEAD OF triggers for INSERT, UPDATE, UPDATE OF and DELETE, WHEN, NEW and OLD, RAISE actions, trigger order, recursive triggers off, limits.trigger_depth, changes and last rowid scoping, nested and mutating triggers, conflict interactions, view triggers, DDL, seeded random statements, integrity checks and a negative control.
+##! Reference comparison of triggers against SQLite 3.54.1: BEFORE, AFTER and INSTEAD OF triggers for INSERT, UPDATE, UPDATE OF and DELETE, WHEN, NEW and OLD, RAISE actions, trigger order, PRAGMA recursive_triggers off and on with recursion depth, limits.trigger_depth, changes and last rowid scoping, nested and mutating triggers, conflict interactions, view triggers, DDL, seeded random statements, integrity checks and a negative control.
 
 use src.api.engine as engine
 use src.catalog.catalog
@@ -222,6 +222,7 @@ pure parsed_returns_rows(parsed: ast.Parsed) -> Bool {
     ast.InsertRows(insert) => insert.returning.len() > 0,
     ast.UpdateRows(update) => update.returning.len() > 0,
     ast.DeleteRows(deletion) => deletion.returning.len() > 0,
+    ast.RunPragma(item) => item.argument == null,
     else => false,
   }
 }
@@ -1135,6 +1136,83 @@ proc check_negative_control(stats_in: Stats) -> Stats {
   Stats(scenarios: next.scenarios, comparisons: next.comparisons, disagreements: next.disagreements, reported: next.reported, checks: next.checks, negative_checks: stats_in.negative_checks + 1)
 }
 
+proc scenario_recursive(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE cnt(id INTEGER PRIMARY KEY, n INTEGER)",
+    "INSERT INTO cnt VALUES(1, 0)",
+    "CREATE TRIGGER cnt_up AFTER UPDATE ON cnt WHEN NEW.n < 5 BEGIN UPDATE cnt SET n = n + 1 WHERE id = NEW.id; END",
+    "CREATE TABLE chain(id INTEGER PRIMARY KEY, n INTEGER)",
+    "CREATE TABLE chain_log(id INTEGER PRIMARY KEY, msg TEXT)",
+    "INSERT INTO chain VALUES(1, 0)",
+    "CREATE TRIGGER chain_log_tr AFTER UPDATE ON chain WHEN NEW.n < 4 BEGIN INSERT INTO chain_log(msg) VALUES('log ' || NEW.n); END",
+    "CREATE TRIGGER chain_inc AFTER UPDATE ON chain WHEN NEW.n < 4 BEGIN UPDATE chain SET n = NEW.n + 1 WHERE id = NEW.id; END",
+    "CREATE TABLE two(id INTEGER PRIMARY KEY, n INTEGER)",
+    "INSERT INTO two VALUES(1, 0)",
+    "CREATE TRIGGER two_a AFTER UPDATE ON two WHEN NEW.n < 4 BEGIN UPDATE two SET n = n + 1 WHERE id = NEW.id; END",
+    "CREATE TRIGGER two_b AFTER UPDATE ON two WHEN NEW.n < 4 BEGIN UPDATE two SET n = n + 1 WHERE id = NEW.id; END",
+  ]
+  let pair = open_pair(dir, "rec", setup, 4096, limits())?
+  let odb = sqlite.open(dir / "rec_oracle.db")?
+  let connection = pair.connection
+  let statements = [
+    "PRAGMA recursive_triggers",
+    "UPDATE cnt SET n = 2 WHERE id = 1",
+    "SELECT id, n FROM cnt ORDER BY id",
+    "PRAGMA recursive_triggers = ON",
+    "PRAGMA recursive_triggers",
+    "UPDATE cnt SET n = 2 WHERE id = 1",
+    "SELECT id, n FROM cnt ORDER BY id",
+    "PRAGMA recursive_triggers = OFF",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 1",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = -1",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 2",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = 'TRUE'",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = abc",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = yes",
+    "PRAGMA recursive_triggers",
+    "PRAGMA recursive_triggers = OFF",
+    "PRAGMA recursive_triggers",
+    "UPDATE chain SET n = 1 WHERE id = 1",
+    "SELECT id, n FROM chain ORDER BY id",
+    "SELECT id, msg FROM chain_log ORDER BY id",
+    "PRAGMA recursive_triggers = ON",
+    "UPDATE chain SET n = 1 WHERE id = 1",
+    "SELECT id, n FROM chain ORDER BY id",
+    "SELECT id, msg FROM chain_log ORDER BY id",
+    "BEGIN",
+    "PRAGMA recursive_triggers = OFF",
+    "COMMIT",
+    "PRAGMA recursive_triggers",
+    "BEGIN",
+    "PRAGMA recursive_triggers = ON",
+    "ROLLBACK",
+    "PRAGMA recursive_triggers",
+    "UPDATE two SET n = 1 WHERE id = 1",
+    "SELECT id, n FROM two ORDER BY id",
+    "PRAGMA recursive_triggers = OFF",
+    "UPDATE two SET n = 1 WHERE id = 1",
+    "SELECT id, n FROM two ORDER BY id",
+  ]
+  let ran = run_statements(stats, "rec", odb, connection, statements, limits())?
+  stats = ran.stats
+  let queries = [
+    "SELECT id, n FROM cnt ORDER BY id",
+    "SELECT id, n FROM chain ORDER BY id",
+    "SELECT rowid, id, msg FROM chain_log ORDER BY rowid",
+    "SELECT id, n FROM two ORDER BY id",
+  ]
+  stats = verify_database(stats, "rec", odb, ran.connection.snapshot, dir / "rec_verify.db", queries)?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
@@ -1150,6 +1228,7 @@ proc main() {
   stats = scenario_view(stats, dir)?
   stats = scenario_ddl(stats, dir)?
   stats = scenario_random(stats, dir)?
+  stats = scenario_recursive(stats, dir)?
   stats = scenario_limits(stats)?
   stats = check_negative_control(stats)
   assert stats.comparisons > 0, "reference made no comparisons"
