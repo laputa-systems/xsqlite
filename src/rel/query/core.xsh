@@ -33,6 +33,22 @@ use src.storage.tree.table as table_tree
 use src.storage.tree.types as tree
 
 type ColumnMeta = {name: Str, affinity: value.Affinity, collation: value.Collation}
+type TempScope = {views: Map[schema.View], snapshot: cpage.Snapshot?}
+
+pure empty_temp_scope() -> TempScope {
+  var views: Map[schema.View] = {}
+  TempScope(views: views, snapshot: null)
+}
+
+pure temp_scope_of(connection: conn.Connection) -> TempScope {
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      let snapshot: cpage.Snapshot? = item.snapshot
+      return TempScope(views: item.schema.views, snapshot: snapshot)
+    }
+  }
+  empty_temp_scope()
+}
 enum OutputSource { OutputColumn(Int), OutputCompute(ast.Expr), OutputGroupKey(Int) }
 type OutputItem = {source: OutputSource}
 type AliasBinding = {name: Str, output_index: Int, affinity: value.Affinity, collation: value.Collation, raw: ast.Expr?}
@@ -63,7 +79,7 @@ type FtsSearchLookup = {search: fts_read.Search, rowids: Map[Bool]}
 enum FtsCallKind { FtsCallNone, FtsCallMatch, FtsCallBm25 }
 const FTS_MATCH_CALL = "__xsqlite_fts5_match__"
 const FTS_BM25_CALL = "__xsqlite_fts5_bm25__"
-type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?, fts: FtsQuery?}
+type SourceRuntime = {snapshot: cpage.Snapshot, max_payload: Int, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, subqueries: List[SubqueryEntry], outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?, fts: FtsQuery?, temp_snapshot: cpage.Snapshot?}
 type RecursiveBinding = {name: Str, columns: List[ColumnMeta]}
 type RecursiveCtePlan = {columns: List[ColumnMeta], initial: List[QueryPlan], recursive: List[QueryPlan], distinct: Bool, limit: Int, offset: Int}
 type BufferedRow = {keys: List[value.Value], args: List[value.Value]}
@@ -71,11 +87,11 @@ type Runner = {plan: grouping.AggregatePlan, state: aggregate.AggregateState, se
 type GroupAccum = {keys: List[value.Value], source_row: List[value.Value], row_count: Int, reg_hit: Bool, runners: List[Runner]}
 type StepResult = {group: GroupAccum, buffered: Int}
 type TableSourcePlan = {table: schema.Table, seek_rowid: Int?}
-enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan), PlanWorking, PlanCteRecursion(RecursiveCtePlan) }
+enum SourcePlan { PlanNone, PlanTable(TableSourcePlan), PlanSystem, PlanSystemTemp, PlanView(QueryPlan), PlanSubquery(QueryPlan), PlanFunction(FunctionPlan), PlanJoin(JoinPlan), PlanWorking, PlanCteRecursion(RecursiveCtePlan) }
 enum CompoundMember { CompoundRoot(QueryPlan), CompoundNext(ast.CompoundOp, QueryPlan) }
 type BaseTableData = {table: schema.Table}
 type BaseViewData = {inner: QueryPlan}
-enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan), BaseWorking, BaseCteRecursion(RecursiveCtePlan) }
+enum SourceBase { BaseNone, BaseTable(BaseTableData), BaseSystem, BaseSystemTemp, BaseView(BaseViewData), BaseSubquery(QueryPlan), BaseFunction(FunctionPlan), BaseJoin(JoinPlan), BaseWorking, BaseCteRecursion(RecursiveCtePlan) }
 type CompiledSource = {scope: relation.Scope, display_names: List[Str], needs_unique: List[Bool], has_right_full: Bool, source_name: Str?, base: SourceBase, star_all: List[join_layout.StarEntry], star_sources: List[join_layout.StarSource], subs: List[SubqueryEntry]}
 enum SubqueryKind { SubqueryScalar, SubqueryExists, SubqueryIn }
 enum SubqueryBody { Precompute(Bool, List[List[value.Value]], failure.DbError?), Live(QueryPlan) }
@@ -108,13 +124,14 @@ type QueryPlan = {
   limits: transaction.Limits,
   max_payload: Int,
   snapshot: cpage.Snapshot,
+  temp_snapshot: cpage.Snapshot?,
   subqueries: List[SubqueryEntry],
   result_exprs: List[ast.Expr],
   result_has_collation: List[Bool],
   compound_members: List[CompoundMember]?,
   fts: FtsQuery?,
 }
-type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue], ctes: cte.CteScopeRef, cte_stack: List[Str], recursive_binding: RecursiveBinding?}
+type CompileContext = {schema: schema.Schema, snapshot: cpage.Snapshot, parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, max_payload: Int, outer_scopes: List[relation.Scope], depth: Int, probe: Bool, view_stack: List[Str], aliases: List[AliasValue], ctes: cte.CteScopeRef, cte_stack: List[Str], recursive_binding: RecursiveBinding?, temp: TempScope}
 type CompiledOutput = {columns: List[ColumnMeta], has_collation: List[Bool], items: List[OutputItem], aliases: List[AliasBinding], named_outputs: List[AliasBinding], subs: List[SubqueryEntry]}
 type CompiledWindowPass = {pass: window_support.WindowPassPlan, subs: List[SubqueryEntry]}
 type OrderCompiled = {keys: List[OrderKeyPlan], sort_keys: List[sort.SortKey], subs: List[SubqueryEntry]}
@@ -123,7 +140,7 @@ type StarPart = {columns: List[ColumnMeta], items: List[OutputItem]}
 type CollInfo = {kind: value.Collation, explicit: Bool, has: Bool}
 type PeeledOrdinal = {core: ast.Expr, has_collate: Bool, collation: Str?}
 enum ColumnResolution { ColumnFound(Int, Int, Bool), ColumnString, ColumnMissing }
-enum SourceChoice { ChoiceNone, ChoiceTable(schema.Table), ChoiceView(schema.View), ChoiceSystem }
+enum SourceChoice { ChoiceNone, ChoiceTable(schema.Table), ChoiceView(schema.View, Bool), ChoiceSystem, ChoiceSystemTemp }
 
 pure ascii_fold(text: Str) -> Str {
   var codes: List[Int] = []
@@ -766,7 +783,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
             let alias = find_alias_value(ctx.aliases, reference.name)
             if alias != null {
               let chosen = alias ?? AliasValue(name: "", expr: ast.Literal(value.SqlNull))
-              let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
+              let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding, temp: ctx.temp)
               return compile_expr(alias_ctx, base, chosen.expr, [], allow_aggregate, allow_row)
             }
           }
@@ -846,7 +863,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
         ast.InSelect(select) => {
           let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
           if ctx.probe {
-            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
             if child_ctx.depth > ctx.limits.expression_depth {
               return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
             }
@@ -869,7 +886,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
           let subject = compile_expr(ctx, base, test.subject, scopes, allow_aggregate, true)?
           let select_ast = in_table_select(table)
           if ctx.probe {
-            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+            let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
             if child_ctx.depth > ctx.limits.expression_depth {
               return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
             }
@@ -928,7 +945,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
     ast.Function(call) => compile_function_expr(ctx, base, call, scopes, allow_aggregate),
     ast.Exists(select) => {
       if ctx.probe {
-        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
         if child_ctx.depth > ctx.limits.expression_depth {
           return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
         }
@@ -941,7 +958,7 @@ proc compile_expr(ctx: CompileContext, base: Int, expr: ast.Expr, scopes: List[r
     },
     ast.Scalar(select) => {
       if ctx.probe {
-        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+        let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: full, depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
         if child_ctx.depth > ctx.limits.expression_depth {
           return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
         }
@@ -1682,6 +1699,7 @@ proc compile_values(ctx: CompileContext, select: ast.Select, rows: List[List[ast
     limits: ctx.limits,
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
+    temp_snapshot: ctx.temp.snapshot,
     subqueries: subs,
     result_exprs: result_exprs,
     result_has_collation: has_collation,
@@ -1768,15 +1786,16 @@ proc check_view_hint(hint: ast.IndexHint) -> Result[Unit, failure.DbError] {
   }
 }
 
-proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?) -> Result[CompiledSource, failure.DbError] {
-  let key = ascii_fold(view.name)
+proc compile_view_source(ctx: CompileContext, view: schema.View, alias: Str?, temporary: Bool) -> Result[CompiledSource, failure.DbError] {
+  let key = if temporary { "temp:" + ascii_fold(view.name) } else { "main:" + ascii_fold(view.name) }
   if contains_str(ctx.view_stack, key) {
     return Err(failure.DbError.Sql(message: "view " + view.name + " is circularly defined"))
   }
   if ctx.view_stack.len() >= ctx.limits.expression_depth {
     return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "view nesting exceeds the expression depth limit"))
   }
-  let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack + [key], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
+  let child_temp = if temporary { ctx.temp } else { empty_temp_scope() }
+  let child_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack + [key], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null, temp: child_temp)
   let inner = compile_select_with(child_ctx, view.definition.select)?
   var base_names: List[Str] = []
   if view.definition.columns.len() > 0 {
@@ -1866,7 +1885,7 @@ proc compile_recursive_cte_source(ctx: CompileContext, matched: cte.CteMatch, bo
   let finals = cte_result_names(spec.name, spec.columns, actual_names)?
   let columns = named_columns(first.columns, finals)
   let binding = RecursiveBinding(name: spec.name, columns: columns)
-  let recursive_ctx = CompileContext(schema: body_ctx.schema, snapshot: body_ctx.snapshot, parameters: body_ctx.parameters, facts: body_ctx.facts, limits: body_ctx.limits, max_payload: body_ctx.max_payload, outer_scopes: body_ctx.outer_scopes, depth: body_ctx.depth, probe: body_ctx.probe, view_stack: body_ctx.view_stack, aliases: [], ctes: body_ctx.ctes, cte_stack: body_ctx.cte_stack, recursive_binding: binding)
+  let recursive_ctx = CompileContext(schema: body_ctx.schema, snapshot: body_ctx.snapshot, parameters: body_ctx.parameters, facts: body_ctx.facts, limits: body_ctx.limits, max_payload: body_ctx.max_payload, outer_scopes: body_ctx.outer_scopes, depth: body_ctx.depth, probe: body_ctx.probe, view_stack: body_ctx.view_stack, aliases: [], ctes: body_ctx.ctes, cte_stack: body_ctx.cte_stack, recursive_binding: binding, temp: body_ctx.temp)
   var recursive_plans: List[QueryPlan] = []
   for term in shape.recursive {
     let plan = compile_compound_term(recursive_ctx, term)?
@@ -1904,7 +1923,7 @@ proc compile_cte_source(ctx: CompileContext, matched: cte.CteMatch, ts: ast.Tabl
   let body_select = match spec.body {
     ast.CteSelect(inner) => inner,
   }
-  let body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: matched.scope.outer_scopes, depth: matched.scope.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: cte.CteScopePresent(matched.scope), cte_stack: ctx.cte_stack + [folded], recursive_binding: null)
+  let body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: matched.scope.outer_scopes, depth: matched.scope.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: [], ctes: cte.CteScopePresent(matched.scope), cte_stack: ctx.cte_stack + [folded], recursive_binding: null, temp: ctx.temp)
   let shape = cte.analyze_body(spec.name, body_select.body, matched.scope.recursive)?
   let source_name = if ts.alias != null { ts.alias ?? spec.name } else { spec.name }
   match shape.kind {
@@ -1930,8 +1949,11 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[Co
   } else {
     reference.name
   }
-  if schema_name != null and !ident_eq(schema_name ?? "", "main") {
-    return Err(failure.DbError.Sql(message: "no such table: " + display))
+  if schema_name != null {
+    let folded_schema = ascii_fold(schema_name ?? "")
+    if folded_schema != "main" and folded_schema != "temp" {
+      return Err(failure.DbError.Sql(message: "no such table: " + display))
+    }
   }
   if schema_name == null {
     let binding = ctx.recursive_binding
@@ -1945,30 +1967,46 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[Co
       return compile_cte_source(ctx, matched, ts)
     }
   }
+  let schema_main = schema_name == null or ident_eq(schema_name ?? "", "main")
+  let schema_temp = schema_name != null and ident_eq(schema_name ?? "", "temp")
   let key = ascii_fold(reference.name)
   var choice = ChoiceNone
-  match ctx.schema.tables.get(key) {
-    Ok(table) => { choice = ChoiceTable(table) },
-    Err(_) => {
-      match ctx.schema.views.get(key) {
-        Ok(view) => { choice = ChoiceView(view) },
-        Err(_) => {
-          if key == "sqlite_schema" or key == "sqlite_master" {
-            choice = ChoiceSystem
-          } else {
-            let loaded = catalog.load_catalog(ctx.snapshot, ctx.limits)?
-            match loaded.unsupported.get(key) {
-              Ok(object) => {
-                return Err(failure.DbError.Unsupported(feature: object.feature, message: object.message))
-              },
-              Err(_) => {}
-            }
-            match loaded.schema.tables.get(key) {
-              Ok(table) => { choice = ChoiceTable(table) },
-              Err(_) => {
-                match loaded.schema.views.get(key) {
-                  Ok(view) => { choice = ChoiceView(view) },
-                  Err(_) => {}
+  if schema_temp or schema_name == null {
+    if key == "sqlite_temp_schema" or key == "sqlite_temp_master" {
+      choice = ChoiceSystemTemp
+    } else if schema_temp and (key == "sqlite_schema" or key == "sqlite_master") {
+      choice = ChoiceSystemTemp
+    } else {
+      match ctx.temp.views.get(key) {
+        Ok(view) => { choice = ChoiceView(view, true) },
+        Err(_) => {},
+      }
+    }
+  }
+  if schema_main and choice == ChoiceNone {
+    match ctx.schema.tables.get(key) {
+      Ok(table) => { choice = ChoiceTable(table) },
+      Err(_) => {
+        match ctx.schema.views.get(key) {
+          Ok(view) => { choice = ChoiceView(view, false) },
+          Err(_) => {
+            if key == "sqlite_schema" or key == "sqlite_master" {
+              choice = ChoiceSystem
+            } else {
+              let loaded = catalog.load_catalog(ctx.snapshot, ctx.limits)?
+              match loaded.unsupported.get(key) {
+                Ok(object) => {
+                  return Err(failure.DbError.Unsupported(feature: object.feature, message: object.message))
+                },
+                Err(_) => {}
+              }
+              match loaded.schema.tables.get(key) {
+                Ok(table) => { choice = ChoiceTable(table) },
+                Err(_) => {
+                  match loaded.schema.views.get(key) {
+                    Ok(view) => { choice = ChoiceView(view, false) },
+                    Err(_) => {}
+                  }
                 }
               }
             }
@@ -1985,9 +2023,9 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[Co
       let entries = scope_star_entries(scope, source_name)
       Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseTable(BaseTableData(table: table)), star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: []))
     },
-    ChoiceView(view) => {
+    ChoiceView(view, temporary) => {
       check_view_hint(ts.hint)?
-      compile_view_source(ctx, view, ts.alias)
+      compile_view_source(ctx, view, ts.alias, temporary)
     },
     ChoiceSystem => {
       check_view_hint(ts.hint)?
@@ -1995,6 +2033,13 @@ proc compile_table_source(ctx: CompileContext, ts: ast.TableSource) -> Result[Co
       let scope = system_scope(source_name)
       let entries = scope_star_entries(scope, source_name)
       Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseSystem, star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: []))
+    },
+    ChoiceSystemTemp => {
+      check_view_hint(ts.hint)?
+      let source_name = if ts.alias != null { ts.alias ?? reference.name } else { reference.name }
+      let scope = system_scope(source_name)
+      let entries = scope_star_entries(scope, source_name)
+      Ok(CompiledSource(scope: scope, display_names: scope_display_names(scope), needs_unique: false_flags(scope.columns.len()), has_right_full: false, source_name: source_name, base: BaseSystemTemp, star_all: entries, star_sources: [join_layout.StarSource(source: source_name, entries: entries)], subs: []))
     },
     ChoiceNone => Err(failure.DbError.Sql(message: "no such table: " + display)),
   }
@@ -2152,6 +2197,7 @@ pure plan_of(base: SourceBase) -> SourcePlan {
     BaseNone => PlanNone,
     BaseTable(info) => PlanTable(TableSourcePlan(table: info.table, seek_rowid: null)),
     BaseSystem => PlanSystem,
+    BaseSystemTemp => PlanSystemTemp,
     BaseView(info) => PlanView(info.inner),
     BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
@@ -2585,7 +2631,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
   let result_has_collation = output.has_collation
   total_subs = total_subs + output.subs
   base = total_subs.len()
-  let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases), ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
+  let alias_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: merge_alias_values(alias_values(output.aliases, output.items, source.scope, ctx.outer_scopes), ctx.aliases), ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding, temp: ctx.temp)
   var sf_aggregate = core.group_by.len() > 0
   for item in output.items {
     match item.source {
@@ -2860,6 +2906,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
       PlanTable(TableSourcePlan(table: info.table, seek_rowid: found_seek))
     },
     BaseSystem => PlanSystem,
+    BaseSystemTemp => PlanSystemTemp,
     BaseView(info) => PlanView(info.inner),
     BaseSubquery(info) => PlanSubquery(info),
     BaseFunction(info) => PlanFunction(info),
@@ -2904,6 +2951,7 @@ proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore)
     limits: ctx.limits,
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
+    temp_snapshot: ctx.temp.snapshot,
     subqueries: total_subs,
     result_exprs: result_exprs,
     result_has_collation: result_has_collation,
@@ -3325,6 +3373,7 @@ proc compile_compound(ctx: CompileContext, select: ast.Select, op: ast.CompoundO
     limits: ctx.limits,
     max_payload: ctx.max_payload,
     snapshot: ctx.snapshot,
+    temp_snapshot: ctx.temp.snapshot,
     subqueries: [],
     result_exprs: term_plans[0].result_exprs,
     result_has_collation: merged_has,
@@ -3340,7 +3389,7 @@ proc compile_select_with(ctx: CompileContext, select: ast.Select) -> Result[Quer
     let clause = normalized.with_clause ?? ast.WithClause(recursive: false, tables: [])
     cte.check_duplicate_names(clause.tables)?
     let scope = cte.CteScope(tables: clause.tables, recursive: clause.recursive, outer: ctx.ctes, outer_scopes: ctx.outer_scopes, depth: ctx.depth)
-    body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: cte.CteScopePresent(scope), cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding)
+    body_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: ctx.outer_scopes, depth: ctx.depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: cte.CteScopePresent(scope), cte_stack: ctx.cte_stack, recursive_binding: ctx.recursive_binding, temp: ctx.temp)
   }
   match normalized.body {
     ast.Core(core) => compile_core(body_ctx, normalized, core),
@@ -4349,7 +4398,7 @@ proc compile_nested_plan(ctx: CompileContext, select: ast.Select, outer_scopes: 
   if child_depth > ctx.limits.expression_depth {
     return Err(failure.DbError.ResourceLimit(limit: "expression_depth", message: "subquery nesting exceeds the expression depth limit"))
   }
-  let child = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: outer_scopes, depth: child_depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+  let child = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: outer_scopes, depth: child_depth, probe: ctx.probe, view_stack: ctx.view_stack, aliases: ctx.aliases, ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
   compile_select_with(child, select)
 }
 
@@ -4358,7 +4407,7 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
   if ctx.probe {
     return Ok(SubqueryEntry(columns: plan.columns, body: Precompute(true, [], null)))
   }
-  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null)
+  let probe_ctx = CompileContext(schema: ctx.schema, snapshot: ctx.snapshot, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, max_payload: ctx.max_payload, outer_scopes: [], depth: ctx.depth + 1, probe: true, view_stack: ctx.view_stack, aliases: [], ctes: ctx.ctes, cte_stack: ctx.cte_stack, recursive_binding: null, temp: ctx.temp)
   let probe_ok = match compile_select_with(probe_ctx, select) {
     Ok(_) => true,
     Err(_) => false,
@@ -4388,13 +4437,13 @@ proc build_subquery_entry(ctx: CompileContext, select: ast.Select, outer_scopes:
 }
 
 proc evaluate_compiled_constant(ctx: CompileContext, expr: ast.Expr, subs_in: List[SubqueryEntry]) -> Result[value.Value, failure.DbError] {
-  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [], working_row: null, fts: null)
+  let runtime = SourceRuntime(snapshot: ctx.snapshot, max_payload: ctx.max_payload, parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits, subqueries: subs_in, outer_scopes: [], outer_rows: [], working_row: null, fts: null, temp_snapshot: ctx.temp.snapshot)
   let env = relation.Env(scopes: [empty_scope()], rows: [[]], parameters: ctx.parameters, facts: ctx.facts, limits: ctx.limits)
   evaluate_expr_scalar(expr, env, runtime)
 }
 
 pure runtime_of(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], working_row: List[value.Value]?) -> SourceRuntime {
-  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows, working_row: working_row, fts: plan.fts)
+  SourceRuntime(snapshot: plan.snapshot, max_payload: plan.max_payload, parameters: plan.parameters, facts: plan.facts, limits: plan.limits, subqueries: plan.subqueries, outer_scopes: outer_scopes, outer_rows: outer_rows, working_row: working_row, fts: plan.fts, temp_snapshot: plan.temp_snapshot)
 }
 
 pure plan_env(scopes: List[relation.Scope], split_rows: List[List[value.Value]], parameters: List[value.Value], runtime: SourceRuntime) -> relation.Env {
@@ -4701,6 +4750,26 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
           }
           source_values += [value.SqlInt(item.rowid)]
           yield source_values
+        }
+      }
+    },
+    PlanSystemTemp => {
+      let temp_opt = runtime.temp_snapshot
+      if temp_opt != null {
+        let temp_snapshot = temp_opt ?? runtime.snapshot
+        if temp_snapshot.page_count >= 1 {
+          for item in table_tree.scan(temp_snapshot, 1, tree.Forward, null, runtime.max_payload) {
+            let raw = decode_table_record(item.record, 1)?
+            var source_values: List[value.Value] = []
+            var index = 0
+            while index < 5 {
+              let cell = if index < raw.len() { raw[index] } else { value.SqlNull }
+              source_values += [cell]
+              index += 1
+            }
+            source_values += [value.SqlInt(item.rowid)]
+            yield source_values
+          }
         }
       }
     },
@@ -5805,7 +5874,7 @@ export proc evaluate_over_rows(connection: conn.Connection, expr: ast.Expr, scop
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
   let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
-  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null, temp: temp_scope_of(connection))
   let columns: List[ast.OutputColumn] = [ast.Output(ast.OutputExpr(expr: expr, alias: null, source_text: ""))]
   let core = ast.SelectCore(distinct: false, columns: columns, source: null, filter: null, group_by: [], having: null, windows: [])
   let select = ast.Select(with_clause: null, body: ast.Core(core), order_by: [], limit: null, offset: null)
@@ -5835,7 +5904,7 @@ export proc run_select_scoped(connection: conn.Connection, select: ast.Select, p
   let now_ms = time.now()
   let facts = relation.Facts(last_rowid: connection.last_rowid, changes: connection.changes, total_changes: connection.total_changes, now_ms: now_ms)
   let max_payload = connection.limits.sql_bytes + connection.limits.value_bytes + 4096
-  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: outer_scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null)
+  let ctx = CompileContext(schema: connection.schema, snapshot: connection.snapshot, parameters: parameters, facts: facts, limits: connection.limits, max_payload: max_payload, outer_scopes: outer_scopes, depth: 0, probe: false, view_stack: [], aliases: [], ctes: cte.CteScopeMissing, cte_stack: [], recursive_binding: null, temp: temp_scope_of(connection))
   let plan = compile_select_with(ctx, select)?
   var names: List[Str] = []
   for column in plan.columns {

@@ -1,4 +1,4 @@
-##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE, DDL and ANALYZE dispatch, SQL load_extension() calls refused with SQLite's not authorized error, autocommit, explicit transactions and nested savepoints over retained snapshots, VACUUM INTO for file and memory connections, plain VACUUM compaction on file connections, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
+##! Statement engine over one logical connection: SELECT, INSERT, UPDATE, DELETE, DDL, ANALYZE and REINDEX dispatch, SQL load_extension() calls refused with SQLite's not authorized error, autocommit, explicit transactions and nested savepoints over retained snapshots, temporary views held in a connection-local temp database that savepoints and rollback restore, VACUUM INTO for file and memory connections, plain VACUUM compaction on file connections, with every other statement refused by name before any change. A statement that fails mid-way reports the connection it leaves behind (FAIL keeps partial changes, ROLLBACK rolls back the transaction) through step; execute drops that state.
 
 use src.api.backup as backup
 use src.api.pragma as pragma
@@ -20,8 +20,10 @@ use src.rel.dml.update_delete as dml_update_delete
 use src.rel.expr as rel_expr
 use src.rel.functions.scalar as scalar_fn
 use src.rel.query.core as query
+use src.rel.row_expr as row_expr
 use src.storage.space
 use src.storage.stat
+use src.storage.tree.index_write
 
 const READONLY_MESSAGE = "attempt to write a readonly database"
 
@@ -500,6 +502,7 @@ pure le_statement(statement: ast.Statement) -> failure.DbError? {
     ast.Attach(item) => le_expr(item.file),
     ast.Detach(_name) => null,
     ast.Analyze(_target) => null,
+    ast.Reindex(_target) => null,
   }
 }
 
@@ -528,6 +531,584 @@ pure delete_failure_connection(connection: conn.Connection, error: failure.DbErr
     },
     else => connection,
   }
+}
+
+pure storage_failure(error: Error) -> failure.DbError {
+  match error {
+    failure.DbError.Sql {message} => failure.DbError.Sql(message: message),
+    failure.DbError.Unsupported {feature, message} => failure.DbError.Unsupported(feature: feature, message: message),
+    failure.DbError.Constraint {kind, message} => failure.DbError.Constraint(kind: kind, message: message),
+    failure.DbError.Mismatch {message} => failure.DbError.Mismatch(message: message),
+    failure.DbError.TooBig {message} => failure.DbError.TooBig(message: message),
+    failure.DbError.Range {message} => failure.DbError.Range(message: message),
+    failure.DbError.Misuse {message} => failure.DbError.Misuse(message: message),
+    failure.DbError.Busy {message} => failure.DbError.Busy(message: message),
+    failure.DbError.BusyRecovery {message} => failure.DbError.BusyRecovery(message: message),
+    failure.DbError.BusySnapshot {message} => failure.DbError.BusySnapshot(message: message),
+    failure.DbError.Locked {message} => failure.DbError.Locked(message: message),
+    failure.DbError.ReadOnly {message} => failure.DbError.ReadOnly(message: message),
+    failure.DbError.Interrupted {message} => failure.DbError.Interrupted(message: message),
+    failure.DbError.SchemaChanged {message} => failure.DbError.SchemaChanged(message: message),
+    failure.DbError.CantOpen {message} => failure.DbError.CantOpen(message: message),
+    failure.DbError.NotADatabase {message} => failure.DbError.NotADatabase(message: message),
+    failure.DbError.Corrupt {page, message} => failure.DbError.Corrupt(page: page, message: message),
+    failure.DbError.Full {message} => failure.DbError.Full(message: message),
+    failure.DbError.Io {operation, message} => failure.DbError.Io(operation: operation, message: message),
+    failure.DbError.ResourceLimit {limit, message} => failure.DbError.ResourceLimit(limit: limit, message: message),
+    else => failure.DbError.Misuse(message: "unclassified storage error"),
+  }
+}
+
+pure temp_present(connection: conn.Connection) -> Bool {
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" { return true }
+  }
+  false
+}
+
+pure temp_view_named(connection: conn.Connection, name: Str) -> schema.View? {
+  let key = ascii_fold(name)
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      match item.schema.views.get(key) {
+        Ok(view) => { let found: schema.View? = view; return found },
+        Err(_) => {},
+      }
+    }
+  }
+  null
+}
+
+pure temp_view_refusal(connection: conn.Connection, stmt: ast.CreateView) -> failure.DbError? {
+  if stmt.name.schema != null {
+    let given = stmt.name.schema ?? ""
+    let folded = ascii_fold(given)
+    if folded == "temp" { return null }
+    if folded == "main" {
+      return failure.DbError.Sql(message: "temporary table name must be unqualified")
+    }
+    for item in connection.attached {
+      if ascii_fold(item.name) == folded {
+        return failure.DbError.Sql(message: "temporary table name must be unqualified")
+      }
+    }
+    return failure.DbError.Sql(message: "unknown database " + given)
+  }
+  null
+}
+
+pure temp_view_modification(connection: conn.Connection, name: ast.TableName) -> failure.DbError? {
+  if name.schema != null {
+    let folded = ascii_fold(name.schema ?? "")
+    if folded != "temp" { return null }
+  }
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      match item.schema.views.get(ascii_fold(name.name)) {
+        Ok(view) => { return failure.DbError.Sql(message: f"cannot modify {view.name} because it is a view") },
+        Err(_) => {},
+      }
+    }
+  }
+  null
+}
+
+proc with_temp_database(connection: conn.Connection, snapshot: cpage.Snapshot, loaded: schema.Schema) -> conn.Connection {
+  var updated: List[conn.AttachedDatabase] = []
+  var present = false
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      updated += [conn.AttachedDatabase(seq: item.seq, name: item.name, snapshot: snapshot, schema: loaded)]
+      present = true
+    } else {
+      updated += [item]
+    }
+  }
+  if !present {
+    updated += [conn.AttachedDatabase(seq: 1, name: "temp", snapshot: snapshot, schema: loaded)]
+  }
+  var next = connection
+  next.attached = updated
+  upgrade_state(next)
+}
+
+proc temp_view_execution(connection: conn.Connection, parsed: ast.Parsed, stmt: ast.CreateView) -> Result[conn.Execution, failure.DbError] {
+  if parsed.parameter_names.len() > 0 {
+    return Err(failure.DbError.Sql(message: "parameters are not allowed in views"))
+  }
+  let refusal = temp_view_refusal(connection, stmt)
+  if refusal != null {
+    return Err(refusal ?? unsupported("temporary view"))
+  }
+  var snapshot = connection.snapshot
+  var present = false
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      present = true
+      snapshot = item.snapshot
+    }
+  }
+  if !present {
+    snapshot = space.new_database(4096)?
+  }
+  let rewritten = ast.CreateView(name: ast.TableName(schema: null, name: stmt.name.name), temporary: true, if_not_exists: stmt.if_not_exists, columns: stmt.columns, select: stmt.select)
+  let outcome = create.create_temp_view(snapshot, parsed, rewritten, connection.limits)?
+  if !outcome.created {
+    return Ok(empty_execution(connection))
+  }
+  let _ = write_check(connection)?
+  Ok(empty_execution(with_temp_database(connection, outcome.snapshot, outcome.schema)))
+}
+
+pure temp_drop_applies(connection: conn.Connection, object: ast.DropObject) -> Bool {
+  if object.name.schema != null {
+    return ascii_fold(object.name.schema ?? "") == "temp"
+  }
+  if temp_view_named(connection, object.name.name) != null {
+    match object.kind {
+      ast.ViewObject => return true,
+      ast.TableObject => return true,
+      else => return false,
+    }
+  }
+  false
+}
+
+proc temp_drop_execution(connection: conn.Connection, parsed: ast.Parsed, object: ast.DropObject) -> Result[conn.Execution, failure.DbError] {
+  let display = if object.name.schema != null {
+    (object.name.schema ?? "") + "." + object.name.name
+  } else {
+    object.name.name
+  }
+  let view_key = ascii_fold(object.name.name)
+  match object.kind {
+    ast.ViewObject => {
+      var found = false
+      for item in connection.attached {
+        if ascii_fold(item.name) == "temp" {
+          match item.schema.views.get(view_key) {
+            Ok(_view) => { found = true },
+            Err(_) => {},
+          }
+        }
+      }
+      if !found {
+        if object.if_exists {
+          return Ok(empty_execution(connection))
+        }
+        return Err(failure.DbError.Sql(message: "no such view: " + display))
+      }
+    },
+    ast.TableObject => {
+      for item in connection.attached {
+        if ascii_fold(item.name) == "temp" {
+          match item.schema.views.get(view_key) {
+            Ok(view) => { return Err(failure.DbError.Sql(message: "use DROP VIEW to delete view " + view.name)) },
+            Err(_) => {},
+          }
+        }
+      }
+      if object.if_exists {
+        return Ok(empty_execution(connection))
+      }
+      return Err(failure.DbError.Sql(message: "no such table: " + display))
+    },
+    ast.IndexObject => {
+      if object.if_exists {
+        return Ok(empty_execution(connection))
+      }
+      return Err(failure.DbError.Sql(message: "no such index: " + display))
+    },
+    ast.TriggerObject => {
+      if object.if_exists {
+        return Ok(empty_execution(connection))
+      }
+      return Err(failure.DbError.Sql(message: "no such trigger: " + display))
+    },
+  }
+  let _ = write_check(connection)?
+  var snapshot = connection.snapshot
+  var present = false
+  for item in connection.attached {
+    if ascii_fold(item.name) == "temp" {
+      present = true
+      snapshot = item.snapshot
+    }
+  }
+  if !present {
+    return Err(failure.DbError.Misuse(message: "temporary database is missing"))
+  }
+  let rewritten = ast.DropObject(kind: object.kind, name: ast.TableName(schema: null, name: object.name.name), if_exists: object.if_exists)
+  let routed = ast.Parsed(statement: ast.Drop(rewritten), text: parsed.text, parameter_names: [], tail: "")
+  let changed = change.change(snapshot, routed, connection.limits)?
+  Ok(empty_execution(with_temp_database(connection, changed.snapshot, changed.schema)))
+}
+
+proc temp_aware_database_list(connection: conn.Connection) -> List[List[value.Value]] {
+  var rows: List[List[value.Value]] = []
+  var main_file = ""
+  let path_opt = connection.snapshot.path
+  if path_opt != null {
+    let actual = path_opt ?? p"."
+    main_file = actual.display()
+  }
+  rows += [[value.SqlInt(0), value.SqlText(bytes.from_text("main")), value.SqlText(bytes.from_text(main_file))]]
+  var used: List[Bool] = []
+  for _item in connection.attached {
+    used += [false]
+  }
+  var placed = 0
+  while placed < connection.attached.len() {
+    var pick = -1
+    var pick_seq = 0
+    var index = 0
+    while index < connection.attached.len() {
+      if !used[index] {
+        if pick < 0 or connection.attached[index].seq < pick_seq {
+          pick = index
+          pick_seq = connection.attached[index].seq
+        }
+      }
+      index += 1
+    }
+    if pick >= 0 {
+      used[pick] = true
+      let item = connection.attached[pick]
+      rows += [[value.SqlInt(item.seq), value.SqlText(bytes.from_text(item.name)), value.SqlText(b"")]]
+    }
+    placed += 1
+  }
+  rows
+}
+
+enum ReindexDbKind { ReindexMain, ReindexTemp, ReindexAttached }
+type ReindexDb = {kind: ReindexDbKind, seq: Int, snapshot: cpage.Snapshot, catalog: catalog.Catalog}
+type ReindexTableJob = {table: schema.Table, indexes: List[schema.Index]}
+type ReindexDbJob = {db: ReindexDb, tables: List[ReindexTableJob]}
+type ReindexUpdate = {kind: ReindexDbKind, seq: Int, snapshot: cpage.Snapshot}
+
+pure schema_table_name(folded: Str) -> Bool {
+  folded == "sqlite_schema" or folded == "sqlite_master"
+}
+
+pure temp_schema_table_name(folded: Str) -> Bool {
+  folded == "sqlite_temp_schema" or folded == "sqlite_temp_master"
+}
+
+pure collation_by_folded(folded: Str) -> value.Collation? {
+  if folded == "binary" { return value.Binary }
+  if folded == "nocase" { return value.NoCase }
+  if folded == "rtrim" { return value.RTrim }
+  null
+}
+
+pure has_collation(list: List[value.Collation], item: value.Collation) -> Bool {
+  for existing in list {
+    if existing == item { return true }
+  }
+  false
+}
+
+proc index_collations(table: schema.Table, target: schema.Index) -> Result[List[value.Collation], failure.DbError] {
+  var out: List[value.Collation] = []
+  for key in target.keys {
+    if !has_collation(out, key.collation) { out += [key.collation] }
+  }
+  if !table.body.without_rowid {
+    if !has_collation(out, value.Binary) { out += [value.Binary] }
+    return Ok(out)
+  }
+  if index_is_storage_primary(table, target) {
+    var position = 0
+    while position < table.columns.len() {
+      var covered = false
+      for key in target.keys {
+        if key.column != null and (key.column ?? -2) == position { covered = true }
+      }
+      if !covered {
+        let coll = table.columns[position].collation
+        if !has_collation(out, coll) { out += [coll] }
+      }
+      position += 1
+    }
+    return Ok(out)
+  }
+  let primary = row_expr.synthetic_primary(table)?
+  for key in primary.keys {
+    if !has_collation(out, key.collation) { out += [key.collation] }
+  }
+  Ok(out)
+}
+
+pure index_has_expression(target: schema.Index) -> Bool {
+  for key in target.keys {
+    if key.column == null { return true }
+  }
+  false
+}
+
+pure index_is_storage_primary(table: schema.Table, target: schema.Index) -> Bool {
+  table.body.without_rowid and target.automatic and target.root_page == table.root_page
+}
+
+proc reindex_rows(snapshot: cpage.Snapshot, table: schema.Table, max_payload: Int) -> Result[List[schema.Row], failure.DbError] {
+  var out: List[schema.Row] = []
+  let attempt = try {
+    for row in catalog.scan_rows(snapshot, table, max_payload) {
+      out += [row]
+    }
+    Ok(())
+  }
+  match attempt {
+    Ok(_) => Ok(out),
+    Err(error) => Err(storage_failure(error)),
+  }
+}
+
+proc rebuild_index(snapshot: cpage.Snapshot, table: schema.Table, target: schema.Index, rows: List[schema.Row], limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
+  let parts = catalog.index_key_parts(table, target)?
+  var entries: List[List[value.Value]] = []
+  if index_is_storage_primary(table, target) {
+    let primary = row_expr.synthetic_primary(table)?
+    var pk_positions: List[Int] = []
+    for key in primary.keys {
+      if key.column == null {
+        return Err(failure.DbError.Corrupt(page: table.root_page, message: f"WITHOUT ROWID table {table.name} has an expression primary key"))
+      }
+      pk_positions += [key.column ?? 0]
+    }
+    for row in rows {
+      var storage_values: List[value.Value] = []
+      for position in pk_positions {
+        storage_values += [row.values[position]]
+      }
+      var position = 0
+      while position < table.columns.len() {
+        var covered = false
+        for pk in pk_positions {
+          if pk == position { covered = true }
+        }
+        if !covered { storage_values += [row.values[position]] }
+        position += 1
+      }
+      entries += [storage_values]
+    }
+  } else {
+    let facts = relation.Facts(last_rowid: 0, changes: 0, total_changes: 0, now_ms: 0)
+    for row in rows {
+      if !row_expr.index_applies(table, target, row.values, row.rowid, [], facts, limits)? { continue }
+      let values = row_expr.index_entry(table, target, row.values, row.rowid, [], facts, limits)?
+      entries += [values]
+    }
+  }
+  var current = index_write.clear(snapshot, target.root_page, limits)?
+  for values in entries {
+    current = index_write.insert(current, target.root_page, parts, values, limits)?
+  }
+  Ok(current)
+}
+
+proc reindex_connection(connection: conn.Connection, target: ast.ReindexTarget) -> Result[conn.Connection, failure.DbError] {
+  let limits = connection.limits
+  let cap = limits.value_bytes + limits.sql_bytes + 4096
+  var restricted = false
+  var restrict_kind = ReindexMain
+  var restrict_seq = 0
+  if target.schema != null {
+    let given = target.schema ?? ""
+    let folded = ascii_fold(given)
+    restricted = true
+    if folded == "main" {
+      restrict_kind = ReindexMain
+    } else if folded == "temp" {
+      restrict_kind = ReindexTemp
+    } else {
+      var found = false
+      for entry in connection.attached {
+        if ascii_fold(entry.name) == folded {
+          found = true
+          restrict_kind = ReindexAttached
+          restrict_seq = entry.seq
+        }
+      }
+      if !found {
+        return Err(failure.DbError.Sql(message: "unknown database " + given))
+      }
+    }
+  }
+  let temp_scope = !restricted or restrict_kind == ReindexTemp
+  let main_scope = !restricted or restrict_kind == ReindexMain
+  let attached_scope = !restricted or restrict_kind == ReindexAttached
+  var dbs: List[ReindexDb] = []
+  if temp_scope {
+    for entry in connection.attached {
+      if ascii_fold(entry.name) == "temp" {
+        let loaded = catalog.load_catalog(entry.snapshot, limits)?
+        dbs += [ReindexDb(kind: ReindexTemp, seq: 0, snapshot: entry.snapshot, catalog: loaded)]
+      }
+    }
+  }
+  if main_scope {
+    let loaded = catalog.load_catalog(connection.snapshot, limits)?
+    dbs += [ReindexDb(kind: ReindexMain, seq: 0, snapshot: connection.snapshot, catalog: loaded)]
+  }
+  if attached_scope {
+    for entry in connection.attached {
+      if ascii_fold(entry.name) == "temp" { continue }
+      if restricted and entry.seq != restrict_seq { continue }
+      let loaded = catalog.load_catalog(entry.snapshot, limits)?
+      dbs += [ReindexDb(kind: ReindexAttached, seq: entry.seq, snapshot: entry.snapshot, catalog: loaded)]
+    }
+  }
+  let all_flag = target.name == null
+  var name_folded = ""
+  var z_coll: value.Collation? = null
+  var expr_flag = false
+  var table_matched = false
+  var table_kind = ReindexMain
+  var table_seq = 0
+  var table_name = ""
+  var index_matched = false
+  var index_kind = ReindexMain
+  var index_seq = 0
+  var index_name = ""
+  var matched = all_flag
+  if target.name != null {
+    name_folded = ascii_fold(target.name ?? "")
+    if !restricted and name_folded == "expressions" {
+      expr_flag = true
+      matched = true
+    }
+    if !restricted and collation_by_folded(name_folded) != null {
+      z_coll = collation_by_folded(name_folded)
+      matched = true
+    }
+    if z_coll == null {
+      if schema_table_name(name_folded) { matched = true }
+      if temp_schema_table_name(name_folded) and (!restricted or restrict_kind == ReindexTemp) { matched = true }
+      var scanning = true
+      for db in dbs {
+        if scanning {
+          match db.catalog.schema.tables.get(name_folded) {
+            Ok(found) => {
+              table_matched = true
+              table_kind = db.kind
+              table_seq = db.seq
+              table_name = ascii_fold(found.name)
+              matched = true
+              scanning = false
+            },
+            Err(_) => {
+              match db.catalog.schema.views.get(name_folded) {
+                Ok(found) => {
+                  table_matched = true
+                  table_kind = db.kind
+                  table_seq = db.seq
+                  table_name = ascii_fold(found.name)
+                  matched = true
+                  scanning = false
+                },
+                Err(_) => {},
+              }
+            },
+          }
+        }
+      }
+      scanning = true
+      for db in dbs {
+        if scanning {
+          for table_key in db.catalog.schema.tables.keys() {
+            match db.catalog.schema.tables.get(table_key) {
+              Ok(found) => {
+                for idx in found.indexes {
+                  if ascii_fold(idx.name) == name_folded and scanning {
+                    index_matched = true
+                    index_kind = db.kind
+                    index_seq = db.seq
+                    index_name = name_folded
+                    matched = true
+                    scanning = false
+                  }
+                }
+              },
+              Err(_) => {},
+            }
+          }
+        }
+      }
+    }
+  }
+  if !matched {
+    return Err(failure.DbError.Sql(message: "unable to identify the object to be reindexed"))
+  }
+  var jobs: List[ReindexDbJob] = []
+  var total = 0
+  for db in dbs {
+    var tables: List[ReindexTableJob] = []
+    for table_key in db.catalog.schema.tables.keys() {
+      match db.catalog.schema.tables.get(table_key) {
+        Ok(found) => {
+          if found.root_page != 0 {
+            var picked: List[schema.Index] = []
+            for idx in found.indexes {
+              var take = all_flag
+              if !take and table_matched and table_kind == db.kind and table_seq == db.seq and table_name == ascii_fold(found.name) { take = true }
+              if !take and index_matched and index_kind == db.kind and index_seq == db.seq and ascii_fold(idx.name) == index_name { take = true }
+              if !take and expr_flag and index_has_expression(idx) { take = true }
+              if !take and z_coll != null {
+                let wanted = z_coll ?? value.Binary
+                let colls = index_collations(found, idx)?
+                if has_collation(colls, wanted) { take = true }
+              }
+              if take { picked += [idx] }
+            }
+            if picked.len() > 0 {
+              tables += [ReindexTableJob(table: found, indexes: picked)]
+              total += picked.len()
+            }
+          }
+        },
+        Err(_) => {},
+      }
+    }
+    jobs += [ReindexDbJob(db: db, tables: tables)]
+  }
+  if total == 0 {
+    return Ok(connection)
+  }
+  let _ = write_check(connection)?
+  var updates: List[ReindexUpdate] = []
+  for job in jobs {
+    var snapshot = job.db.snapshot
+    for table_job in job.tables {
+      let rows = reindex_rows(snapshot, table_job.table, cap)?
+      for idx in table_job.indexes {
+        snapshot = rebuild_index(snapshot, table_job.table, idx, rows, limits)?
+      }
+    }
+    if job.tables.len() > 0 {
+      updates += [ReindexUpdate(kind: job.db.kind, seq: job.db.seq, snapshot: snapshot)]
+    }
+  }
+  var next = connection
+  for update in updates {
+    if update.kind == ReindexMain {
+      next.snapshot = update.snapshot
+    } else {
+      var rebuilt: List[conn.AttachedDatabase] = []
+      for item in next.attached {
+        if update.kind == ReindexTemp and ascii_fold(item.name) == "temp" {
+          rebuilt += [conn.AttachedDatabase(seq: item.seq, name: item.name, snapshot: update.snapshot, schema: item.schema)]
+        } else if update.kind == ReindexAttached and ascii_fold(item.name) != "temp" and item.seq == update.seq {
+          rebuilt += [conn.AttachedDatabase(seq: item.seq, name: item.name, snapshot: update.snapshot, schema: item.schema)]
+        } else {
+          rebuilt += [item]
+        }
+      }
+      next.attached = rebuilt
+    }
+  }
+  Ok(upgrade_state(next))
 }
 
 proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
@@ -639,6 +1220,10 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
     ast.UpdateRows(_) => Err(unsupported("UPDATE")),
     ast.DeleteRows(_) => Err(unsupported("DELETE")),
     ast.RunPragma(item) => {
+      if temp_present(connection) and item.schema == null and ascii_fold(item.name) == "database_list" {
+        let columns: List[Str] = ["seq", "name", "file"]
+        return Ok(conn.Execution(connection: connection, cursor: conn.Cursor(columns: columns, rows: materialized_rows(temp_aware_database_list(connection)))))
+      }
       let current = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
       let run_value = pragma.execute(current, item)?
       var next = run_value.state.connection
@@ -648,6 +1233,10 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
     ast.RunVacuum(vacuum) => run_vacuum(connection, vacuum, parameters),
     ast.Attach(_) => Err(unsupported("ATTACH")),
     ast.Detach(_) => Err(unsupported("DETACH")),
+    ast.Reindex(target) => {
+      let reindexed = reindex_connection(connection, target)?
+      Ok(empty_execution(reindexed))
+    },
   }
 }
 
@@ -698,7 +1287,7 @@ proc attach_database(connection: conn.Connection, item: ast.AttachDatabase, para
 
 proc detach_database(connection: conn.Connection, name: Str) -> Result[conn.Execution, failure.DbError] {
   let folded = ascii_fold(name)
-  if folded == "main" {
+  if folded == "main" or folded == "temp" {
     return Err(failure.DbError.Sql(message: "cannot detach database " + name))
   }
   var found = false
@@ -732,6 +1321,7 @@ proc detach_database(connection: conn.Connection, name: Str) -> Result[conn.Exec
 type RouteTarget = {connection: conn.Connection, parsed: ast.Parsed, attached_seq: Int, attached_name: Str}
 
 pure has_attached(connection: conn.Connection, folded: Str) -> Int {
+  if folded == "temp" { return 0 }
   for item in connection.attached {
     if ascii_fold(item.name) == folded {
       return item.seq
@@ -853,6 +1443,12 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
       Ok(execution) => Ok(execution),
       Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
     },
+    ast.MakeView(stmt) => make_view_step(connection, parsed, parameters, stmt),
+    ast.Drop(object) => drop_step(connection, parsed, parameters, object),
+    ast.Reindex(target) => match reindex_connection(connection, target) {
+      Ok(next) => Ok(empty_execution(next)),
+      Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+    },
     ast.Query(select) => {
       let routed = match route_query(connection, select) {
         Ok(found) => found,
@@ -863,7 +1459,11 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
         Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.name, routed.seq))),
       }
     },
-    ast.InsertRows(_) => {
+    ast.InsertRows(insert) => {
+      let blocked = temp_view_modification(connection, insert.table)
+      if blocked != null {
+        return Err(StatementFailure.Failed(connection: connection, cause: blocked ?? unsupported("INSERT")))
+      }
       match write_check(connection) {
         Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => {
@@ -883,7 +1483,11 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
         },
       }
     },
-    ast.UpdateRows(_) => {
+    ast.UpdateRows(update) => {
+      let blocked = temp_view_modification(connection, update.target.table)
+      if blocked != null {
+        return Err(StatementFailure.Failed(connection: connection, cause: blocked ?? unsupported("UPDATE")))
+      }
       match write_check(connection) {
         Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => {
@@ -903,7 +1507,11 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
         },
       }
     },
-    ast.DeleteRows(_) => {
+    ast.DeleteRows(deletion) => {
+      let blocked = temp_view_modification(connection, deletion.target.table)
+      if blocked != null {
+        return Err(StatementFailure.Failed(connection: connection, cause: blocked ?? unsupported("DELETE")))
+      }
       match write_check(connection) {
         Err(error) => Err(write_refused(connection, error, true)),
         Ok(_) => {
@@ -921,16 +1529,38 @@ export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
         },
       }
     },
-    else => {
-      let routed = match rewrite_routed(connection, parsed) {
-        Ok(found) => found,
-        Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
-      }
-      match dispatch(routed.connection, routed.parsed, parameters) {
-        Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, execution.connection, routed.attached_seq), cursor: execution.cursor)),
-        Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.attached_name, routed.attached_seq))),
-      }
-    },
+    else => routed_step(connection, parsed, parameters),
+  }
+}
+
+proc make_view_step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value], stmt: ast.CreateView) -> Result[conn.Execution, StatementFailure] {
+  if !stmt.temporary {
+    return routed_step(connection, parsed, parameters)
+  }
+  match temp_view_execution(connection, parsed, stmt) {
+    Ok(execution) => Ok(execution),
+    Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+  }
+}
+
+proc drop_step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value], object: ast.DropObject) -> Result[conn.Execution, StatementFailure] {
+  if !temp_drop_applies(connection, object) {
+    return routed_step(connection, parsed, parameters)
+  }
+  match temp_drop_execution(connection, parsed, object) {
+    Ok(execution) => Ok(execution),
+    Err(error) => Err(StatementFailure.Failed(connection: connection, cause: error)),
+  }
+}
+
+proc routed_step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
+  let routed = match rewrite_routed(connection, parsed) {
+    Ok(found) => found,
+    Err(error) => { return Err(StatementFailure.Failed(connection: connection, cause: error)) },
+  }
+  match dispatch(routed.connection, routed.parsed, parameters) {
+    Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, execution.connection, routed.attached_seq), cursor: execution.cursor)),
+    Err(error) => Err(StatementFailure.Failed(connection: connection, cause: routed_error(error, routed.attached_name, routed.attached_seq))),
   }
 }
 
