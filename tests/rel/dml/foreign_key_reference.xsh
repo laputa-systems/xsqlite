@@ -331,10 +331,12 @@ proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[Nati
           Ok(NativeStep(result: result, connection: next))
         },
         Err(error) => {
-          var next = connection
-          next.changes = 0
-          let result = StepResult(ok: false, code: failure.result_code(error).extended, message: native_message(error), fields: [], columns: [], rows: [])
-          Ok(NativeStep(result: result, connection: next))
+          match error {
+            dml_conflict.DmlFailure.Failed {connection: next, cause} => {
+              let result = StepResult(ok: false, code: failure.result_code(cause).extended, message: native_message(cause), fields: [], columns: [], rows: [])
+              Ok(NativeStep(result: result, connection: next))
+            },
+          }
         },
       }
     },
@@ -1139,7 +1141,9 @@ proc check_refusal(stats_in: Stats, label: Str, connection: conn.Connection, sav
     ast.DeleteRows(deletion) => {
       match dml_update_delete.run_delete(connection, deletion, []) {
         Ok(_) => { cause = failure.DbError.Sql(message: "statement succeeded") },
-        Err(error) => { cause = error },
+        Err(error) => match error {
+          dml_conflict.DmlFailure.Failed {connection: ignored, cause: inner} => { let _ = ignored; cause = inner },
+        },
       }
     },
     else => { cause = failure.DbError.Sql(message: "unsupported refusal statement") },

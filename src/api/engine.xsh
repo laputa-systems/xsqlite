@@ -551,17 +551,6 @@ pure find_savepoint(frames: List[conn.SavepointFrame], name: Str) -> Int? {
   null
 }
 
-pure delete_failure_connection(connection: conn.Connection, error: failure.DbError) -> conn.Connection {
-  match error {
-    failure.DbError.Constraint {..} => {
-      var next = connection
-      next.changes = 0
-      next
-    },
-    else => connection,
-  }
-}
-
 pure storage_failure(error: Error) -> failure.DbError {
   match error {
     failure.DbError.Sql {message} => failure.DbError.Sql(message: message),
@@ -1559,7 +1548,9 @@ proc step_statement(connection: conn.Connection, parsed: ast.Parsed, parameters:
           match routed.parsed.statement {
             ast.DeleteRows(stmt) => match dml_update_delete.run_delete(routed.connection, stmt, parameters) {
               Ok(execution) => Ok(conn.Execution(connection: merged_write(connection, upgrade_state(execution.connection), routed.attached_seq), cursor: execution.cursor)),
-              Err(error) => Err(StatementFailure.Failed(connection: merged_write(connection, delete_failure_connection(routed.connection, error), routed.attached_seq), cause: error)),
+              Err(failure_value) => match failure_value {
+                dml_conflict.DmlFailure.Failed {connection: next, cause} => Err(StatementFailure.Failed(connection: merged_write(connection, next, routed.attached_seq), cause: cause)),
+              },
             },
             else => Err(StatementFailure.Failed(connection: connection, cause: unsupported("DELETE"))),
           }
