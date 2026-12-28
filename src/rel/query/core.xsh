@@ -3358,28 +3358,6 @@ proc choose_index_probe(ctx: CompileContext, table: schema.Table, filter: ast.Ex
   best
 }
 
-pure merge_sort_ints(values: List[Int]) -> List[Int] {
-  if values.len() <= 1 { return values }
-  let middle = values.len() / 2
-  let left = merge_sort_ints(values[..middle])
-  let right = merge_sort_ints(values[middle..])
-  var merged: List[Int] = []
-  var i = 0
-  var j = 0
-  while i < left.len() and j < right.len() {
-    if left[i] <= right[j] {
-      merged += [left[i]]
-      i += 1
-    } else {
-      merged += [right[j]]
-      j += 1
-    }
-  }
-  while i < left.len() { merged += [left[i]]; i += 1 }
-  while j < right.len() { merged += [right[j]]; j += 1 }
-  merged
-}
-
 pure unique_sorted_ints(values: List[Int]) -> List[Int] {
   var out: List[Int] = []
   for item in values {
@@ -3523,7 +3501,8 @@ proc probe_candidates(probe: IndexProbePlan, runtime: SourceRuntime, cap: Int) -
     Ok(_) => {},
     Err(error) => { return Err(to_db_error(error)) },
   }
-  Ok(ProbeResult(rowids: unique_sorted_ints(merge_sort_ints(rowids)), overflow: false))
+  let sorted_rowids = rowids |> sort()
+  Ok(ProbeResult(rowids: unique_sorted_ints(sorted_rowids), overflow: false))
 }
 
 proc compile_core(ctx: CompileContext, select: ast.Select, core: ast.SelectCore) -> Result[QueryPlan, failure.DbError] {
@@ -7120,7 +7099,7 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
           }
         }
       } else if probe_opt != null {
-        let probed = probe_candidates(probe_opt, runtime, 64)?
+        let probed = probe_candidates(probe_opt, runtime, 1024)?
         let candidates = probed.rowids
         let candidate_count = candidates.len()
         if probed.overflow {
@@ -7208,9 +7187,13 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
             }
             if past { break }
           }
-          let raw = decode_table_record(item.record, info.table.root_page)?
-          let source_values = if raw.len() >= row_map.width { map_row_fast(row_map, raw, item.rowid, true) } else { map_source_row(info.table, raw, item.rowid)? }
-          yield source_values
+          let mapped = record_fast.decode_row_mapped(item.record, row_map.alias, row_map.real_flags, row_map.all_needed, row_map.width, item.rowid, true)?
+          if mapped.len() > 0 {
+            yield mapped
+          } else {
+            let raw = decode_table_record(item.record, info.table.root_page)?
+            yield map_source_row(info.table, raw, item.rowid)?
+          }
         }
       }
     },
@@ -7677,6 +7660,141 @@ proc project_row(row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime
   Ok(output)
 }
 
+proc decode_short_row(record: Bytes, row_map: RowMap, needed_flags: List[Bool], want_rowid: Bool, rowid: Int, table: schema.Table, root: Int) -> Result[List[value.Value], failure.DbError] {
+  let raw = decode_table_record(record, root)?
+  let full = map_source_row(table, raw, rowid)?
+  if full.len() < row_map.width {
+    return Ok(full)
+  }
+  var out: List[value.Value] = []
+  var index = 0
+  while index < row_map.width {
+    if needed_flags[index] { out += [full[index]] }
+    index += 1
+  }
+  if want_rowid {
+    if full.len() > row_map.width { out += [full[row_map.width]] } else { out += [value.SqlInt(rowid)] }
+  }
+  Ok(out)
+}
+
+stream table_scan_rows(info: TableSourcePlan, row_map: RowMap, needed_flags: List[Bool], want_rowid: Bool, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let root = info.table.root_page
+  if info.probe != null {
+    let probe = info.probe
+    let probed = probe_candidates(probe, runtime, 1024)?
+    let candidates = probed.rowids
+    let candidate_count = candidates.len()
+    if probed.overflow {
+      for item in table_tree.scan(runtime.snapshot, root, info.direction, info.start_rowid, runtime.max_payload) {
+        let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+        if decoded.short {
+          let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+          yield source_values
+        } else {
+          yield decoded.values
+        }
+      }
+    } else if candidate_count > 48 {
+      match info.direction {
+        tree.Forward => {
+          let start = candidates[0]
+          let last = candidates[candidate_count - 1]
+          var pos = 0
+          for item in table_tree.scan(runtime.snapshot, root, tree.Forward, start, runtime.max_payload) {
+            if item.rowid > last { break }
+            while pos < candidate_count and candidates[pos] < item.rowid { pos += 1 }
+            if pos < candidate_count and candidates[pos] == item.rowid {
+              let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+              if decoded.short {
+                let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+                yield source_values
+              } else {
+                yield decoded.values
+              }
+              pos += 1
+            }
+          }
+        },
+        else => {
+          let start = candidates[candidate_count - 1]
+          let first_rowid = candidates[0]
+          var pos = candidate_count - 1
+          for item in table_tree.scan(runtime.snapshot, root, tree.Backward, start, runtime.max_payload) {
+            if item.rowid < first_rowid { break }
+            while pos >= 0 and candidates[pos] > item.rowid { pos -= 1 }
+            if pos >= 0 and candidates[pos] == item.rowid {
+              let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+              if decoded.short {
+                let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+                yield source_values
+              } else {
+                yield decoded.values
+              }
+              pos -= 1
+            }
+          }
+        },
+      }
+    } else {
+      match info.direction {
+        tree.Forward => {
+          for rowid in candidates {
+            let found = table_tree.seek(runtime.snapshot, root, rowid, runtime.max_payload)?
+            if found != null {
+              let item = found ?? table_tree.TableRow(rowid: rowid, record: b"")
+              let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+              if decoded.short {
+                let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+                yield source_values
+              } else {
+                yield decoded.values
+              }
+            }
+          }
+        },
+        else => {
+          var position = candidate_count
+          while position > 0 {
+            position -= 1
+            let rowid = candidates[position]
+            let found = table_tree.seek(runtime.snapshot, root, rowid, runtime.max_payload)?
+            if found != null {
+              let item = found ?? table_tree.TableRow(rowid: rowid, record: b"")
+              let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+              if decoded.short {
+                let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+                yield source_values
+              } else {
+                yield decoded.values
+              }
+            }
+          }
+        },
+      }
+    }
+  } else {
+    for item in table_tree.scan(runtime.snapshot, root, info.direction, info.start_rowid, runtime.max_payload) {
+      let end_opt = info.end_rowid
+      if end_opt != null {
+        let end_value = end_opt ?? 0
+        let past = match info.direction {
+          tree.Forward => item.rowid > end_value,
+          else => item.rowid < end_value,
+        }
+        if past { break }
+      }
+      let decoded = record_fast.decode_row_selected(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true, want_rowid)?
+      if decoded.short {
+        let source_values = decode_short_row(item.record, row_map, needed_flags, want_rowid, item.rowid, info.table, root)?
+        yield source_values
+      } else {
+        yield decoded.values
+      }
+    }
+  }
+}
+
 stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int, limit: Int, gate_sort: Bool) -> Stream[List[value.Value]] {
   let items = compile_proj(plan, runtime)
   let has_group_key = proj_has_group_key(items)
@@ -7705,23 +7823,26 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
   if remaining != 0 {
     let source = plan.source
     let direct = match source {
-      PlanTable(info) => info.seek_rowid == null and info.probe == null and !info.table.body.without_rowid and info.table.root_page != 0,
+      PlanTable(info) => info.seek_rowid == null and !info.table.body.without_rowid and info.table.root_page != 0,
       else => false,
     }
     if direct {
       match source {
         PlanTable(info) => {
           let root = info.table.root_page
-          let direction = info.direction
           let row_map = make_row_map(info.table)
           let single_row = plan.source_env.identity and outer_empty and !has_group_key and !has_generic and runtime.outer_scopes.len() == 0 and (plan.filter == null or fast_opt != null)
           var needed_flags = row_map.all_needed
+          var want_rowid = true
+          var position_map: List[Int] = []
+          var active_prog: fast_expr.FilterProgram? = filter_prog
           if single_row {
             var select_ok = true
             var flags = false_flags(row_map.width)
+            var need_hidden = false
             if filter_prog != null {
-              for pos in fast_expr.filter_positions(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [])) {
-                if pos >= 0 and pos < row_map.width { flags[pos] = true }
+              for pos in fast_expr.filter_positions(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)) {
+                if pos >= 0 and pos < row_map.width { flags[pos] = true } else if pos == row_map.width { need_hidden = true } else { select_ok = false }
               }
             } else if fast_opt != null {
               select_ok = false
@@ -7729,38 +7850,119 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
             for proj_item in items {
               match proj_item {
                 ProjColumn(index) => {
-                  if index >= 0 and index < row_map.width {
-                    flags[index] = true
-                  } else if index != row_map.width {
-                    select_ok = false
-                  }
+                  if index >= 0 and index < row_map.width { flags[index] = true } else if index == row_map.width { need_hidden = true } else { select_ok = false }
+                },
+                ProjFast(expr) => {
+                  let positions_opt = fast_expr.fexpr_positions(expr)
+                  if positions_opt != null {
+                    let positions_list = positions_opt ?? []
+                    if positions_list.len() > 0 { select_ok = false }
+                  } else { select_ok = false }
                 },
                 else => { select_ok = false },
               }
             }
-            if select_ok { needed_flags = flags }
-          }
-          for item in table_tree.scan(runtime.snapshot, root, direction, info.start_rowid, runtime.max_payload) {
-            let end_opt = info.end_rowid
-            if end_opt != null {
-              let end_value = end_opt ?? 0
-              let past = match direction {
-                tree.Forward => item.rowid > end_value,
-                else => item.rowid < end_value,
+            if select_ok {
+              var map: List[Int] = []
+              var map_index = 0
+              while map_index <= row_map.width { map += [-1]; map_index += 1 }
+              var compact_index = 0
+              var col_index = 0
+              while col_index < row_map.width {
+                if flags[col_index] {
+                  map[col_index] = compact_index
+                  compact_index += 1
+                }
+                col_index += 1
               }
-              if past { break }
+              if need_hidden {
+                map[row_map.width] = compact_index
+              }
+              if filter_prog != null {
+                let remapped = fast_expr.filter_remap(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0), map)
+                if remapped == null { select_ok = false } else { active_prog = remapped }
+              }
+              if select_ok {
+                needed_flags = flags
+                want_rowid = need_hidden
+                position_map = map
+              }
             }
-            let mapped = record_fast.decode_row_mapped(item.record, row_map.alias, row_map.real_flags, needed_flags, row_map.width, item.rowid, true)?
-            var source_values: List[value.Value] = mapped
-            if source_values.len() == 0 {
-              let raw = decode_table_record(item.record, root)?
-              source_values = map_source_row(info.table, raw, item.rowid)?
+            if !select_ok {
+              var identity_map: List[Int] = []
+              var identity_index = 0
+              while identity_index <= row_map.width { identity_map += [identity_index]; identity_index += 1 }
+              position_map = identity_map
+              needed_flags = row_map.all_needed
+              want_rowid = true
+              active_prog = filter_prog
             }
+          } else {
+            var identity_map: List[Int] = []
+            var identity_index = 0
+            while identity_index <= row_map.width { identity_map += [identity_index]; identity_index += 1 }
+            position_map = identity_map
+          }
+          var active_simple: fast_expr.SimpleFilter? = null
+          if active_prog != null {
+            active_simple = fast_expr.compile_simple_filter(active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0))
+          }
+          var proj_index = -1
+          var pair_index0 = -1
+          var pair_index1 = -1
+          var wide_positions = -1
+          var wide0 = -1
+          var wide1 = -1
+          var wide2 = -1
+          var wide3 = -1
+          var wide4 = -1
+          var wide5 = -1
+          var wide6 = -1
+          if items.len() == 1 {
+            match items[0] {
+              ProjColumn(index) => { proj_index = index },
+              else => {},
+            }
+          } else if items.len() == 2 {
+            match items[0] {
+              ProjColumn(first) => match items[1] {
+                ProjColumn(second) => { pair_index0 = first; pair_index1 = second },
+                else => {},
+              },
+              else => {},
+            }
+          } else if items.len() >= 3 and items.len() <= 7 {
+            var columns_only = true
+            var mapped: List[Int] = []
+            for item in items {
+              match item {
+                ProjColumn(index) => {
+                  if index >= 0 and index <= row_map.width { mapped += [position_map[index]] } else { columns_only = false }
+                },
+                else => { columns_only = false },
+              }
+            }
+            if columns_only and mapped.len() == items.len() {
+              wide_positions = items.len()
+              wide0 = mapped[0]
+              wide1 = mapped[1]
+              wide2 = mapped[2]
+              if items.len() >= 4 { wide3 = mapped[3] }
+              if items.len() >= 5 { wide4 = mapped[4] }
+              if items.len() >= 6 { wide5 = mapped[5] }
+              if items.len() >= 7 { wide6 = mapped[6] }
+            }
+          }
+          for source_values in table_scan_rows(info, row_map, needed_flags, want_rowid, runtime) {
             var produced: List[value.Value] = []
             if single_row {
               var keep = true
-              if filter_prog != null {
-                let prog = filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [])
+              if active_simple != null {
+                let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
+                let simple = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
+                keep = fast_expr.eval_simple_filter(simple, prog, source_values) == value.IsTrue
+              } else if active_prog != null {
+                let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
                 keep = fast_expr.eval_filter_program(prog, source_values) == value.IsTrue
               } else if flat_opt != null {
                 keep = fast_expr.eval_flat_truth(flat_opt ?? fast_expr.FlatExpr(nodes: [], root: 0), source_values, plan.parameters) == value.IsTrue
@@ -7768,11 +7970,27 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
                 keep = fast_expr.eval_truth_single(fast_opt ?? fast_expr.FLiteral(value.SqlNull), source_values, plan.parameters) == value.IsTrue
               }
               if keep {
-                for proj_item in items {
-                  match proj_item {
-                    ProjColumn(index) => produced += [source_values[index]],
-                    ProjFast(expr) => produced += [fast_expr.eval_single(expr, source_values, plan.parameters)],
-                    else => {},
+                if proj_index >= 0 {
+                  produced = [source_values[position_map[proj_index]]]
+                } else if pair_index0 >= 0 {
+                  produced = [source_values[position_map[pair_index0]], source_values[position_map[pair_index1]]]
+                } else if wide_positions == 3 {
+                  produced = [source_values[wide0], source_values[wide1], source_values[wide2]]
+                } else if wide_positions == 4 {
+                  produced = [source_values[wide0], source_values[wide1], source_values[wide2], source_values[wide3]]
+                } else if wide_positions == 5 {
+                  produced = [source_values[wide0], source_values[wide1], source_values[wide2], source_values[wide3], source_values[wide4]]
+                } else if wide_positions == 6 {
+                  produced = [source_values[wide0], source_values[wide1], source_values[wide2], source_values[wide3], source_values[wide4], source_values[wide5]]
+                } else if wide_positions == 7 {
+                  produced = [source_values[wide0], source_values[wide1], source_values[wide2], source_values[wide3], source_values[wide4], source_values[wide5], source_values[wide6]]
+                } else {
+                  for proj_item in items {
+                    match proj_item {
+                      ProjColumn(index) => produced += [source_values[position_map[index]]],
+                      ProjFast(expr) => produced += [fast_expr.eval_single(expr, source_values, plan.parameters)],
+                      else => {},
+                    }
                   }
                 }
               }
@@ -7804,7 +8022,7 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
         if single_row {
           var keep = true
           if filter_prog != null {
-            let prog = filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [])
+            let prog = filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
             keep = fast_expr.eval_filter_program(prog, row) == value.IsTrue
           } else if flat_opt != null {
             keep = fast_expr.eval_flat_truth(flat_opt ?? fast_expr.FlatExpr(nodes: [], root: 0), row, plan.parameters) == value.IsTrue
@@ -7842,6 +8060,169 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
   }
 }
 
+stream fused_ordered_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
+  let items = compile_proj(plan, runtime)
+  let key_items = compile_keys(plan, runtime)
+  var only_columns = true
+  for item in items {
+    match item {
+      ProjColumn(_) => {},
+      else => { only_columns = false },
+    }
+  }
+  var only_keys = true
+  for key in key_items {
+    match key {
+      KeyOut(index) => {
+        if index < 0 or index >= items.len() { only_keys = false }
+      },
+      else => { only_keys = false },
+    }
+  }
+  var filter_prog: fast_expr.FilterProgram? = null
+  var filter_ok = plan.filter == null
+  if plan.filter != null {
+    let compiled = fast_expr.compile(plan.filter ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+    if compiled != null {
+      let prog_opt = fast_expr.compile_filter(compiled ?? fast_expr.FLiteral(value.SqlNull))
+      if prog_opt != null {
+        filter_prog = prog_opt
+        filter_ok = true
+      }
+    }
+  }
+  var source_ok = false
+  match plan.source {
+    PlanTable(info) => {
+      if info.table.root_page != 0 and !info.table.body.without_rowid and info.seek_rowid == null and info.start_rowid == null and info.end_rowid == null {
+        match info.direction {
+          tree.Forward => { source_ok = true },
+          else => {},
+        }
+      }
+    },
+    else => {},
+  }
+  let eligible = only_columns and only_keys and filter_ok and source_ok and plan.source_env.identity and runtime.outer_scopes.len() == 0 and runtime.outer_rows.len() == 0 and plan.sort_limit < 0 and plan.group == null and plan.windows.len() == 0 and !plan.distinct and plan.order_keys.len() > 0
+  if !eligible {
+    let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
+    let extended = extended_rows(filtered, plan, runtime)
+    let sorted = sort.sort_limit(extended, plan.sort_keys, plan.sort_limit, plan.limits)
+    let stripped = strip_key_rows(sorted, plan.columns.len())
+    yield @take_rows(stripped, plan.offset, plan.limit)
+  } else {
+    var collected: List[List[value.Value]] = []
+    match plan.source {
+      PlanTable(info) => {
+        let row_map = make_row_map(info.table)
+        var select_ok = true
+        var flags = false_flags(row_map.width)
+        var need_hidden = false
+        if filter_prog != null {
+          for pos in fast_expr.filter_positions(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)) {
+            if pos >= 0 and pos < row_map.width { flags[pos] = true } else if pos == row_map.width { need_hidden = true } else { select_ok = false }
+          }
+        }
+        for item in items {
+          match item {
+            ProjColumn(index) => {
+              if index >= 0 and index < row_map.width { flags[index] = true } else if index == row_map.width { need_hidden = true } else { select_ok = false }
+            },
+            else => { select_ok = false },
+          }
+        }
+        var needed_flags = row_map.all_needed
+        var want_rowid = true
+        var position_map: List[Int] = []
+        var active_prog: fast_expr.FilterProgram? = filter_prog
+        if select_ok {
+          var map: List[Int] = []
+          var map_index = 0
+          while map_index <= row_map.width { map += [-1]; map_index += 1 }
+          var compact_index = 0
+          var col_index = 0
+          while col_index < row_map.width {
+            if flags[col_index] {
+              map[col_index] = compact_index
+              compact_index += 1
+            }
+            col_index += 1
+          }
+          if need_hidden { map[row_map.width] = compact_index }
+          if filter_prog != null {
+            let remapped = fast_expr.filter_remap(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0), map)
+            if remapped == null { select_ok = false } else { active_prog = remapped }
+          }
+          if select_ok {
+            needed_flags = flags
+            want_rowid = need_hidden
+            position_map = map
+          }
+        }
+        if !select_ok {
+          var identity_map: List[Int] = []
+          var identity_index = 0
+          while identity_index <= row_map.width { identity_map += [identity_index]; identity_index += 1 }
+          position_map = identity_map
+          needed_flags = row_map.all_needed
+          want_rowid = true
+          active_prog = filter_prog
+        }
+        var active_simple: fast_expr.SimpleFilter? = null
+        if active_prog != null {
+          active_simple = fast_expr.compile_simple_filter(active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0))
+        }
+        for source_values in table_scan_rows(info, row_map, needed_flags, want_rowid, runtime) {
+          var keep = true
+          if active_simple != null {
+            let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
+            let simple = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
+            keep = fast_expr.eval_simple_filter(simple, prog, source_values) == value.IsTrue
+          } else if active_prog != null {
+            let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
+            keep = fast_expr.eval_filter_program(prog, source_values) == value.IsTrue
+          }
+          if !keep { continue }
+          var output: List[value.Value] = []
+          for proj_item in items {
+            match proj_item {
+              ProjColumn(index) => output += [source_values[position_map[index]]],
+              else => {},
+            }
+          }
+          var extended = output
+          for key_item in key_items {
+            match key_item {
+              KeyOut(index) => extended += [output[index]],
+              else => {},
+            }
+          }
+          let _cap = sort.check_sort_capacity(collected.len(), plan.limits)?
+          collected += [extended]
+        }
+      },
+      else => {},
+    }
+    let ordered = sort.sort_prepared_rows(collected, plan.sort_keys)
+    let width = plan.columns.len()
+    var skip = if plan.offset > 0 { plan.offset } else { 0 }
+    var remaining = plan.limit
+    if remaining != 0 {
+      for row in ordered {
+        if skip > 0 {
+          skip -= 1
+        } else if remaining < 0 {
+          yield row[..width]
+        } else if remaining > 0 {
+          yield row[..width]
+          remaining -= 1
+          if remaining == 0 { break }
+        }
+      }
+    }
+  }
+}
+
 stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: SourceRuntime) -> Stream[List[value.Value]] {
   if plan.filter == null {
     for row in rows {
@@ -7855,7 +8236,7 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
         let filter_base = compiled ?? fast_expr.FLiteral(value.SqlNull)
         let prog_opt = fast_expr.compile_filter(filter_base)
         if prog_opt != null {
-          let prog = prog_opt ?? fast_expr.FilterProgram(steps: [], metas: [])
+          let prog = prog_opt ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
           for row in rows {
             if fast_expr.eval_filter_program(prog, row) == value.IsTrue {
               yield row
@@ -8864,12 +9245,176 @@ pure split_row(shape: grouping.EnvShape, row: List[value.Value]) -> List[List[va
   }
 }
 
+pure missing_aggregate_state() -> Result[Unit, failure.DbError] {
+  Err(failure.DbError.Mismatch(message: "aggregate lookup returned no state"))
+}
+
+enum FastAggKind { FastAggCount, FastAggMinMax, FastAggGeneric }
+type FastAggregate = {kind: FastAggKind, name: Str, arity: Int, arg: fast_expr.FExpr?, collation: value.Collation, is_max: Bool}
+
+proc build_fast_aggregates(plan: grouping.GroupPlan, shape: grouping.EnvShape, runtime: SourceRuntime) -> Result[List[FastAggregate]?, failure.DbError] {
+  let scopes = shape.scopes + runtime.outer_scopes
+  var out: List[FastAggregate] = []
+  for ap in plan.aggregates {
+    if ap.distinct or ap.filter != null or ap.order_by.len() > 0 {
+      let none: List[FastAggregate]? = null
+      return Ok(none)
+    }
+    let lower = ascii_fold(ap.call.name)
+    if lower == "count" {
+      if ap.args.len() == 0 {
+        out += [FastAggregate(kind: FastAggCount, name: ap.call.name, arity: 0, arg: null, collation: value.Binary, is_max: false)]
+      } else if ap.args.len() == 1 {
+        let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+        if compiled == null {
+          let none: List[FastAggregate]? = null
+          return Ok(none)
+        }
+        let arg_expr = compiled
+        out += [FastAggregate(kind: FastAggCount, name: ap.call.name, arity: 1, arg: arg_expr, collation: value.Binary, is_max: false)]
+      } else {
+        let none: List[FastAggregate]? = null
+        return Ok(none)
+      }
+    } else if lower == "sum" or lower == "total" or lower == "avg" {
+      if ap.args.len() != 1 {
+        let none: List[FastAggregate]? = null
+        return Ok(none)
+      }
+      let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+      if compiled == null {
+        let none: List[FastAggregate]? = null
+        return Ok(none)
+      }
+      let arg_expr = compiled
+      out += [FastAggregate(kind: FastAggGeneric, name: ap.call.name, arity: 1, arg: arg_expr, collation: value.Binary, is_max: false)]
+    } else if lower == "min" or lower == "max" {
+      if ap.args.len() != 1 {
+        let none: List[FastAggregate]? = null
+        return Ok(none)
+      }
+      let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+      if compiled == null {
+        let none: List[FastAggregate]? = null
+        return Ok(none)
+      }
+      var collation = value.Binary
+      match result_collation(ap.args[0], scopes) {
+        Ok(kind) => { collation = kind },
+        Err(_) => {
+          let none: List[FastAggregate]? = null
+          return Ok(none)
+        },
+      }
+      let arg_expr = compiled
+      out += [FastAggregate(kind: FastAggMinMax, name: ap.call.name, arity: 1, arg: arg_expr, collation: collation, is_max: lower == "max")]
+    } else {
+      let none: List[FastAggregate]? = null
+      return Ok(none)
+    }
+  }
+  let present: List[FastAggregate]? = out
+  Ok(present)
+}
+
 stream group_rows(rows: Stream[List[value.Value]], plan: grouping.GroupPlan, shape: grouping.EnvShape, runtime: SourceRuntime) -> Stream[grouping.GroupResult] {
   var groups: Map[GroupAccum] = {}
   var order: List[Str] = []
   var buffered = 0
   let source_width = shape_width(shape)
   let use_first_row_flag = if plan.keys.len() > 0 { true } else { !plan_has_unfiltered_minmax(plan) }
+  let fast_specs_opt = build_fast_aggregates(plan, shape, runtime)?
+  if shape.identity and plan.keys.len() == 0 and runtime.outer_scopes.len() == 0 and runtime.outer_rows.len() == 0 and fast_specs_opt != null {
+    let specs = fast_specs_opt ?? []
+    var states: List[aggregate.AggregateState] = []
+    for spec in specs {
+      let state_opt = aggregate.start(spec.name, spec.arity)?
+      if state_opt != null {
+        states += [state_opt]
+      } else {
+        missing_aggregate_state()?
+      }
+    }
+    var any_minmax = false
+    var bests: List[value.Value] = []
+    var has_bests: List[Bool] = []
+    for spec in specs {
+      if spec.kind == FastAggMinMax { any_minmax = true }
+      bests += [value.SqlNull]
+      has_bests += [false]
+    }
+    var source_row = null_values(source_width)
+    var seen_any = false
+    for row in rows {
+      var next_states: List[aggregate.AggregateState] = []
+      var reg_hit = false
+      var index = 0
+      while index < specs.len() {
+        let spec = specs[index]
+        if spec.kind == FastAggMinMax {
+          let arg_expr = spec.arg ?? fast_expr.FLiteral(value.SqlNull)
+          let candidate = normalized_value(fast_expr.eval_single(arg_expr, row, runtime.parameters))
+          var skip = false
+          match candidate {
+            value.SqlNull => {
+              if has_bests[index] { skip = true } else { skip = false }
+            },
+            else => {
+              if !has_bests[index] {
+                has_bests[index] = true
+                bests[index] = candidate
+                skip = false
+              } else {
+                let previous = bests[index]
+                let order = value_compare.compare_values(previous, candidate, spec.collation)
+                let better = if spec.is_max { order < 0 } else { order > 0 }
+                if better {
+                  bests[index] = candidate
+                  skip = false
+                } else {
+                  skip = true
+                }
+              }
+            },
+          }
+          reg_hit = skip
+          next_states += [states[index]]
+        } else {
+          var operands: List[relation.Operand] = []
+          if spec.arity == 1 {
+            let arg_expr = spec.arg ?? fast_expr.FLiteral(value.SqlNull)
+            let value_eval = fast_expr.eval_single(arg_expr, row, runtime.parameters)
+            operands += [relation.Operand(value: value_eval, affinity: value.NoAffinity, collation: null, explicit: false, json: false)]
+          }
+          let stepped = aggregate.step(states[index], operands)?
+          next_states += [stepped]
+        }
+        index += 1
+      }
+      states = next_states
+      if any_minmax {
+        if !reg_hit { source_row = row }
+      } else if !seen_any {
+        source_row = row
+      }
+      seen_any = true
+    }
+    var result_values: List[value.Value] = []
+    var result_index = 0
+    while result_index < specs.len() {
+      if specs[result_index].kind == FastAggMinMax {
+        if has_bests[result_index] {
+          result_values += [bests[result_index]]
+        } else {
+          result_values += [value.SqlNull]
+        }
+      } else {
+        result_values += [aggregate.finish(states[result_index])?]
+      }
+      result_index += 1
+    }
+    yield grouping.GroupResult(source_row: source_row, keys: [], values: result_values)
+  } else {
   for row in rows {
     let split = split_row(shape, row)
     let environment = plan_env(shape.scopes, split, runtime.parameters, runtime)
@@ -8914,6 +9459,7 @@ stream group_rows(rows: Stream[List[value.Value]], plan: grouping.GroupPlan, sha
       },
       Err(_) => {},
     }
+  }
   }
 }
 
@@ -9253,18 +9799,14 @@ stream execute_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_r
       } else {
         yield @fused_projected_rows(plan, runtime, plan.offset, plan.limit, plan.dropped_order)
       }
+    } else if !plan.distinct {
+      yield @fused_ordered_rows(plan, runtime)
     } else {
       let extended = extended_rows(filtered, plan, runtime)
-      if plan.distinct {
-        let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
-        let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
-        let stripped = strip_key_rows(sorted, plan.columns.len())
-        yield @take_rows(stripped, plan.offset, plan.limit)
-      } else {
-        let sorted = sort.sort_limit(extended, plan.sort_keys, plan.sort_limit, plan.limits)
-        let stripped = strip_key_rows(sorted, plan.columns.len())
-        yield @take_rows(stripped, plan.offset, plan.limit)
-      }
+      let unique = distinct_extended_rows(extended, plan.columns.len(), collations, plan.limits)
+      let sorted = sort.sort_limit(unique, plan.sort_keys, plan.sort_limit, plan.limits)
+      let stripped = strip_key_rows(sorted, plan.columns.len())
+      yield @take_rows(stripped, plan.offset, plan.limit)
     }
   }
   }

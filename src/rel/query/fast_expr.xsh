@@ -1439,6 +1439,20 @@ export pure eval_single(expr: FExpr, row: List[value.Value], parameters: List[va
       if answer { value.SqlInt(1) } else { value.SqlInt(0) }
     },
     FUnary(op, inner, _, _) => {
+      if op == ast.Identity {
+        match inner {
+          FColumn(depth, position, _, _) => {
+            if depth == 0 {
+              let item = row[position]
+              return match item {
+                value.SqlReal(real_value) => if number.real_is_nan(real_value) { value.SqlNull } else { item },
+                else => item,
+              }
+            }
+          },
+          else => {},
+        }
+      }
       let item = operand_single(inner, row, parameters)
       match op {
         ast.Negate => arithmetic.negate(item),
@@ -2177,8 +2191,11 @@ type FilterMeta = {
   membership: InMembership?,
 }
 
-## A compiled filter program: FilterStep records with an integer kind, evaluated by a flat loop over postfix boolean operations with short-circuit jumps. FilterMeta at the same index carries metadata only needed by rare fallbacks and subquery membership.
-export type FilterProgram = {steps: List[FilterStep], metas: List[FilterMeta]}
+## A boolean predicate node over atom indices into a FilterProgram's step list.
+export enum PredNode { PredAtom(Int), PredAnd(List[Int]), PredOr(List[Int]), PredNot(Int) }
+
+## A compiled filter program: atom FilterStep records plus a short-circuit-and/or tree whose leaves index those atoms. FilterMeta carries metadata needed by rare fallbacks and subquery membership.
+export type FilterProgram = {steps: List[FilterStep], metas: List[FilterMeta], nodes: List[PredNode], root: Int}
 
 type FilterBuild = {steps: List[FilterStep], metas: List[FilterMeta], ok: Bool}
 
@@ -2240,6 +2257,50 @@ pure truth_from_code(code: Int) -> value.Truth {
   value.IsUnknown
 }
 
+pure flat_is_constant(nodes: List[FlatNode], index: Int) -> Bool {
+  match nodes[index] {
+    FLit(_) => true,
+    FParam(_) => false,
+    FCol(_, _) => false,
+    FColConst(_, _, _, _, _, _) => false,
+    FColIsNull(_, _, _) => false,
+    FLogical(children, _) => {
+      for child in children {
+        if !flat_is_constant(nodes, child) { return false }
+      }
+      true
+    },
+    FUnaryOp(_, child) => flat_is_constant(nodes, child),
+    FCollateNode(child) => flat_is_constant(nodes, child),
+    FCompareNode(_, left, right, _, _) => flat_is_constant(nodes, left) and flat_is_constant(nodes, right),
+    FIsNode(left, right, _, _, _) => flat_is_constant(nodes, left) and flat_is_constant(nodes, right),
+    FIsTruthNode(child, _, _) => flat_is_constant(nodes, child),
+    FBoolOfNode(child) => flat_is_constant(nodes, child),
+    FArithNode(_, left, right) => flat_is_constant(nodes, left) and flat_is_constant(nodes, right),
+    FBetweenNode(subject, low, high, _, _, _, _, _) => flat_is_constant(nodes, subject) and flat_is_constant(nodes, low) and flat_is_constant(nodes, high),
+    FInListNode(subject, items, _, _, _) => {
+      if !flat_is_constant(nodes, subject) { return false }
+      for item in items {
+        if !flat_is_constant(nodes, item) { return false }
+      }
+      true
+    },
+    FInSubqueryNode(_, _, _) => false,
+    FCaseNode(_, _, _, _, _) => false,
+    FCastNode(child, _, _) => flat_is_constant(nodes, child),
+  }
+}
+
+pure flat_constant_is_null(nodes: List[FlatNode], index: Int) -> Bool {
+  if !flat_is_constant(nodes, index) { return false }
+  let evaluated = eval_flat_value(FlatExpr(nodes: nodes, root: index), [], [])
+  match evaluated {
+    value.SqlNull => true,
+    value.SqlReal(real_value) => real_value != real_value,
+    else => false,
+  }
+}
+
 pure compile_filter_atom(col: Int, op_code: Int, literal: value.Value, affinity: value.Affinity, collation: value.Collation, build: FilterBuild) -> FilterBuild {
   match literal {
     value.SqlInt(integer) => filter_append(build, filter_step(0, col, op_code, integer, 0, 0.0, 0.0, 0, [], [], false), FilterMeta(affinity: affinity, collation: collation, aff_low: value.BlobAffinity, aff_high: value.BlobAffinity, coll_low: value.Binary, coll_high: value.Binary, values: [], membership: null)),
@@ -2291,6 +2352,15 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
     FCompareNode(op, left_index, right_index, affinity, collation) => {
       let left_node = nodes[left_index]
       let right_node = nodes[right_index]
+      if flat_constant_is_null(nodes, left_index) or flat_constant_is_null(nodes, right_index) {
+        return filter_append(build_in, filter_step(9, 0, 2, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+      }
+      if flat_is_constant(nodes, left_index) and flat_is_constant(nodes, right_index) {
+        let left_value = eval_flat_value(FlatExpr(nodes: nodes, root: left_index), [], [])
+        let right_value = eval_flat_value(FlatExpr(nodes: nodes, root: right_index), [], [])
+        let truth = compare_truth_fast(affinity, op, left_value, right_value, collation)
+        return filter_append(build_in, filter_step(9, 0, truth_to_code(truth), 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+      }
       match left_node {
         FCol(depth, position) => {
           if depth != 0 { return filter_fail() }
@@ -2305,6 +2375,10 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
               if depth != 0 { return filter_fail() }
               compile_filter_atom(position, flip_op_code(op_to_code(op)), literal, affinity, collation, build_in)
             },
+            FLit(right_literal) => {
+              let truth = compare_truth_fast(affinity, op, literal, right_literal, collation)
+              filter_append(build_in, filter_step(9, 0, truth_to_code(truth), 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+            },
             else => filter_fail(),
           }
         },
@@ -2312,6 +2386,9 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
       }
     },
     FBetweenNode(subject_index, low_index, high_index, negated, low_affinity, high_affinity, low_collation, high_collation) => {
+      if flat_constant_is_null(nodes, subject_index) {
+        return filter_append(build_in, filter_step(9, 0, 2, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+      }
       let subject_node = nodes[subject_index]
       let low_node = nodes[low_index]
       let high_node = nodes[high_index]
@@ -2342,6 +2419,12 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
       }
     },
     FInListNode(subject_index, item_indices, negated, affinity, collation) => {
+      if flat_constant_is_null(nodes, subject_index) {
+        if item_indices.len() > 0 {
+          return filter_append(build_in, filter_step(9, 0, 2, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+        }
+        return filter_fail()
+      }
       let subject_node = nodes[subject_index]
       match subject_node {
         FCol(depth, position) => {
@@ -2389,7 +2472,26 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
     FUnaryOp(ast.LogicalNot, child_index) => {
       let inner = compile_filter_node(build_in, nodes, child_index)
       if !inner.ok { return inner }
+      let inner_count = inner.steps.len()
+      if inner_count > 0 and inner.steps[inner_count - 1].kind == 9 {
+        let last = inner.steps[inner_count - 1]
+        let flipped = if last.op == 1 { 0 } else if last.op == 0 { 1 } else { 2 }
+        let patched = FilterStep(kind: 9, col: 0, op: flipped, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, target: 0, ivals: [], rvals: [], negated: false)
+        return FilterBuild(steps: inner.steps[..inner_count - 1] + [patched], metas: inner.metas, ok: inner.ok)
+      }
       filter_append(inner, filter_step(12, 0, 0, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+    },
+    FIsNode(left_index, right_index, negated, affinity, collation) => {
+      if flat_is_constant(nodes, left_index) and flat_is_constant(nodes, right_index) {
+        let left_value = eval_flat_value(FlatExpr(nodes: nodes, root: left_index), [], [])
+        let right_value = eval_flat_value(FlatExpr(nodes: nodes, root: right_index), [], [])
+        var equal = is_equal_fast(affinity, left_value, right_value, collation)
+        if negated { equal = !equal }
+        let code = if equal { 1 } else { 0 }
+        filter_append(build_in, filter_step(9, 0, code, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+      } else {
+        filter_fail()
+      }
     },
     FUnaryOp(ast.IsNullTest, child_index) => {
       match nodes[child_index] {
@@ -2397,7 +2499,19 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
           if depth != 0 { return filter_fail() }
           filter_append(build_in, filter_step(2, position, 0, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
         },
-        else => filter_fail(),
+        else => {
+          if flat_is_constant(nodes, child_index) {
+            let evaluated = eval_flat_value(FlatExpr(nodes: nodes, root: child_index), [], [])
+            let isnull = match evaluated {
+              value.SqlNull => true,
+              value.SqlReal(real_value) => real_value != real_value,
+              else => false,
+            }
+            let code = if isnull { 1 } else { 0 }
+            return filter_append(build_in, filter_step(9, 0, code, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+          }
+          filter_fail()
+        },
       }
     },
     FUnaryOp(ast.NotNullTest, child_index) => {
@@ -2406,7 +2520,30 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
           if depth != 0 { return filter_fail() }
           filter_append(build_in, filter_step(2, position, 0, 0, 0, 0.0, 0.0, 0, [], [], true), empty_filter_meta())
         },
-        else => filter_fail(),
+        else => {
+          if flat_is_constant(nodes, child_index) {
+            let evaluated = eval_flat_value(FlatExpr(nodes: nodes, root: child_index), [], [])
+            let isnull = match evaluated {
+              value.SqlNull => true,
+              value.SqlReal(real_value) => real_value != real_value,
+              else => false,
+            }
+            let code = if isnull { 0 } else { 1 }
+            return filter_append(build_in, filter_step(9, 0, code, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+          }
+          filter_fail()
+        },
+      }
+    },
+    FIsTruthNode(child_index, expected_true, negated) => {
+      if flat_is_constant(nodes, child_index) {
+        let truth = eval_flat_truth(FlatExpr(nodes: nodes, root: child_index), [], [])
+        let matched = if expected_true { truth == value.IsTrue } else { truth == value.IsFalse }
+        let answer = if negated { !matched } else { matched }
+        let code = if answer { 1 } else { 0 }
+        filter_append(build_in, filter_step(9, 0, code, 0, 0, 0.0, 0.0, 0, [], [], false), empty_filter_meta())
+      } else {
+        filter_fail()
       }
     },
     FBoolOfNode(child_index) => compile_filter_node(build_in, nodes, child_index),
@@ -2415,18 +2552,306 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
   }
 }
 
-## Compiles a filter expression into a flat boolean program, or null when it uses shapes outside the fast subset.
+type PredBuild = {nodes: List[PredNode], steps: List[FilterStep], metas: List[FilterMeta]}
+type PredResult = {build: PredBuild, root: Int}
+
+pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild) -> PredResult? {
+  match flat_nodes[index] {
+    FLogical(children, is_and) => {
+      if children.len() == 0 {
+        let none: PredResult? = null
+        return none
+      }
+      var current = build
+      var child_roots: List[Int] = []
+      for child in children {
+        let compiled = compile_pred_node(flat_nodes, child, current)
+        if compiled == null {
+          let none: PredResult? = null
+          return none
+        }
+        let done = compiled
+        current = done.build
+        child_roots += [done.root]
+      }
+      if child_roots.len() == 1 {
+        let out: PredResult? = PredResult(build: current, root: child_roots[0])
+        return out
+      }
+      let node_index = current.nodes.len()
+      let node = if is_and { PredAnd(child_roots) } else { PredOr(child_roots) }
+      let next = PredBuild(nodes: current.nodes + [node], steps: current.steps, metas: current.metas)
+      let out: PredResult? = PredResult(build: next, root: node_index)
+      out
+    },
+    FUnaryOp(ast.LogicalNot, child) => {
+      let compiled = compile_pred_node(flat_nodes, child, build)
+      if compiled == null {
+        let none: PredResult? = null
+        return none
+      }
+      let done = compiled
+      let node_index = done.build.nodes.len()
+      let next = PredBuild(nodes: done.build.nodes + [PredNot(done.root)], steps: done.build.steps, metas: done.build.metas)
+      let out: PredResult? = PredResult(build: next, root: node_index)
+      out
+    },
+    FBoolOfNode(child) => compile_pred_node(flat_nodes, child, build),
+    FCollateNode(child) => compile_pred_node(flat_nodes, child, build),
+    else => {
+      let before = build.steps.len()
+      let atom_build = compile_filter_node(FilterBuild(steps: build.steps, metas: build.metas, ok: true), flat_nodes, index)
+      if !atom_build.ok or atom_build.steps.len() != before + 1 {
+        let none: PredResult? = null
+        return none
+      }
+      let node_index = build.nodes.len()
+      let next = PredBuild(nodes: build.nodes + [PredAtom(before)], steps: atom_build.steps, metas: atom_build.metas)
+      let out: PredResult? = PredResult(build: next, root: node_index)
+      out
+    },
+  }
+}
+
+## Compiles a filter expression into atom steps and a predicate tree, or null when it uses shapes outside the fast subset.
 export pure compile_filter(expr: FExpr) -> FilterProgram? {
   let flat = flatten(expr)
-  let built = compile_filter_node(FilterBuild(steps: [], metas: [], ok: true), flat.nodes, flat.root)
-  if !built.ok {
+  let built = compile_pred_node(flat.nodes, flat.root, PredBuild(nodes: [], steps: [], metas: []))
+  if built == null {
     let none: FilterProgram? = null
     return none
   }
-  let program: FilterProgram? = FilterProgram(steps: built.steps, metas: built.metas)
+  let done = built
+  let program: FilterProgram? = FilterProgram(steps: done.build.steps, metas: done.build.metas, nodes: done.build.nodes, root: done.root)
   program
 }
 
+## One-step filter program specialization for the common column comparison shapes.
+export type SimpleFilter = {kind: Int, col: Int, op: Int, ival: Int, ival2: Int, rval: Float, rval2: Float, negated: Bool, ivals: List[Int], rvals: List[Float]}
+
+## Projects a one-step filter program into a SimpleFilter, or null for longer or unsupported programs.
+export pure compile_simple_filter(program: FilterProgram) -> SimpleFilter? {
+  if program.steps.len() != 1 or program.nodes.len() != 1 {
+    let none: SimpleFilter? = null
+    return none
+  }
+  let node = program.nodes[0]
+  match node {
+    PredAtom(_) => {},
+    else => {
+      let none: SimpleFilter? = null
+      return none
+    },
+  }
+  let step = program.steps[0]
+  let out: SimpleFilter? = SimpleFilter(kind: step.kind, col: step.col, op: step.op, ival: step.ival, ival2: step.ival2, rval: step.rval, rval2: step.rval2, negated: step.negated, ivals: step.ivals, rvals: step.rvals)
+  out
+}
+
+## Evaluates a SimpleFilter with fast integer/real paths and falls back to the full program for mixed values.
+export pure eval_simple_filter(simple: SimpleFilter, program: FilterProgram, row: List[value.Value]) -> value.Truth {
+  let kind = simple.kind
+  if kind == 0 {
+    let left = row[simple.col]
+    let code = simple.op
+    let ival = simple.ival
+    match left {
+      value.SqlInt(li) => {
+        let holds = if code == 0 { li < ival } else if code == 1 { li <= ival } else if code == 2 { li > ival } else if code == 3 { li >= ival } else if code == 4 { li != ival } else { li == ival }
+        if holds { return value.IsTrue }
+        return value.IsFalse
+      },
+      value.SqlNull => return value.IsUnknown,
+      else => return eval_filter_program(program, row),
+    }
+  }
+  if kind == 1 {
+    let left = row[simple.col]
+    let code = simple.op
+    let rval = simple.rval
+    match left {
+      value.SqlReal(lr) => {
+        if number.real_is_nan(lr) { return value.IsUnknown }
+        let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }
+        if holds { return value.IsTrue }
+        return value.IsFalse
+      },
+      value.SqlNull => return value.IsUnknown,
+      else => return eval_filter_program(program, row),
+    }
+  }
+  if kind == 2 {
+    let item = row[simple.col]
+    let isnull = match item {
+      value.SqlNull => true,
+      value.SqlReal(real_value) => number.real_is_nan(real_value),
+      else => false,
+    }
+    let answer = if simple.negated { !isnull } else { isnull }
+    if answer { return value.IsTrue }
+    return value.IsFalse
+  }
+  if kind == 3 {
+    let left = row[simple.col]
+    let low = simple.ival
+    let high = simple.ival2
+    match left {
+      value.SqlInt(li) => {
+        var code = 1
+        if li < low or li > high { code = 0 }
+        if simple.negated { code = if code == 1 { 0 } else { 1 } }
+        return truth_from_code(code)
+      },
+      value.SqlNull => return value.IsUnknown,
+      else => return eval_filter_program(program, row),
+    }
+  }
+  if kind == 5 {
+    let left = row[simple.col]
+    match left {
+      value.SqlInt(si) => {
+        var matched = false
+        for item in simple.ivals {
+          if item == si { matched = true; break }
+        }
+        var base = if matched { 1 } else { 0 }
+        if simple.negated { base = if base == 1 { 0 } else { 1 } }
+        return truth_from_code(base)
+      },
+      value.SqlNull => return value.IsUnknown,
+      else => return eval_filter_program(program, row),
+    }
+  }
+  if kind == 6 {
+    let left = row[simple.col]
+    match left {
+      value.SqlReal(sr) => {
+        if number.real_is_nan(sr) { return value.IsUnknown }
+        var matched = false
+        for item in simple.rvals {
+          if item == sr { matched = true; break }
+        }
+        var base = if matched { 1 } else { 0 }
+        if simple.negated { base = if base == 1 { 0 } else { 1 } }
+        return truth_from_code(base)
+      },
+      value.SqlNull => return value.IsUnknown,
+      else => return eval_filter_program(program, row),
+    }
+  }
+  if kind == 8 {
+    return arithmetic.truth_of(row[simple.col])
+  }
+  if kind == 9 {
+    return truth_from_code(simple.op)
+  }
+  eval_filter_program(program, row)
+}
+
+## Rewrites a filter program's column references through a source-position to compact-index map, or returns null when a referenced position is absent.
+export pure filter_remap(program: FilterProgram, position_map: List[Int]) -> FilterProgram? {
+  var steps: List[FilterStep] = []
+  for step in program.steps {
+    let kind = step.kind
+    var col = step.col
+    if kind <= 8 {
+      if col < 0 or col >= position_map.len() {
+        let none: FilterProgram? = null
+        return none
+      }
+      let mapped = position_map[col]
+      if mapped < 0 {
+        let none: FilterProgram? = null
+        return none
+      }
+      col = mapped
+    } else {
+      col = 0
+    }
+    steps += [FilterStep(kind: kind, col: col, op: step.op, ival: step.ival, ival2: step.ival2, rval: step.rval, rval2: step.rval2, target: step.target, ivals: step.ivals, rvals: step.rvals, negated: step.negated)]
+  }
+  let out: FilterProgram? = FilterProgram(steps: steps, metas: program.metas, nodes: program.nodes, root: program.root)
+  out
+}
+
+pure append_expr_positions(expr: FExpr, positions: List[Int]) -> List[Int]? {
+  match expr {
+    FLiteral(_) => positions,
+    FBoolean(_) => positions,
+    FParameter(_) => positions,
+    FColumn(depth, position, _, _) => if depth == 0 { positions + [position] } else { null },
+    FColumnConst(_, depth, position, _, _, _) => if depth == 0 { positions + [position] } else { null },
+    FColumnIsNull(depth, position, _) => if depth == 0 { positions + [position] } else { null },
+    FUnary(_, inner, _, _) => append_expr_positions(inner, positions),
+    FCollate(inner, _) => append_expr_positions(inner, positions),
+    FCompare(_, left, right, _, _, _, _) => {
+      let first = append_expr_positions(left, positions)
+      if first == null { return null }
+      append_expr_positions(right, first ?? positions)
+    },
+    FIs(left, right, _, _, _, _, _) => {
+      let first = append_expr_positions(left, positions)
+      if first == null { return null }
+      append_expr_positions(right, first ?? positions)
+    },
+    FIsTruth(left, _, _, _, _) => append_expr_positions(left, positions),
+    FBoolOf(left, _, _) => append_expr_positions(left, positions),
+    FLogicalChain(items, _, _, _) => {
+      var current = positions
+      for item in items {
+        let next = append_expr_positions(item, current)
+        if next == null { return null }
+        current = next ?? current
+      }
+      current
+    },
+    FArith(_, left, right, _, _) => {
+      let first = append_expr_positions(left, positions)
+      if first == null { return null }
+      append_expr_positions(right, first ?? positions)
+    },
+    FBetween(subject, low, high, _, _, _, _, _, _, _) => {
+      let first = append_expr_positions(subject, positions)
+      if first == null { return null }
+      let second = append_expr_positions(low, first ?? positions)
+      if second == null { return null }
+      append_expr_positions(high, second ?? positions)
+    },
+    FInList(subject, items, _, _, _, _, _) => {
+      let first = append_expr_positions(subject, positions)
+      if first == null { return null }
+      var current = first ?? positions
+      for item in items {
+        let next = append_expr_positions(item, current)
+        if next == null { return null }
+        current = next ?? current
+      }
+      current
+    },
+    FInSubquery(subject, _, _, _, _) => append_expr_positions(subject, positions),
+    FCase(_, conditions, results, has_otherwise, otherwise, _, _) => {
+      var current = positions
+      for condition in conditions {
+        let next = append_expr_positions(condition, current)
+        if next == null { return null }
+        current = next ?? current
+      }
+      for result in results {
+        let next = append_expr_positions(result, current)
+        if next == null { return null }
+        current = next ?? current
+      }
+      if has_otherwise { return append_expr_positions(otherwise, current) }
+      current
+    },
+    FCast(inner, _, _) => append_expr_positions(inner, positions),
+  }
+}
+
+## Column positions read by a compiled expression at scope depth zero, or null when it reads another depth.
+export pure fexpr_positions(expr: FExpr) -> List[Int]? {
+  append_expr_positions(expr, [])
+}
 
 ## Column positions referenced by atoms of a compiled filter program.
 export pure filter_positions(program: FilterProgram) -> List[Int] {
@@ -2465,160 +2890,206 @@ pure filter_in_list_truth(subject: value.Value, items: List[value.Value], negate
   }
 }
 
-## Evaluates a compiled filter program over one already-split source row to SQLite three-valued truth.
-export pure eval_filter_program(program: FilterProgram, row: List[value.Value]) -> value.Truth {
-  let steps = program.steps
-  let metas = program.metas
-  var stack: List[Int] = []
-  var pc = 0
-  let count = steps.len()
-  while pc < count {
-    let step = steps[pc]
-    let kind = step.kind
-    if kind == 0 {
-      let left = row[step.col]
-      let ival = step.ival
-      let code = step.op
-      let truth = match left {
-        value.SqlInt(li) => {
-          let holds = if code == 0 { li < ival } else if code == 1 { li <= ival } else if code == 2 { li > ival } else if code == 3 { li >= ival } else if code == 4 { li != ival } else { li == ival }
-          if holds { 1 } else { 0 }
-        },
-        value.SqlNull => 2,
-        value.SqlReal(lr) => if number.real_is_nan(lr) { 2 } else { truth_to_code(compare_column_literal(op_from_code(code), metas[pc].affinity, metas[pc].collation, left, value.SqlInt(ival))) },
-        else => truth_to_code(compare_column_literal(op_from_code(code), metas[pc].affinity, metas[pc].collation, left, value.SqlInt(ival))),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 1 {
-      let left = row[step.col]
-      let rval = step.rval
-      let code = step.op
-      let truth = match left {
-        value.SqlReal(lr) => {
-          if number.real_is_nan(lr) { 2 } else { let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }; if holds { 1 } else { 0 } }
-        },
-        value.SqlNull => 2,
-        else => truth_to_code(compare_column_literal(op_from_code(code), metas[pc].affinity, metas[pc].collation, left, value.SqlReal(rval))),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 2 {
-      let item = row[step.col]
-      let isnull = null_truth_single(item)
-      let answer = if step.negated { !isnull } else { isnull }
-      stack += [if answer { 1 } else { 0 }]
-      pc += 1
-    } else if kind == 3 {
-      let left = row[step.col]
-      let low = step.ival
-      let high = step.ival2
-      let truth = match left {
-        value.SqlInt(li) => {
-          var code = 1
-          if li < low or li > high { code = 0 }
-          if step.negated { code = if code == 1 { 0 } else { 1 } }
-          code
-        },
-        value.SqlNull => 2,
-        value.SqlReal(lr) => {
-          if number.real_is_nan(lr) { 2 } else { truth_to_code(between_fallback(metas[pc], left, value.SqlInt(low), value.SqlInt(high), step.negated)) }
-        },
-        else => truth_to_code(between_fallback(metas[pc], left, value.SqlInt(low), value.SqlInt(high), step.negated)),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 4 {
-      let left = row[step.col]
-      let low = step.rval
-      let high = step.rval2
-      let truth = match left {
-        value.SqlReal(lr) => {
-          if number.real_is_nan(lr) { 2 } else { var code = 1; if lr < low or lr > high { code = 0 }; if step.negated { code = if code == 1 { 0 } else { 1 } }; code }
-        },
-        value.SqlNull => 2,
-        else => truth_to_code(between_fallback(metas[pc], left, value.SqlReal(low), value.SqlReal(high), step.negated)),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 5 {
-      let left = row[step.col]
-      let ivals = step.ivals
-      let truth = match left {
-        value.SqlInt(si) => {
+pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) -> Int {
+  let kind = step.kind
+  if kind == 0 {
+    let left = row[step.col]
+    let ival = step.ival
+    let code = step.op
+    let truth = match left {
+      value.SqlInt(li) => {
+        let holds = if code == 0 { li < ival } else if code == 1 { li <= ival } else if code == 2 { li > ival } else if code == 3 { li >= ival } else if code == 4 { li != ival } else { li == ival }
+        if holds { 1 } else { 0 }
+      },
+      value.SqlNull => 2,
+      value.SqlReal(lr) => if number.real_is_nan(lr) { 2 } else { truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))) },
+      else => truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))),
+    }
+    return truth
+  }
+  if kind == 1 {
+    let left = row[step.col]
+    let rval = step.rval
+    let code = step.op
+    let truth = match left {
+      value.SqlReal(lr) => {
+        if number.real_is_nan(lr) { 2 } else { let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }; if holds { 1 } else { 0 } }
+      },
+      value.SqlNull => 2,
+      else => truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlReal(rval))),
+    }
+    return truth
+  }
+  if kind == 2 {
+    let item = row[step.col]
+    let isnull = null_truth_single(item)
+    let answer = if step.negated { !isnull } else { isnull }
+    if answer { return 1 }
+    return 0
+  }
+  if kind == 3 {
+    let left = row[step.col]
+    let low = step.ival
+    let high = step.ival2
+    let truth = match left {
+      value.SqlInt(li) => {
+        var code = 1
+        if li < low or li > high { code = 0 }
+        if step.negated { code = if code == 1 { 0 } else { 1 } }
+        code
+      },
+      value.SqlNull => 2,
+      value.SqlReal(lr) => {
+        if number.real_is_nan(lr) { 2 } else { truth_to_code(between_fallback(meta, left, value.SqlInt(low), value.SqlInt(high), step.negated)) }
+      },
+      else => truth_to_code(between_fallback(meta, left, value.SqlInt(low), value.SqlInt(high), step.negated)),
+    }
+    return truth
+  }
+  if kind == 4 {
+    let left = row[step.col]
+    let low = step.rval
+    let high = step.rval2
+    let truth = match left {
+      value.SqlReal(lr) => {
+        if number.real_is_nan(lr) { 2 } else { var code = 1; if lr < low or lr > high { code = 0 }; if step.negated { code = if code == 1 { 0 } else { 1 } }; code }
+      },
+      value.SqlNull => 2,
+      else => truth_to_code(between_fallback(meta, left, value.SqlReal(low), value.SqlReal(high), step.negated)),
+    }
+    return truth
+  }
+  if kind == 5 {
+    let left = row[step.col]
+    let ivals = step.ivals
+    let truth = match left {
+      value.SqlInt(si) => {
+        var matched = false
+        for item in ivals {
+          if item == si { matched = true; break }
+        }
+        var base = if matched { 1 } else { 0 }
+        if step.negated { base = if base == 1 { 0 } else { 1 } }
+        base
+      },
+      value.SqlNull => 2,
+      else => truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)),
+    }
+    return truth
+  }
+  if kind == 6 {
+    let left = row[step.col]
+    let rvals = step.rvals
+    let truth = match left {
+      value.SqlReal(sr) => {
+        if number.real_is_nan(sr) { 2 } else {
           var matched = false
-          for item in ivals {
-            if item == si { matched = true; break }
+          for item in rvals {
+            if item == sr { matched = true; break }
           }
           var base = if matched { 1 } else { 0 }
           if step.negated { base = if base == 1 { 0 } else { 1 } }
           base
-        },
-        value.SqlNull => 2,
-        else => truth_to_code(filter_in_list_truth(left, metas[pc].values, step.negated, metas[pc].affinity, metas[pc].collation)),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 6 {
-      let left = row[step.col]
-      let rvals = step.rvals
-      let truth = match left {
-        value.SqlReal(sr) => {
-          if number.real_is_nan(sr) { 2 } else {
-            var matched = false
-            for item in rvals {
-              if item == sr { matched = true; break }
-            }
-            var base = if matched { 1 } else { 0 }
-            if step.negated { base = if base == 1 { 0 } else { 1 } }
-            base
-          }
-        },
-        value.SqlNull => 2,
-        else => truth_to_code(filter_in_list_truth(left, metas[pc].values, step.negated, metas[pc].affinity, metas[pc].collation)),
-      }
-      stack += [truth]
-      pc += 1
-    } else if kind == 7 {
-      let subject = row[step.col]
-      let membership = metas[pc].membership ?? InMembership(affinity: value.BlobAffinity, collation: value.Binary, column_affinity: value.BlobAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0)
-      stack += [truth_to_code(membership_truth(subject, membership, step.negated))]
-      pc += 1
-    } else if kind == 8 {
-      stack += [truth_to_code(arithmetic.truth_of(row[step.col]))]
-      pc += 1
-    } else if kind == 9 {
-      stack += [step.op]
-      pc += 1
-    } else if kind == 10 {
-      let right = stack[stack.len() - 1]
-      let left = stack[stack.len() - 2]
-      stack = stack[..stack.len() - 2]
-      var combined = 1
-      if left == 0 or right == 0 { combined = 0 } else if left == 2 or right == 2 { combined = 2 }
-      stack += [combined]
-      pc += 1
-    } else if kind == 11 {
-      let right = stack[stack.len() - 1]
-      let left = stack[stack.len() - 2]
-      stack = stack[..stack.len() - 2]
-      var combined = 0
-      if left == 1 or right == 1 { combined = 1 } else if left == 2 or right == 2 { combined = 2 }
-      stack += [combined]
-      pc += 1
-    } else if kind == 12 {
-      let top = stack[stack.len() - 1]
-      stack = stack[..stack.len() - 1]
-      stack += [if top == 1 { 0 } else if top == 0 { 1 } else { 2 }]
-      pc += 1
-    } else if kind == 13 {
-      if stack[stack.len() - 1] == 0 { pc = step.target } else { pc += 1 }
-    } else {
-      if stack[stack.len() - 1] == 1 { pc = step.target } else { pc += 1 }
+        }
+      },
+      value.SqlNull => 2,
+      else => truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)),
     }
+    return truth
   }
-  if stack.len() == 0 { return value.IsUnknown }
-  truth_from_code(stack[stack.len() - 1])
+  if kind == 7 {
+    let subject = row[step.col]
+    let membership = meta.membership ?? InMembership(affinity: value.BlobAffinity, collation: value.Binary, column_affinity: value.BlobAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0)
+    return truth_to_code(membership_truth(subject, membership, step.negated))
+  }
+  if kind == 8 {
+    return truth_to_code(arithmetic.truth_of(row[step.col]))
+  }
+  if kind == 9 {
+    return step.op
+  }
+  2
+}
+
+pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Value]) -> Int {
+  match program.nodes[index] {
+    PredAtom(step_index) => eval_atom_code(program.steps[step_index], program.metas[step_index], row),
+    PredNot(child) => {
+      let truth = eval_predicate_code(program, child, row)
+      if truth == 1 { return 0 } else if truth == 0 { return 1 } else { return 2 }
+    },
+    PredAnd(children) => {
+      var saw_unknown = false
+      for child in children {
+        var truth = 0
+        match program.nodes[child] {
+          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+          else => { truth = eval_predicate_code(program, child, row) },
+        }
+        if truth == 0 { return 0 }
+        if truth == 2 { saw_unknown = true }
+      }
+      if saw_unknown { return 2 }
+      1
+    },
+    PredOr(children) => {
+      var saw_unknown = false
+      for child in children {
+        var truth = 0
+        match program.nodes[child] {
+          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+          else => { truth = eval_predicate_code(program, child, row) },
+        }
+        if truth == 1 { return 1 }
+        if truth == 2 { saw_unknown = true }
+      }
+      if saw_unknown { return 2 }
+      0
+    },
+  }
+}
+
+## Evaluates a compiled filter program over one already-split source row to SQLite three-valued truth.
+export pure eval_filter_program(program: FilterProgram, row: List[value.Value]) -> value.Truth {
+  let root_node = program.nodes[program.root]
+  match root_node {
+    PredAtom(step_index) => {
+      return truth_from_code(eval_atom_code(program.steps[step_index], program.metas[step_index], row))
+    },
+    PredOr(children) => {
+      var saw_unknown = false
+      for child in children {
+        let child_node = program.nodes[child]
+        var truth = 0
+        match child_node {
+          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+          else => { truth = eval_predicate_code(program, child, row) },
+        }
+        if truth == 1 { return value.IsTrue }
+        if truth == 2 { saw_unknown = true }
+      }
+      if saw_unknown { return value.IsUnknown }
+      return value.IsFalse
+    },
+    PredAnd(children) => {
+      var saw_unknown = false
+      for child in children {
+        let child_node = program.nodes[child]
+        var truth = 0
+        match child_node {
+          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+          else => { truth = eval_predicate_code(program, child, row) },
+        }
+        if truth == 0 { return value.IsFalse }
+        if truth == 2 { saw_unknown = true }
+      }
+      if saw_unknown { return value.IsUnknown }
+      return value.IsTrue
+    },
+    PredNot(_) => {
+      return truth_from_code(eval_predicate_code(program, program.root, row))
+    },
+  }
 }
 
 pure between_fallback(meta: FilterMeta, subject: value.Value, low: value.Value, high: value.Value, negated: Bool) -> value.Truth {

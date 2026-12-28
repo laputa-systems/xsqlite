@@ -92,6 +92,10 @@ pure validate_page(decoded: pagecodec.BTreePage, page_number: Int, bounds: Bound
   }
 }
 
+pure scan_corrupt(page_number: Int, message: Str) -> Result[Unit, failure.DbError] {
+  Err(failure.DbError.Corrupt(page: page_number, message: message))
+}
+
 pure check_scan_rowid(forward: Bool, has_prev: Bool, prev: Int, rowid: Int, bounds: Bounds, page_number: Int) -> Result[Unit, failure.DbError] {
   if has_prev {
     if forward and rowid <= prev {
@@ -321,32 +325,112 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
       var has_prev = false
       var prev = 0
       if forward {
+        let usable = raw_page.usable_size
+        let image = raw_page.image
         while cell_index < count {
-          let cell = fast_page.table_leaf_cell(raw_page, cell_index)?
-          let rowid = cell.rowid
-          let _ok = check_scan_rowid(true, has_prev, prev, rowid, bounds, page_number)?
+          let off = raw_page.offsets[cell_index]
+          var rowid = 0
+          var record = b""
+          var fast_ok = false
+          if off >= 0 and off < usable {
+            let b0 = image.byte_at(off) ?? 0
+            if b0 < 128 {
+              let at = off + 1
+              if at < usable {
+                let r0 = image.byte_at(at) ?? 0
+                var body_start = 0
+                var row_ok = true
+                if r0 < 128 {
+                  rowid = r0
+                  body_start = at + 1
+                } else if at + 1 < usable and (image.byte_at(at + 1) ?? 0) < 128 {
+                  rowid = r0.word_and(127).word_shl(7).word_or(image.byte_at(at + 1) ?? 0)
+                  body_start = at + 2
+                } else {
+                  row_ok = false
+                }
+                if row_ok and b0 <= usable - 35 and body_start <= usable - b0 {
+                  record = image[body_start..body_start + b0]
+                  fast_ok = true
+                }
+              }
+            }
+          }
+          if !fast_ok {
+            let cell = fast_page.table_leaf_cell(raw_page, cell_index)?
+            rowid = cell.rowid
+            record = if cell.overflow_page == null and cell.local_payload.len() == cell.payload_size and cell.payload_size <= max_payload {
+              cell.local_payload
+            } else {
+              payload.assemble_payload(snapshot, page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+            }
+          }
+          if has_prev and rowid <= prev {
+            scan_corrupt(page_number, "table leaf rowids are not strictly increasing")?
+          }
+          if bounds.has_lo and rowid <= bounds.lo {
+            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {bounds.lo}")?
+          }
+          if bounds.has_hi and rowid > bounds.hi {
+            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {bounds.hi}")?
+          }
           prev = rowid
           has_prev = true
-          let record = if cell.overflow_page == null and cell.local_payload.len() == cell.payload_size and cell.payload_size <= max_payload {
-            cell.local_payload
-          } else {
-            payload.assemble_payload(snapshot, page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
-          }
           yield TableRow(rowid: rowid, record: record)
           cell_index += 1
         }
       } else {
+        let usable = raw_page.usable_size
+        let image = raw_page.image
         while cell_index >= 0 {
-          let cell = fast_page.table_leaf_cell(raw_page, cell_index)?
-          let rowid = cell.rowid
-          let _ok = check_scan_rowid(false, has_prev, prev, rowid, bounds, page_number)?
+          let off = raw_page.offsets[cell_index]
+          var rowid = 0
+          var record = b""
+          var fast_ok = false
+          if off >= 0 and off < usable {
+            let b0 = image.byte_at(off) ?? 0
+            if b0 < 128 {
+              let at = off + 1
+              if at < usable {
+                let r0 = image.byte_at(at) ?? 0
+                var body_start = 0
+                var row_ok = true
+                if r0 < 128 {
+                  rowid = r0
+                  body_start = at + 1
+                } else if at + 1 < usable and (image.byte_at(at + 1) ?? 0) < 128 {
+                  rowid = r0.word_and(127).word_shl(7).word_or(image.byte_at(at + 1) ?? 0)
+                  body_start = at + 2
+                } else {
+                  row_ok = false
+                }
+                if row_ok and b0 <= usable - 35 and body_start <= usable - b0 {
+                  record = image[body_start..body_start + b0]
+                  fast_ok = true
+                }
+              }
+            }
+          }
+          if !fast_ok {
+            let cell = fast_page.table_leaf_cell(raw_page, cell_index)?
+            rowid = cell.rowid
+            record = if cell.overflow_page == null and cell.local_payload.len() == cell.payload_size and cell.payload_size <= max_payload {
+              cell.local_payload
+            } else {
+              payload.assemble_payload(snapshot, page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
+            }
+          }
+          if has_prev and rowid >= prev {
+            scan_corrupt(page_number, "table leaf rowids are not strictly increasing")?
+          }
+          if bounds.has_lo and rowid <= bounds.lo {
+            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {bounds.lo}")?
+          }
+          if bounds.has_hi and rowid > bounds.hi {
+            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {bounds.hi}")?
+          }
           prev = rowid
           has_prev = true
-          let record = if cell.overflow_page == null and cell.local_payload.len() == cell.payload_size and cell.payload_size <= max_payload {
-            cell.local_payload
-          } else {
-            payload.assemble_payload(snapshot, page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
-          }
           yield TableRow(rowid: rowid, record: record)
           cell_index -= 1
         }
