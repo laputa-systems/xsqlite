@@ -682,5 +682,3 @@ proc main() {
   print f"reference scenarios={stats.scenarios} comparisons={stats.comparisons} negative_control={stats.negative_checks} disagreements={stats.disagreements}"
   print "reference ok"
 }
-
-main()
