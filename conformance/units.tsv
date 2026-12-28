@@ -86,7 +86,7 @@ tractability-2	B	tractability	landed	src/rel/query/,src/rel/operators/,src/stora
 tractability-3	B	tractability-2	landed	src/rel/query/,src/rel/value/,src/storage/tree/,tests/rel/query/,tests/rel/value/,dev/tractability/,tests/storage/,docs/corruption.md	sh dev/tractability/check.sh
 tractability-4	B	tractability-3	active	src/rel/query/,src/rel/value/,src/storage/tree/,tests/rel/query/,tests/rel/value/,dev/tractability/	sh dev/tractability/check.sh
 delete-tree-fix	B	tractability-3	landed	src/storage/tree/,src/rel/dml/,src/rel/query/,src/rel/value/,src/cli/,src/api/engine.xsh,tests/storage/tree/,tests/rel/dml/,tests/rel/query/,dev/tractability/,dev/conformance/	sh dev/tractability/check.sh
-qualify-resume	E	-	active	dev/qualify/,conformance/receipts/,docs/qualification.md	sh dev/qualify/check.xsh
+qualify-resume	E	-	active	dev/qualify/,conformance/receipts/,docs/qualification.md	xsh dev/qualify/check.xsh
 perf-baseline	coordinator	qualification	pending	bench/	make qualify
 perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
 adoption	coordinator	perf-hill	pending	docs/adoption.md	make qualify
