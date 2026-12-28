@@ -366,52 +366,60 @@ export proc index_interior_cell(raw: RawPage, index: Int) -> Result[pagecodec.In
 ## Decodes one table leaf cell from a parsed page.
 export proc table_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableLeafCell, failure.DbError] {
   let off = raw.offsets[index]
-  if off < 0 or off >= raw.usable_size {
+  let usable = raw.usable_size
+  if off < 0 or off >= usable {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
-  let b0 = raw.image.byte_at(off) ?? 0
+  let image = raw.image
+  let b0 = image.byte_at(off) ?? 0
   var payload_size = 0
   var at = 0
   if b0 < 128 {
     payload_size = b0
     at = off + 1
   } else {
-    let decoded = decode_varint(raw.image, off, raw.usable_size, raw.page_number)?
+    let decoded = decode_varint(image, off, usable, raw.page_number)?
     payload_size = decoded.value
     at = decoded.next
   }
   if payload_size < 0 {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "negative payload size in table leaf cell"))
   }
-  if at < 0 or at >= raw.usable_size {
+  if at < 0 or at >= usable {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
-  let r0 = raw.image.byte_at(at) ?? 0
+  let r0 = image.byte_at(at) ?? 0
   var rowid = 0
   var body_start = 0
   if r0 < 128 {
     rowid = r0
     body_start = at + 1
+  } else if at + 1 < usable and (image.byte_at(at + 1) ?? 0) < 128 {
+    rowid = r0.word_and(127).word_shl(7).word_or(image.byte_at(at + 1) ?? 0)
+    body_start = at + 2
   } else {
-    let decoded_rowid = decode_varint(raw.image, at, raw.usable_size, raw.page_number)?
+    let decoded_rowid = decode_varint(image, at, usable, raw.page_number)?
     rowid = decoded_rowid.value
     body_start = decoded_rowid.next
   }
-  let local = table_local_len(raw.usable_size, payload_size)
-  if local < 0 or local > raw.usable_size or body_start > raw.usable_size - local {
+  var local = payload_size
+  if payload_size > usable - 35 {
+    local = table_local_len(usable, payload_size)
+  }
+  if local < 0 or local > usable or body_start > usable - local {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "table leaf cell payload exceeds the page"))
   }
   let body_end = body_start + local
   var overflow: Int? = null
   if local < payload_size {
-    if body_end > raw.usable_size - 4 {
+    if body_end > usable - 4 {
       return Err(failure.DbError.Corrupt(page: raw.page_number, message: "table leaf overflow link exceeds the page"))
     }
-    let next_page = read_u32(raw.image, body_end)
+    let next_page = read_u32(image, body_end)
     validate_reference(next_page, raw.page_number, raw.lock, "table leaf overflow")?
     overflow = next_page
   }
-  Ok(pagecodec.TableLeafCell(rowid: rowid, payload_size: payload_size, local_payload: raw.image[body_start..body_end], overflow_page: overflow))
+  Ok(pagecodec.TableLeafCell(rowid: rowid, payload_size: payload_size, local_payload: image[body_start..body_end], overflow_page: overflow))
 }
 
 ## Decodes only the rowid of one table leaf cell, without its payload slice.
