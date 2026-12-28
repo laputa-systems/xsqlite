@@ -18,6 +18,7 @@ CORPUS_BETWEEN100=.work/src/sqllogictest/test/index/between/100/slt_good_0.test
 profile_stage() {
     $XSHT check dev/tractability &&
     $XSH dev/tractability/profile.xsh &&
+    $XSH dev/tractability/cli_delete_shape.xsh &&
     $XSH tests/rel/query/tractability_reference.xsh &&
     $XSH tests/storage/tree/corruption_boundary_reference.xsh &&
     if [ -f "$CORPUS" ]; then
@@ -68,6 +69,13 @@ pid_differential_replay=$!
 ) > "$LOGS/packs.log" 2>&1 &
 pid_packs=$!
 
+(
+    $XSH tests/rel/dml/statement_atomicity_reference.xsh
+    $XSH tests/rel/dml/update_delete_reference.xsh
+    $XSH tests/rel/dml/foreign_key_reference.xsh
+) > "$LOGS/dml.log" 2>&1 &
+pid_dml=$!
+
 report() {
     name=$1
     pid=$2
@@ -83,6 +91,7 @@ report group-subquery "$pid_group_subquery"
 report compound-cte-window-sort "$pid_operators"
 report differential-replay "$pid_differential_replay"
 report packs "$pid_packs"
+report dml "$pid_dml"
 
 if [ "$status" -eq 0 ]; then
     grep -E '^(scenario|profile|corpus_profile) ' "$LOGS/profile.log" || true
