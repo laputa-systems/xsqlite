@@ -363,10 +363,7 @@ proc delete_from(snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool
   }
   match raw.kind {
     pagecodec.LeafTable => delete_leaf_fast(raw, snapshot, number, rowid, is_root, limits)
-    pagecodec.InteriorTable => {
-      let decoded = read_decoded(snapshot, number)?
-      delete_interior(decoded, snapshot, number, rowid, depth, limits)
-    },
+    pagecodec.InteriorTable => delete_interior(raw, snapshot, number, rowid, depth, limits),
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not a table b-tree page"))
   }
 }
@@ -442,21 +439,48 @@ proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: I
   return Ok(DeleteStep(snapshot: written, removed: true, kind: Content, adopt: 0, max_changed: max_changed, max_after: max_after))
 }
 
-proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, rowid: Int, depth: Int, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let cells = interior_cells_of(decoded.cells, number)?
-  check_interior_order(cells, number)?
-  let n = cells.len()
-  let right = decoded.right_child ?? 0
+proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.TableInteriorCell], failure.DbError] {
+  var out: List[pagecodec.TableInteriorCell] = []
+  let n = raw.offsets.len()
+  var i = 0
+  while i < n {
+    out += [fast_page.table_interior_cell(raw, i)?]
+    i += 1
+  }
+  Ok(out)
+}
+
+proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, depth: Int, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
+  let n = raw.offsets.len()
+  let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))
   }
-  var j = n
-  for i in range(n) {
-    if j == n and cells[i].key >= rowid {
-      j = i
-    }
+  var lo = 0
+  var hi = n
+  while lo < hi {
+    let mid = (lo + hi) / 2
+    let key = (fast_page.table_interior_cell(raw, mid)?).key
+    if key < rowid { lo = mid + 1 } else { hi = mid }
   }
-  let child = if j < n { cells[j].left_child } else { right }
+  let j = lo
+  var before: Int? = null
+  var after: Int? = null
+  if j > 0 and j < n {
+    before = (fast_page.table_interior_cell(raw, j - 1)?).key
+    after = (fast_page.table_interior_cell(raw, j)?).key
+  } else if j >= n and n > 1 {
+    before = (fast_page.table_interior_cell(raw, n - 2)?).key
+    after = (fast_page.table_interior_cell(raw, n - 1)?).key
+  } else if j == 0 and n > 1 {
+    before = (fast_page.table_interior_cell(raw, 0)?).key
+    after = (fast_page.table_interior_cell(raw, 1)?).key
+  }
+  check_table_interior_local(number, before, after)?
+  var child = right
+  if j < n {
+    child = (fast_page.table_interior_cell(raw, j)?).left_child
+  }
   let step = delete_from(snapshot, child, rowid, false, depth + 1, limits)?
   if !step.removed {
     return Ok(DeleteStep(snapshot: step.snapshot, removed: false, kind: Unchanged, adopt: 0, max_changed: false, max_after: 0))
@@ -466,6 +490,7 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
     Content => {
       if j < n {
         if step.max_changed {
+          let cells = raw_interior_cells(raw)?
           var updated: List[pagecodec.TableInteriorCell] = []
           for i in range(n) {
             if i == j {
@@ -488,6 +513,7 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
         return Err(failure.DbError.Corrupt(page: number, message: f"table page adopts invalid page {adopt}"))
       }
       let freed = space.free(step.snapshot, child, limits)?
+      let cells = raw_interior_cells(raw)?
       if j < n {
         var updated: List[pagecodec.TableInteriorCell] = []
         for i in range(n) {
@@ -512,6 +538,7 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
       if n == 0 {
         return Ok(DeleteStep(snapshot: freed, removed: true, kind: Gone, adopt: 0, max_changed: true, max_after: 0))
       }
+      let cells = raw_interior_cells(raw)?
       var updated: List[pagecodec.TableInteriorCell] = []
       var new_right = right
       var page_max_changed = false

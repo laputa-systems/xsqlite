@@ -159,7 +159,7 @@ proc main() {
           timings += [Timed(index: record_index, query: record.kind == "query", label: record.label, sql: clip(record.sql, 180), elapsed_ms: elapsed, rows: row_count)]
         }
       }
-    } else if record.kind == "statement" {
+    } else if record_index < start and record.kind == "statement" {
       let outcome = exec_sql(connection, record.sql)
       match outcome {
         Ok(done) => { connection = done.connection },

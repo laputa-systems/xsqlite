@@ -532,28 +532,20 @@ export stream scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPa
     }
     if leaf {
       let count = top.records.len()
-      var has_cell = false
-      var cell_index = 0
+      let records = top.records
+      var cell_index = top.next
       if is_forward(direction) {
-        if top.next < count {
-          has_cell = true
-          cell_index = top.next
+        while cell_index < count {
+          yield KeyRecord(values: records[cell_index])
+          cell_index += 1
         }
       } else {
-        if top.next >= 0 {
-          has_cell = true
-          cell_index = top.next
+        while cell_index >= 0 {
+          yield KeyRecord(values: records[cell_index])
+          cell_index -= 1
         }
       }
-      if !has_cell {
-        stack = stack[..stack.len() - 1]
-      } else {
-        let record = top.records[cell_index]
-        let next_index = if is_forward(direction) { cell_index + 1 } else { cell_index - 1 }
-        stack = stack[..stack.len() - 1]
-        stack += [Frame(page_number: top.page_number, data: top.data, records: top.records, next: next_index, bounds: top.bounds)]
-        yield KeyRecord(values: record)
-      }
+      stack = stack[..stack.len() - 1]
     } else {
       let count = top.records.len()
       let phase = top.next
