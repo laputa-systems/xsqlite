@@ -88,7 +88,7 @@ tractability-4	B	tractability-3	landed	src/rel/query/,src/rel/value/,src/storage
 delete-tree-fix	B	tractability-3	landed	src/storage/tree/,src/rel/dml/,src/rel/query/,src/rel/value/,src/cli/,src/api/engine.xsh,tests/storage/tree/,tests/rel/dml/,tests/rel/query/,dev/tractability/,dev/conformance/	sh dev/tractability/check.sh
 qualify-resume	E	-	landed	dev/qualify/,conformance/receipts/,docs/qualification.md	xsh dev/qualify/check.xsh
 tractability-5	B	tractability-4	active	src/rel/query/,src/rel/operators/,src/rel/value/,src/storage/tree/,dev/conformance/run.xsh,tests/rel/query/,tests/rel/operators/,dev/tractability/	sh dev/tractability/check.sh
-catalog-cookie-limits	B	tractability-4	active	src/catalog/,src/storage/space.xsh,tests/catalog/	xsh tests/catalog/cookie_limits_reference.xsh && xsh tests/catalog/change_reference.xsh && xsh tests/catalog/create_reference.xsh && xsh tests/catalog/reference.xsh && xsh tests/catalog/schema_debt_reference.xsh
+catalog-cookie-limits	B	tractability-4	landed	src/catalog/,src/storage/space.xsh,tests/catalog/	xsh tests/catalog/cookie_limits_reference.xsh && xsh tests/catalog/change_reference.xsh && xsh tests/catalog/create_reference.xsh && xsh tests/catalog/reference.xsh && xsh tests/catalog/schema_debt_reference.xsh
 perf-baseline	coordinator	qualification	pending	bench/	make qualify
 perf-hill	coordinator	perf-baseline	pending	bench/	make qualify
 adoption	coordinator	perf-hill	pending	docs/adoption.md	make qualify
