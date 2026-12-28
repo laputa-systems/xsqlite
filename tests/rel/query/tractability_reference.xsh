@@ -166,7 +166,17 @@ proc main() {
     "CREATE TABLE j2(id INTEGER PRIMARY KEY, k INTEGER, tag TEXT)",
     "INSERT INTO j2 VALUES(1,1,'a'),(2,1,'b'),(3,1,'b'),(4,2,'a'),(5,NULL,'a'),(6,5,'b'),(7,2,'c')",
     "CREATE TABLE big(id INTEGER PRIMARY KEY, k INTEGER)",
-    "INSERT INTO big VALUES(1,10),(2,20),(3,30)"
+    "INSERT INTO big VALUES(1,10),(2,20),(3,30)",
+    "CREATE TABLE dflt(id INTEGER PRIMARY KEY, a INTEGER DEFAULT 7, b REAL DEFAULT 2.5, c TEXT DEFAULT 'z', d TEXT)",
+    "INSERT INTO dflt(id) VALUES(1),(4)",
+    "INSERT INTO dflt(id,a,b,c,d) VALUES(2,9,1,'q','w')",
+    "INSERT INTO dflt(id,a) VALUES(3,11)",
+    "CREATE INDEX dflt_a ON dflt(a)",
+    "CREATE TABLE wideints(id INTEGER PRIMARY KEY, n INTEGER, r REAL)",
+    "INSERT INTO wideints VALUES(1,0,0.0),(2,1,1.0),(3,300,300.0),(4,100000,100000.0),(5,-100000,-100000.0),(6,4000000000,4000000000.0),(7,-4000000000,-4000000000.0),(8,9223372036854775807,9223372036854775807.0)",
+    "CREATE INDEX wideints_n ON wideints(n)",
+    "CREATE TABLE wr(k INTEGER PRIMARY KEY, a TEXT, b REAL, c INTEGER) WITHOUT ROWID",
+    "INSERT INTO wr VALUES(1,'x',0.0,100000),(2,'y',1.0,4000000000),(3,'z',2.5,-100000)"
   ]
   var all_setup: List[Str] = setup
   var chain_tables = 30
@@ -323,7 +333,26 @@ proc main() {
     q("SELECT id FROM t WHERE d IN (SELECT d FROM t WHERE d IS NOT NULL AND a > 1) OR a IS NULL ORDER BY id", true),
     q("SELECT id, a IN (SELECT b FROM t) FROM t ORDER BY id", true),
     q("SELECT id FROM t WHERE a IN (SELECT x.a FROM t AS x WHERE x.a = t.a + 1) ORDER BY id", true),
-    q("SELECT id FROM t WHERE a NOT IN (SELECT x.a FROM t AS x WHERE x.a = t.a + 1) ORDER BY id", true)
+    q("SELECT id FROM t WHERE a NOT IN (SELECT x.a FROM t AS x WHERE x.a = t.a + 1) ORDER BY id", true),
+    q("SELECT id, a, b, c, d FROM dflt ORDER BY id", true),
+    q("SELECT id FROM dflt WHERE a = 7 ORDER BY id", true),
+    q("SELECT id FROM dflt WHERE b = 2.5 ORDER BY id", true),
+    q("SELECT id FROM dflt WHERE id = 1", true),
+    q("SELECT id, a FROM dflt WHERE a > 7 ORDER BY id", true),
+    q("SELECT id FROM dflt WHERE id > 0 ORDER BY id LIMIT 2", true),
+    q("SELECT id FROM dflt WHERE a = 7 AND id > 0 ORDER BY id", true),
+    q("SELECT id, n, r, typeof(n), typeof(r) FROM wideints ORDER BY id", true),
+    q("SELECT id FROM wideints WHERE n >= 100000 ORDER BY n", true),
+    q("SELECT id FROM wideints WHERE n = 4000000000 ORDER BY id", true),
+    q("SELECT id FROM wideints WHERE n < 0 ORDER BY id DESC", true),
+    q("SELECT id FROM wideints WHERE n BETWEEN 300 AND 4000000000 ORDER BY id", true),
+    q("SELECT id FROM wideints WHERE n = 9223372036854775807", true),
+    q("SELECT id FROM wideints WHERE n IS NOT NULL ORDER BY id LIMIT 3", true),
+    q("SELECT id, r, typeof(r) FROM wideints WHERE r = 1.0 ORDER BY id", true),
+    q("SELECT id FROM wideints WHERE n = 100000 OR n = -100000 ORDER BY id", true),
+    q("SELECT k, a, b, c, typeof(b) FROM wr ORDER BY k", true),
+    q("SELECT k FROM wr WHERE k = 2", true),
+    q("SELECT k FROM wr WHERE c >= 100000 ORDER BY k", true)
   ]
   var from_even: List[Str] = []
   var from_odd: List[Str] = []

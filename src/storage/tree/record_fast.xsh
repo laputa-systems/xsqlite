@@ -13,6 +13,29 @@ export pure decode(data: Bytes) -> Result[List[value.Value], failure.DbError] {
 }
 
 
+pure decode_signed_width(data: Bytes, at: Int, width: Int) -> Result[Int, failure.DbError] {
+  if width == 1 or width == 2 or width == 4 or width == 8 {
+    match bytes.unpack_signed(data, at, width, "big") {
+      Ok(number) => Ok(number),
+      Err(_) => Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")),
+    }
+  } else {
+    var ival = 0
+    var k = 0
+    var top = 0
+    while k < width {
+      let byte = data.byte_at(at + k) ?? 0
+      if k == 0 { top = byte }
+      ival = ival.word_shl(8).word_or(byte)
+      k += 1
+    }
+    if top.word_and(128) != 0 {
+      ival = ival.word_or((0 - 1).word_shl(width * 8))
+    }
+    Ok(ival)
+  }
+}
+
 ## Decodes a complete record into a mapped rowid-table source row: every column position is present, the rowid alias takes rowid, REAL columns holding integers become REAL, unneeded columns become NULL placeholders, and a rowid table appends its hidden rowid column. Returns an empty list when the record has fewer columns than width so the caller can apply column defaults.
 export pure decode_row_mapped(data: Bytes, alias: Int, real_flags: List[Bool], needed_flags: List[Bool], width: Int, rowid: Int, include_rowid: Bool) -> Result[List[value.Value], failure.DbError] {
   let total = data.len()
@@ -101,11 +124,11 @@ export pure decode_row_mapped(data: Bytes, alias: Int, real_flags: List[Bool], n
         } else if column == alias {
           values += [value.SqlInt(rowid)]
         } else {
-          match bytes.unpack_signed(data, body_cursor, int_width, "big") {
+          match decode_signed_width(data, body_cursor, int_width) {
             Ok(number) => {
               if real_flags[column] { values += [value.SqlReal(number.float())] } else { values += [value.SqlInt(number)] }
             },
-            Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")) },
+            Err(error) => { return Err(error) },
           }
         }
       }
@@ -134,6 +157,8 @@ export pure decode_row_mapped(data: Bytes, alias: Int, real_flags: List[Bool], n
           values += [value.SqlNull]
         } else if column == alias {
           values += [value.SqlInt(rowid)]
+        } else if real_flags[column] {
+          values += [value.SqlReal(if serial == 8 { 0.0 } else { 1.0 })]
         } else {
           values += [value.SqlInt(if serial == 8 { 0 } else { 1 })]
         }
@@ -265,7 +290,11 @@ export pure decode_prefix(data: Bytes, prefix: Int) -> Result[List[value.Value],
         return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body"))
       }
       if materialize {
-        if width == 1 or width == 2 or width == 4 or width == 8 {
+        if width == 1 {
+          let raw_byte = data.byte_at(body_cursor) ?? 0
+          let decoded = if raw_byte < 128 { raw_byte } else { raw_byte - 256 }
+          values += [value.SqlInt(decoded)]
+        } else if width == 2 or width == 4 or width == 8 {
           let decoded = match bytes.unpack_signed(data, body_cursor, width, "big") {
             Ok(number) => number,
             Err(_) => { return Err(failure.DbError.Corrupt(page: 0, message: "truncated record body")) },

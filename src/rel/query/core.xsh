@@ -7714,7 +7714,7 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
           let root = info.table.root_page
           let direction = info.direction
           let row_map = make_row_map(info.table)
-          let single_row = plan.source_env.identity and outer_empty and !has_group_key and !has_generic and runtime.outer_scopes.len() == 0
+          let single_row = plan.source_env.identity and outer_empty and !has_group_key and !has_generic and runtime.outer_scopes.len() == 0 and (plan.filter == null or fast_opt != null)
           var needed_flags = row_map.all_needed
           if single_row {
             var select_ok = true
@@ -7798,7 +7798,7 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
         else => {},
       }
     } else {
-      let single_row = plan.source_env.identity and outer_empty and !has_group_key and !has_generic and runtime.outer_scopes.len() == 0
+      let single_row = plan.source_env.identity and outer_empty and !has_group_key and !has_generic and runtime.outer_scopes.len() == 0 and (plan.filter == null or fast_opt != null)
       for row in source_rows(plan, runtime) {
         var produced: List[value.Value] = []
         if single_row {

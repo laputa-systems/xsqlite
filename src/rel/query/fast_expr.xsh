@@ -263,7 +263,7 @@ pure compare_truth_fast(affinity_kind: value.Affinity, op: ast.BinaryOp, left_in
     value.SqlBlob(ld) => match right_in {
       value.SqlNull => { return value.IsUnknown },
       value.SqlBlob(rd) => {
-        fast_order = value_compare.collate(collation, ld, rd)
+        fast_order = value_compare.compare_values(left_in, right_in, collation)
         fast = true
       },
       value.SqlInt(_) => {
@@ -2243,7 +2243,7 @@ pure truth_from_code(code: Int) -> value.Truth {
 pure compile_filter_atom(col: Int, op_code: Int, literal: value.Value, affinity: value.Affinity, collation: value.Collation, build: FilterBuild) -> FilterBuild {
   match literal {
     value.SqlInt(integer) => filter_append(build, filter_step(0, col, op_code, integer, 0, 0.0, 0.0, 0, [], [], false), FilterMeta(affinity: affinity, collation: collation, aff_low: value.BlobAffinity, aff_high: value.BlobAffinity, coll_low: value.Binary, coll_high: value.Binary, values: [], membership: null)),
-    value.SqlReal(real_value) => filter_append(build, filter_step(1, col, op_code, 0, 0, real_value, 0.0, 0, [], [], false), FilterMeta(affinity: affinity, collation: collation, aff_low: value.BlobAffinity, aff_high: value.BlobAffinity, coll_low: value.Binary, coll_high: value.Binary, values: [], membership: null)),
+    value.SqlReal(real_value) => if real_value != real_value { filter_fail() } else { filter_append(build, filter_step(1, col, op_code, 0, 0, real_value, 0.0, 0, [], [], false), FilterMeta(affinity: affinity, collation: collation, aff_low: value.BlobAffinity, aff_high: value.BlobAffinity, coll_low: value.Binary, coll_high: value.Binary, values: [], membership: null)) },
     else => filter_fail(),
   }
 }
@@ -2327,7 +2327,7 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
                     else => filter_fail(),
                   },
                   value.SqlReal(low_real) => match high_literal {
-                    value.SqlReal(high_real) => filter_append(build_in, filter_step(4, position, 0, 0, 0, low_real, high_real, 0, [], [], negated), FilterMeta(affinity: low_affinity, collation: low_collation, aff_low: low_affinity, aff_high: high_affinity, coll_low: low_collation, coll_high: high_collation, values: [], membership: null)),
+                    value.SqlReal(high_real) => if low_real != low_real or high_real != high_real { filter_fail() } else { filter_append(build_in, filter_step(4, position, 0, 0, 0, low_real, high_real, 0, [], [], negated), FilterMeta(affinity: low_affinity, collation: low_collation, aff_low: low_affinity, aff_high: high_affinity, coll_low: low_collation, coll_high: high_collation, values: [], membership: null)) },
                     else => filter_fail(),
                   },
                   else => filter_fail(),
@@ -2357,7 +2357,9 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
                 values += [item]
                 match item {
                   value.SqlInt(integer) => { ivals += [integer]; all_real = false },
-                  value.SqlReal(real_value) => { rvals += [real_value]; all_int = false },
+                  value.SqlReal(real_value) => {
+                    if real_value != real_value { all_int = false; all_real = false } else { rvals += [real_value]; all_int = false }
+                  },
                   else => { all_int = false; all_real = false },
                 }
               },
