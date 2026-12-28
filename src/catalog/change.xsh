@@ -204,10 +204,10 @@ proc write_schema_row(snapshot: cpage.Snapshot, rowid: Int, kind: Str, name: Str
   table_write.insert(snapshot, 1, rowid, encoded, limits)
 }
 
-proc bump_cookie(snapshot: cpage.Snapshot) -> Result[cpage.Snapshot, failure.DbError] {
+proc bump_cookie(snapshot: cpage.Snapshot, limits: transaction.Limits) -> Result[cpage.Snapshot, failure.DbError] {
   let current = space.read_header(snapshot)?
   let next_cookie = (current.schema_cookie + 1) % 4294967296
-  space.set_schema_cookie(snapshot, next_cookie)
+  space.set_schema_cookie(snapshot, next_cookie, limits)
 }
 
 proc unchanged_result(snapshot: cpage.Snapshot, limits: transaction.Limits) -> Result[ChangeResult, failure.DbError] {
@@ -216,7 +216,7 @@ proc unchanged_result(snapshot: cpage.Snapshot, limits: transaction.Limits) -> R
 }
 
 proc finish_change(snapshot: cpage.Snapshot, limits: transaction.Limits) -> Result[ChangeResult, failure.DbError] {
-  let bumped = bump_cookie(snapshot)?
+  let bumped = bump_cookie(snapshot, limits)?
   let loaded = catalog.load_catalog(bumped, limits)?
   Ok(ChangeResult(snapshot: bumped, schema: loaded.schema))
 }
