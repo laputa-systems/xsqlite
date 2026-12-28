@@ -96,17 +96,60 @@ pure decimal_cell(text: Str) -> Bool {
   text.parse_int() is Ok(_)
 }
 
+pure valid_hex_at(text: Str, start: Int) -> Bool {
+  let length = text.byte_len() - start
+  if length % 2 != 0 { return false }
+  var index = start
+  let end = text.byte_len()
+  while index < end {
+    let byte = text.byte_at(index) ?? -1
+    if hex_digit(byte) < 0 { return false }
+    index += 1
+  }
+  true
+}
+
+pure decimal_at(text: Str, start: Int) -> Bool {
+  let end = text.byte_len()
+  if start >= end { return false }
+  var pos = start
+  var negative = false
+  if text.byte_at(pos) == 45 {
+    negative = true
+    pos += 1
+    if pos >= end { return false }
+  }
+  let limit = 922337203685477580
+  var acc = 0
+  while pos < end {
+    let byte = text.byte_at(pos) ?? -1
+    if byte < 48 or byte > 57 { return false }
+    let digit = byte - 48
+    if acc > limit { return false }
+    if acc == limit {
+      if negative {
+        if digit > 8 { return false }
+      } else {
+        if digit > 7 { return false }
+      }
+    }
+    acc = acc * 10 + digit
+    pos += 1
+  }
+  pos > start and !(negative and pos == start + 1)
+}
+
 pure validate_cell(cell: Str) -> Bool {
   if cell == "n" { return true }
-  if cell.byte_len() == 0 { return false }
+  let length = cell.byte_len()
+  if length == 0 { return false }
   let prefix = cell.byte_at(0) ?? 0
-  let rest = cell.byte_slice(1)
   if prefix == 105 {
-    decimal_cell(rest)
+    decimal_at(cell, 1)
   } else if prefix == 102 {
-    rest.byte_len() == 16 and valid_hex(rest)
+    length == 17 and valid_hex_at(cell, 1)
   } else if prefix == 116 or prefix == 98 {
-    valid_hex(rest)
+    valid_hex_at(cell, 1)
   } else {
     false
   }
@@ -282,17 +325,17 @@ pure float_prefix(text: Str) -> Str {
   text.byte_slice(start, index - start)
 }
 
-pure render_cell(cell: Str, type_char: Str) -> Str? {
+pure render_cell(cell: Str, type_char: Int) -> Str? {
   if cell == "n" { return "NULL" }
   let prefix = cell.byte_at(0) ?? 0
   let rest = cell.byte_slice(1)
-  if type_char == "T" {
+  if type_char == 84 {
     if prefix == 116 { return render_hex_text(rest) }
     if prefix == 105 { return rest }
     if prefix == 102 { return render_real_as_text(rest) }
     return null
   }
-  if type_char == "I" {
+  if type_char == 73 {
     if prefix == 105 { return rest }
     if prefix == 102 { return render_int_from_real(rest) }
     if prefix == 116 {
@@ -302,7 +345,7 @@ pure render_cell(cell: Str, type_char: Str) -> Str? {
     }
     return null
   }
-  if type_char == "R" {
+  if type_char == 82 {
     if prefix == 102 { return render_real(rest) }
     if prefix == 105 {
       let number = rest.parse_int() ?? 0
@@ -328,37 +371,59 @@ pure flatten_cells(rows: List[RenderedRow]) -> List[Str] {
 }
 
 pure render_values(types: Str, rows: List[List[Str]], sort_mode: Str) -> Result[List[Str], Str] {
-  var rendered_rows: List[RenderedRow] = []
-  var row_number = 0
-  for row in rows {
-    if row.len() != types.byte_len() {
-      return Err(f"row {row_number} has {row.len()} cells, type string wants {types.byte_len()}")
-    }
-    var cells: List[Str] = []
-    var column = 0
-    for cell in row {
-      let type_char = types.byte_slice(column, 1)
-      let rendered = render_cell(cell, type_char)
-      if rendered == null {
-        return Err(f"type mismatch at row {row_number} column {column}: expected {type_char}, got {cell}")
+  let width = types.byte_len()
+  if sort_mode == "rowsort" and width > 1 {
+    var rendered_rows: List[RenderedRow] = []
+    var row_number = 0
+    for row in rows {
+      if row.len() != width {
+        return Err(f"row {row_number} has {row.len()} cells, type string wants {width}")
       }
-      cells += [rendered ?? ""]
-      column += 1
+      var cells: List[Str] = []
+      var column = 0
+      for cell in row {
+        let rendered = render_cell(cell, types.byte_at(column) ?? 0)
+        if rendered == null {
+          return Err(f"type mismatch at row {row_number} column {column}: expected {types.byte_slice(column, 1)}, got {cell}")
+        }
+        cells += [rendered ?? ""]
+        column += 1
+      }
+      let key = cells.join("\t")
+      rendered_rows += [RenderedRow(key: key, cells: cells)]
+      row_number += 1
     }
-    let key = cells.join("\t")
-    rendered_rows += [RenderedRow(key: key, cells: cells)]
-    row_number += 1
-  }
-  if sort_mode == "rowsort" {
     let ordered = rendered_rows |> sort-by .key
     return Ok(flatten_cells(ordered))
   }
-  if sort_mode == "valuesort" {
-    let values = flatten_cells(rendered_rows)
+  var values: List[Str] = []
+  var row_number = 0
+  let single_type = if width == 1 { types.byte_at(0) ?? 0 } else { -1 }
+  for row in rows {
+    if row.len() != width {
+      return Err(f"row {row_number} has {row.len()} cells, type string wants {width}")
+    }
+    var column = 0
+    for cell in row {
+      let type_code = if single_type >= 0 { single_type } else { types.byte_at(column) ?? 0 }
+      if type_code == 73 and cell.byte_len() > 0 and (cell.byte_at(0) ?? 0) == 105 {
+        values += [cell.byte_slice(1)]
+      } else {
+        let rendered = render_cell(cell, type_code)
+        if rendered == null {
+          return Err(f"type mismatch at row {row_number} column {column}: expected {types.byte_slice(column, 1)}, got {cell}")
+        }
+        values += [rendered ?? ""]
+      }
+      column += 1
+    }
+    row_number += 1
+  }
+  if sort_mode == "valuesort" or sort_mode == "rowsort" {
     let ordered = values |> sort()
     return Ok(ordered)
   }
-  Ok(flatten_cells(rendered_rows))
+  Ok(values)
 }
 
 pure md5_values(values: List[Str]) -> Str {
@@ -1108,19 +1173,20 @@ var engine_name = DEFAULT_ENGINE_NAME
 var record_start = 0
 var record_end = -1
 var prefix_statements = false
+var render_fixture_arg = ""
 var index = 0
 while index < args.len() {
   let arg = args[index]
   if arg == "--driver" or arg == "--out" or arg == "--inventory" or arg == "--corpus"
      or arg == "--select" or arg == "--file-timeout-ms" or arg == "--output-limit" or arg == "--engine-name"
-     or arg == "--records" {
+     or arg == "--records" or arg == "--render-fixture" {
     if index + 1 >= args.len() {
       eprint f"run: {arg} needs a value"
       exit 2
     }
     let value = args[index + 1]
     index += 2
-    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--records" {
+    if arg == "--driver" { driver_kind = value } else if arg == "--out" { out_arg = value } else if arg == "--inventory" { inventory_arg = value } else if arg == "--corpus" { corpus_arg = value } else if arg == "--select" { selectors += [value] } else if arg == "--engine-name" { engine_name = value } else if arg == "--render-fixture" { render_fixture_arg = value } else if arg == "--records" {
       let parts = value.split(separator: ":")
       let start_value = if parts.len() == 2 { parts[0].parse_int() ?? -1 } else { -1 }
       let end_value = if parts.len() == 2 { parts[1].parse_int() ?? -2 } else { -2 }
@@ -1160,6 +1226,54 @@ while index < args.len() {
   } else {
     eprint f"run: unknown argument: {arg}"
     exit 2
+  }
+}
+if render_fixture_arg != "" {
+  let fixture_path = fp"{render_fixture_arg}"
+  match fixture_path.read_text() {
+    Err(error) => {
+      eprint f"run: cannot read render fixture {render_fixture_arg}: {error.message}"
+      exit 1
+    },
+    Ok(text) => {
+      var cases = 0
+      var mismatches = 0
+      var line_number = 0
+      for line in text.split("\n") {
+        line_number += 1
+        if line == "" or line.starts_with("#") { continue }
+        let fields = line.split(separator: "\t")
+        if fields.len() != 4 {
+          eprint f"run: render fixture line {line_number} needs 4 tab fields"
+          exit 2
+        }
+        var rows: List[List[Str]] = []
+        for row_text in fields[2].split(separator: ";") {
+          var cells: List[Str] = []
+          for cell in row_text.split(separator: ",") {
+            cells += [cell]
+          }
+          rows += [cells]
+        }
+        cases += 1
+        match render_values(fields[1], rows, fields[0]) {
+          Err(message) => {
+            mismatches += 1
+            print f"render fixture line {line_number}: render error: {message}"
+          },
+          Ok(values) => {
+            let digest = md5_values(values)
+            if digest != fields[3] {
+              mismatches += 1
+              print f"render fixture line {line_number}: digest {digest} expected {fields[3]}"
+            }
+          },
+        }
+      }
+      print f"render fixture cases={cases} mismatches={mismatches}"
+      if mismatches > 0 { exit 1 }
+      exit 0
+    },
   }
 }
 if driver_kind != "oracle" and driver_kind != "native" {
