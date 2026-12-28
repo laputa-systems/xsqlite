@@ -80,6 +80,10 @@ proc case_statements() -> List[Str] {
     out += [f"DELETE FROM {name} WHERE col3 <= {COL3_CUT}"]
     out += [f"SELECT count(*) FROM {name} WHERE col3 <= {COL3_CUT}"]
     out += [f"SELECT pk FROM {name} WHERE NOT (col3 <= {COL3_CUT})"]
+    out += [f"UPDATE {name} SET col3 = col3 + 1, col0 = col0 + 1 WHERE col3 > {COL3_CUT}"]
+    out += [f"SELECT count(*), sum(col3) FROM {name}"]
+    out += [f"DELETE FROM {name} WHERE pk < 10"]
+    out += [f"SELECT pk FROM {name} WHERE NOT (col3 <= {COL3_CUT})"]
   }
   out += ["CREATE TABLE s(i INTEGER)"]
   var parts: List[Str] = []
