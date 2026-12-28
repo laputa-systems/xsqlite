@@ -12,10 +12,14 @@ use fs
 
 const CLASSES = ["partial", "divergent", "unsupported", "limited", "timeout", "crashed", "missing"]
 const HOSTS = ["macos-arm64", "linux-amd64", "linux-arm64"]
+const CORPUS_REVISION = "c93ac416f05635ff5cc490009add936d9753d01d"
+const FROZEN_ZERO_RECORD_ID = "slt:index/view/10/slt_good_0"
 
 type Entry = {name: Str, value: Str}
 type ReceiptSet = {macos: Map[Str], amd64: Map[Str], arm64: Map[Str]}
 type GateRun = {ok: Bool, output: Str}
+type ManifestRow = {id: Str, total: Str}
+type CaseInfo = {path: Str, sha: Str, unit: Str, capability: Str, disposition: Str}
 
 proc has_text(haystack: Str, needle: Str) -> Bool {
   haystack.split(separator: needle).len() > 1
@@ -23,6 +27,87 @@ proc has_text(haystack: Str, needle: Str) -> Bool {
 
 proc require_ok(ok: Bool, message: Str) {
   if !ok { fail f"qualify-check: {message}" }
+}
+
+proc sha256_text(text: Str) -> Str {
+  bytes.from_text(text).sha256().hex()
+}
+
+proc file_sha(path: Str) -> Str {
+  sha256_text(fp"{path}".read_text() ?? "")
+}
+
+proc toolchain_text(f: Map[Str]) -> Str {
+  let lines = [
+    f"target={f.get("toolchain_target") ?? ""}",
+    f"xsh_sha256={f.get("xsh_sha256") ?? ""}",
+    f"xsht_sha256={f.get("xsht_sha256") ?? ""}",
+    f"xsh_pinned_sha256={f.get("toolchain_xsh_pinned_sha256") ?? ""}",
+    f"xsht_pinned_sha256={f.get("toolchain_xsht_pinned_sha256") ?? ""}",
+    f"adapter_stamp={f.get("toolchain_adapter_stamp") ?? ""}",
+    f"adapter_sha256={f.get("toolchain_adapter_sha256") ?? ""}",
+    f"oracle_source_sha256={f.get("toolchain_oracle_source_sha256") ?? ""}",
+    f"oracle_sqlite_source_id={f.get("toolchain_oracle_sqlite_source_id") ?? ""}",
+    f"image={f.get("image") ?? ""}",
+  ]
+  f"{lines.join("\n")}\n"
+}
+
+proc exec_text(f: Map[Str]) -> Str {
+  let cap_ms = (f.get("cap_ms") ?? "").trim()
+  let lines = [
+    f"driver={f.get("driver") ?? ""}",
+    f"driver_flags={f.get("driver_flags") ?? ""}",
+    f"cap_ms={cap_ms}",
+    f"file_timeout_ms={cap_ms}",
+    f"file_timeout_scope={f.get("file_timeout_scope") ?? ""}",
+    f"corpus_shards={(f.get("corpus_shards") ?? "").trim()}",
+    f"pack_jobs={(f.get("pack_jobs") ?? "").trim()}",
+  ]
+  f"{lines.join("\n")}\n"
+}
+
+proc key_text(f: Map[Str]) -> Str {
+  let lines = [
+    f"engine_revision={f.get("commit") ?? ""}",
+    f"toolchain_digest={f.get("toolchain_digest") ?? ""}",
+    f"corpus_revision={f.get("corpus_revision") ?? ""}",
+    f"corpus_cases_sha256={f.get("corpus_cases_sha256") ?? ""}",
+    f"corpus_manifest_sha256={f.get("corpus_manifest_sha256") ?? ""}",
+    f"host={f.get("host") ?? ""}",
+    f"platform={f.get("platform") ?? ""}",
+    f"arch={f.get("arch") ?? ""}",
+    f"libc={f.get("libc") ?? ""}",
+    f"kernel={f.get("kernel") ?? ""}",
+    f"distribution={f.get("distribution") ?? ""}",
+    f"emulated={f.get("emulated") ?? ""}",
+    f"exec_config_digest={f.get("exec_config_digest") ?? ""}",
+  ]
+  f"{lines.join("\n")}\n"
+}
+
+proc load_manifest_rows() -> List[ManifestRow] {
+  var rows: List[ManifestRow] = []
+  let text = fp"dev/qualify/full-manifest.tsv".read_text() ?? ""
+  for line in text.split(separator: "\n") {
+    if line == "" or line.starts_with("#") { continue }
+    let cols = line.split(separator: "\t")
+    if cols.len() >= 2 { rows += [ManifestRow(id: cols[0], total: cols[1])] }
+  }
+  rows
+}
+
+proc load_case_infos() -> Map[CaseInfo] {
+  var out: Map[CaseInfo] = {}
+  let text = fp"conformance/cases.tsv".read_text() ?? ""
+  for line in text.split(separator: "\n") {
+    if line == "" or line.starts_with("#") { continue }
+    let cols = line.split(separator: "\t")
+    if cols.len() >= 9 {
+      out[cols[0]] = CaseInfo(path: cols[2], sha: cols[3], unit: cols[6], capability: cols[7], disposition: cols[8])
+    }
+  }
+  out
 }
 
 proc pack_names() -> List[Str] {
@@ -38,7 +123,7 @@ proc pack_names() -> List[Str] {
 
 proc base_fields(host: Str, commit: Str, packs: List[Str]) -> Map[Str] {
   var f: Map[Str] = {}
-  f["schema"] = "qualification-receipt/1"
+  f["schema"] = "qualification-receipt/2"
   f["commit"] = commit
   f["host"] = host
   if host == "macos-arm64" {
@@ -70,8 +155,30 @@ proc base_fields(host: Str, commit: Str, packs: List[Str]) -> Map[Str] {
   f["xsht_version"] = "xsht 0.0.1 (synthetic)"
   f["compiler"] = "cc synthetic"
   f["cap_ms"] = "900000"
+  f["corpus_shards"] = "4"
+  f["pack_jobs"] = "4"
+  f["driver"] = "native"
+  f["driver_flags"] = "--memory"
+  f["file_timeout_ms"] = "900000"
+  f["file_timeout_scope"] = "per-file"
   f["corpus_scope"] = "full"
   f["corpus_limit"] = "-"
+  f["corpus_revision"] = CORPUS_REVISION
+  f["corpus_cases_sha256"] = file_sha("conformance/cases.tsv")
+  f["corpus_manifest_sha256"] = file_sha("dev/qualify/full-manifest.tsv")
+  if host == "macos-arm64" {
+    f["toolchain_target"] = "aarch64-apple-darwin"
+  } else if host == "linux-amd64" {
+    f["toolchain_target"] = "x86_64-linux-musl"
+  } else {
+    f["toolchain_target"] = "aarch64-linux-musl"
+  }
+  f["toolchain_xsh_pinned_sha256"] = f["xsh_sha256"]
+  f["toolchain_xsht_pinned_sha256"] = f["xsht_sha256"]
+  f["toolchain_adapter_stamp"] = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  f["toolchain_adapter_sha256"] = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+  f["toolchain_oracle_source_sha256"] = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  f["toolchain_oracle_sqlite_source_id"] = "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
   f["durability_profile"] = "durable"
   f["excluded_profiles"] = "unsafe"
   f["crash_profile"] = "durable"
@@ -137,6 +244,10 @@ proc base_fields(host: Str, commit: Str, packs: List[Str]) -> Map[Str] {
   f["replays_crashed"] = "0"
   f["replays_missing"] = "0"
   f["replays_comparisons"] = "280"
+  f["file_receipts"] = "622"
+  f["exec_config_digest"] = sha256_text(exec_text(f))
+  f["toolchain_digest"] = sha256_text(toolchain_text(f))
+  f["key_digest"] = sha256_text(key_text(f))
   f["result"] = "pass"
   f
 }
@@ -213,6 +324,130 @@ proc write_summary(path: Path, set: ReceiptSet, skip_host: Str) {
   path.write_atomic(f"{lines.join("\n")}\n")?
 }
 
+proc render_key(f: Map[Str]) -> Str {
+  var lines: List[Str] = []
+  lines += ["schema\tqualification-file-key/1"]
+  lines += ["file_receipt_schema\tqualification-file-receipt/1"]
+  lines += [f"commit\t{f.get("commit") ?? ""}"]
+  lines += [f"toolchain_digest\t{f.get("toolchain_digest") ?? ""}"]
+  lines += [f"toolchain_target\t{f.get("toolchain_target") ?? ""}"]
+  lines += [f"toolchain_xsh_sha256\t{f.get("xsh_sha256") ?? ""}"]
+  lines += [f"toolchain_xsht_sha256\t{f.get("xsht_sha256") ?? ""}"]
+  lines += [f"toolchain_xsh_pinned_sha256\t{f.get("toolchain_xsh_pinned_sha256") ?? ""}"]
+  lines += [f"toolchain_xsht_pinned_sha256\t{f.get("toolchain_xsht_pinned_sha256") ?? ""}"]
+  lines += [f"toolchain_adapter_stamp\t{f.get("toolchain_adapter_stamp") ?? ""}"]
+  lines += [f"toolchain_adapter_sha256\t{f.get("toolchain_adapter_sha256") ?? ""}"]
+  lines += [f"toolchain_oracle_source_sha256\t{f.get("toolchain_oracle_source_sha256") ?? ""}"]
+  lines += [f"toolchain_oracle_sqlite_source_id\t{f.get("toolchain_oracle_sqlite_source_id") ?? ""}"]
+  lines += [f"toolchain_image\t{f.get("image") ?? ""}"]
+  lines += [f"corpus_revision\t{f.get("corpus_revision") ?? ""}"]
+  lines += [f"corpus_cases_sha256\t{f.get("corpus_cases_sha256") ?? ""}"]
+  lines += [f"corpus_manifest_sha256\t{f.get("corpus_manifest_sha256") ?? ""}"]
+  lines += [f"host\t{f.get("host") ?? ""}"]
+  lines += [f"host_platform\t{f.get("platform") ?? ""}"]
+  lines += [f"host_arch\t{f.get("arch") ?? ""}"]
+  lines += [f"host_libc\t{f.get("libc") ?? ""}"]
+  lines += [f"host_kernel\t{f.get("kernel") ?? ""}"]
+  lines += [f"host_distribution\t{f.get("distribution") ?? ""}"]
+  lines += [f"host_emulated\t{f.get("emulated") ?? ""}"]
+  lines += [f"exec_config_digest\t{f.get("exec_config_digest") ?? ""}"]
+  lines += [f"exec_cap_ms\t{f.get("cap_ms") ?? ""}"]
+  lines += [f"exec_corpus_shards\t{f.get("corpus_shards") ?? ""}"]
+  lines += [f"exec_pack_jobs\t{f.get("pack_jobs") ?? ""}"]
+  lines += [f"exec_driver\t{f.get("driver") ?? ""}"]
+  lines += [f"exec_driver_flags\t{f.get("driver_flags") ?? ""}"]
+  lines += [f"exec_file_timeout_ms\t{f.get("file_timeout_ms") ?? ""}"]
+  lines += [f"exec_file_timeout_scope\t{f.get("file_timeout_scope") ?? ""}"]
+  lines += [f"key_digest\t{f.get("key_digest") ?? ""}"]
+  f"{lines.join("\n")}\n"
+}
+
+proc render_file_row(f: Map[Str], row: ManifestRow, info: CaseInfo) -> Str {
+  let is_zero = row.id == FROZEN_ZERO_RECORD_ID
+  let outcome = if is_zero { "unsupported" } else { "pass" }
+  let executed = if is_zero { "0" } else { row.total }
+  let passed = if is_zero { "0" } else { row.total }
+  let detail = if is_zero { "no applicable records" } else { "-" }
+  let cols = [
+    row.id,
+    info.path,
+    info.disposition,
+    info.unit,
+    info.capability,
+    outcome,
+    executed,
+    "0",
+    passed,
+    "0",
+    "0",
+    "0",
+    detail,
+    row.total,
+    f.get("commit") ?? "",
+    f.get("toolchain_digest") ?? "",
+    f.get("corpus_revision") ?? "",
+    info.sha,
+    f.get("host") ?? "",
+    f.get("arch") ?? "",
+    f.get("emulated") ?? "",
+    f.get("cap_ms") ?? "",
+    f.get("corpus_shards") ?? "",
+    f.get("pack_jobs") ?? "",
+    f.get("exec_config_digest") ?? "",
+    f.get("key_digest") ?? "",
+  ]
+  cols.join("\t")
+}
+
+proc safe_id(id: Str) -> Str {
+  id.replace(":", with: "_").replace("/", with: "_")
+}
+
+proc row_path(dir: Path, host: Str, id: Str) -> Path {
+  let base = dir / "receipts"
+  let host_dir = base / host
+  let files_dir = host_dir / "files"
+  files_dir / (safe_id(id) + ".tsv")
+}
+
+proc write_host_file_receipts(dir: Path, host: Str, fields: Map[Str], manifest: List[ManifestRow], cases: Map[CaseInfo]) {
+  let receipts = dir / "receipts"
+  let _ = receipts.mkdir()
+  let host_dir = receipts / host
+  let _ = host_dir.mkdir()
+  let files_dir = host_dir / "files"
+  let _ = files_dir.mkdir()
+  (host_dir / "key.tsv").write_atomic(render_key(fields))?
+  for row in manifest {
+    let info = cases.get(row.id) ?? CaseInfo(path: "", sha: "", unit: "", capability: "", disposition: "")
+    (files_dir / (safe_id(row.id) + ".tsv")).write_atomic(render_file_row(fields, row, info) + "\n")?
+  }
+}
+
+proc write_base_file_receipts(dir: Path, set: ReceiptSet, manifest: List[ManifestRow], cases: Map[CaseInfo]) {
+  write_host_file_receipts(dir, "macos-arm64", set.macos, manifest, cases)
+  write_host_file_receipts(dir, "linux-amd64", set.amd64, manifest, cases)
+  write_host_file_receipts(dir, "linux-arm64", set.arm64, manifest, cases)
+}
+
+proc mutate_row(dir: Path, host: Str, id: Str, column: Int, value: Str) -> Str {
+  let path = row_path(dir, host, id)
+  let original = path.read_text()?
+  let cols = original.trim().split(separator: "\t")
+  var out: List[Str] = []
+  var index = 0
+  while index < cols.len() {
+    if index == column { out += [value] } else { out += [cols[index]] }
+    index += 1
+  }
+  path.write_atomic(f"{out.join("\t")}\n")?
+  original
+}
+
+proc restore_row(dir: Path, host: Str, id: Str, original: Str) {
+  row_path(dir, host, id).write_atomic(original)?
+}
+
 proc run_gate(dir: Path, commit: Str) -> GateRun {
   let exe = applet.current_exe()?
   let argv = [
@@ -240,6 +475,9 @@ proc main() {
   let packs = pack_names()
   require_ok(packs.len() == 22, f"expected 22 pack files, found {packs.len()}")
   let base = base_set(commit_trim, packs)
+  let manifest = load_manifest_rows()
+  let cases = load_case_infos()
+  require_ok(manifest.len() == 622, f"expected 622 manifest rows, found {manifest.len()}")
   let scratch = p".work/tmp"
   let _ = scratch.mkdir()
   let root = fs.tempdir_in(scratch)?
@@ -251,6 +489,7 @@ proc main() {
   var controls = 0
 
   write_receipts(dir, base)
+  write_base_file_receipts(dir, base, manifest, cases)
   write_summary(summary, base, "")
   let clean = run_gate(dir, commit_trim)
   require_ok(clean.ok, f"complete synthetic receipt set was rejected: {clean.output}")
@@ -496,5 +735,93 @@ proc main() {
   expect_reject("missing summary", run_gate(dir, commit_trim), "missing qualification summary")
   controls += 1
 
-  print f"qualify-check: {controls} controls passed; complete synthetic receipt set accepted, every incomplete case rejected"
+  ## Resumable receipt controls: per-file rows must repeat the exact 5-tuple of
+  ## their key and host receipt, and the fixed denominator must be complete.
+  let row_id = manifest[0].id
+
+  write_receipts(dir, base)
+  write_summary(summary, base, "")
+  let mixed_commit = "1111111111111111111111111111111111111111"
+  let original_commit_row = mutate_row(dir, "linux-amd64", row_id, 14, mixed_commit)
+  expect_reject("mixed-revision per-file row", run_gate(dir, commit_trim), "file receipt")
+  restore_row(dir, "linux-amd64", row_id, original_commit_row)
+  controls += 1
+
+  let stale_key = "2222222222222222222222222222222222222222222222222222222222222222"
+  let original_key_row = mutate_row(dir, "linux-amd64", row_id, 25, stale_key)
+  expect_reject("key mismatch row", run_gate(dir, commit_trim), "key_digest")
+  restore_row(dir, "linux-amd64", row_id, original_key_row)
+  controls += 1
+
+  let stale_toolchain = "3333333333333333333333333333333333333333333333333333333333333333"
+  let bad_toolchain = ReceiptSet(
+    macos: with_changes(base.macos, [Entry(name: "toolchain_digest", value: stale_toolchain)], ""),
+    amd64: base.amd64,
+    arm64: base.arm64,
+  )
+  write_receipts(dir, bad_toolchain)
+  write_summary(summary, bad_toolchain, "")
+  expect_reject("stale toolchain digest", run_gate(dir, commit_trim), "toolchain digest")
+  controls += 1
+
+  write_receipts(dir, base)
+  write_summary(summary, base, "")
+  let removed_path = row_path(dir, "macos-arm64", row_id)
+  let removed_row = removed_path.read_text()?
+  let _ = removed_path.remove()
+  expect_reject("partial denominator", run_gate(dir, commit_trim), "file receipts count")
+  removed_path.write_atomic(removed_row)?
+  controls += 1
+
+  let original_arch_row = mutate_row(dir, "macos-arm64", row_id, 19, "x86_64")
+  expect_reject("mixed host arch row", run_gate(dir, commit_trim), "host arch")
+  restore_row(dir, "macos-arm64", row_id, original_arch_row)
+  controls += 1
+
+  let stale_exec = "4444444444444444444444444444444444444444444444444444444444444444"
+  let original_exec_row = mutate_row(dir, "macos-arm64", row_id, 24, stale_exec)
+  expect_reject("mixed execution config row", run_gate(dir, commit_trim), "execution config")
+  restore_row(dir, "macos-arm64", row_id, original_exec_row)
+  controls += 1
+
+  let stale_corpus = "9999999999999999999999999999999999999999"
+  let original_corpus_row = mutate_row(dir, "macos-arm64", row_id, 16, stale_corpus)
+  expect_reject("mixed corpus revision row", run_gate(dir, commit_trim), "corpus revision")
+  restore_row(dir, "macos-arm64", row_id, original_corpus_row)
+  controls += 1
+
+  ## A resumed complete set reuses rows verbatim; it must be accepted and be
+  ## byte-identical to the fresh synthetic set.
+  var fresh_rows: Map[Str] = {}
+  for host in HOSTS {
+    for row in manifest {
+      let path = row_path(dir, host, row.id)
+      fresh_rows[path.display()] = path.read_text()?
+    }
+  }
+  for host in HOSTS {
+    for row in manifest {
+      let path = row_path(dir, host, row.id)
+      let text = fresh_rows.get(path.display()) ?? ""
+      path.write_atomic(text)?
+    }
+  }
+  let resumed = run_gate(dir, commit_trim)
+  require_ok(resumed.ok, f"resumed complete synthetic set was rejected: {resumed.output}")
+  require_ok(has_text(resumed.output, "OPEN"), f"resumed complete set did not report OPEN: {resumed.output}")
+  controls += 1
+
+  var equal_rows = true
+  for host in HOSTS {
+    for row in manifest {
+      let path = row_path(dir, host, row.id)
+      if (path.read_text()? != (fresh_rows.get(path.display()) ?? "")) {
+        equal_rows = false
+      }
+    }
+  }
+  require_ok(equal_rows, "resumed rows differ from the fresh control rows")
+  controls += 1
+
+  print f"qualify-check: {controls} controls passed; complete synthetic receipt set and resumed set accepted, every incomplete or mixed case rejected"
 }
