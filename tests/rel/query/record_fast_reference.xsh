@@ -252,5 +252,3 @@ proc main() {
   print "RECORD FAST REFERENCE PASSED"
   exit 0
 }
-
-main()
