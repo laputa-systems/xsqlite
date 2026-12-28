@@ -155,6 +155,7 @@ proc main() {
   var only = -1
   var repeat = 1
   var minimal = false
+  var budget_ms = -1
   var index = 0
   while index < args.len() {
     if args[index] == "--rows" and index + 1 < args.len() {
@@ -165,6 +166,9 @@ proc main() {
       index += 2
     } else if args[index] == "--repeat" and index + 1 < args.len() {
       repeat = args[index + 1].parse_int() ?? 1
+      index += 2
+    } else if args[index] == "--budget-ms" and index + 1 < args.len() {
+      budget_ms = args[index + 1].parse_int() ?? -1
       index += 2
     } else if args[index] == "--minimal" {
       minimal = true
@@ -204,6 +208,11 @@ proc main() {
     }
     qi += 1
   }
+  let total_ms = ((time.monotonic() ?? 0) - connection_started) / 1000000
+  var status = "PASS"
+  if budget_ms >= 0 and total_ms > budget_ms { status = "FAIL" }
+  print f"bench rows={rows} total_ms={total_ms} setup_ms={setup_ms} budget_ms={budget_ms} status={status}"
+  if status == "FAIL" { exit 1 }
   exit 0
 }
 

@@ -15,12 +15,18 @@ status=0
 CORPUS=.work/src/sqllogictest/test/index/in/10/slt_good_1.test
 CORPUS_BETWEEN10=.work/src/sqllogictest/test/index/between/10/slt_good_0.test
 CORPUS_BETWEEN100=.work/src/sqllogictest/test/index/between/100/slt_good_0.test
+CORPUS_COMMUTE1000=.work/src/sqllogictest/test/index/commute/1000/slt_good_1.test
+CORPUS_DELETE1000=.work/src/sqllogictest/test/index/delete/1000/slt_good_0.test
 profile_stage() {
     $XSHT check dev/tractability &&
     $XSH dev/tractability/profile.xsh &&
     $XSH dev/tractability/cli_delete_shape.xsh &&
     $XSH tests/rel/query/tractability_reference.xsh &&
+    $XSH tests/rel/query/record_fast_reference.xsh &&
     $XSH tests/storage/tree/corruption_boundary_reference.xsh &&
+    $XSH dev/tractability/bench_slt.xsh --rows 1000 --budget-ms 240000 &&
+    $XSH dev/tractability/bench_delete.xsh --rows 200 --budget-ms 120000 &&
+    $XSH dev/tractability/bench_delete.xsh --rows 200 --single-inserts --budget-ms 120000 &&
     if [ -f "$CORPUS" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS" --start 0 --end 60 --slow 3 --budget-ms 180000 --min-executed 59
     fi &&
@@ -30,6 +36,12 @@ profile_stage() {
     if [ -f "$CORPUS_BETWEEN100" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN100" --start 160 --end 166 --slow 3 --budget-ms 60000 --min-executed 6 &&
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN100" --start 107 --end 124 --slow 3 --budget-ms 120000 --min-executed 17
+    fi &&
+    if [ -f "$CORPUS_COMMUTE1000" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_COMMUTE1000" --start 2000 --end 2050 --slow 3 --budget-ms 120000 --min-executed 50
+    fi &&
+    if [ -f "$CORPUS_DELETE1000" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_DELETE1000" --start 1020 --end 1026 --slow 3 --budget-ms 120000 --min-executed 6
     fi
 }
 if ! profile_stage > "$LOGS/profile.log" 2>&1; then
@@ -94,7 +106,7 @@ report packs "$pid_packs"
 report dml "$pid_dml"
 
 if [ "$status" -eq 0 ]; then
-    grep -E '^(scenario|profile|corpus_profile) ' "$LOGS/profile.log" || true
+    grep -E '^(scenario|profile|corpus_profile|bench|total) ' "$LOGS/profile.log" || true
     echo "tractability check: PASS"
 fi
 exit "$status"
