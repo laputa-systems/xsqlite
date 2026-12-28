@@ -17,6 +17,7 @@ JOBS=${JOBS:-}
 CORPUS_LIMIT=${CORPUS_LIMIT:-}
 CR_SEEDS=${CR_SEEDS:-}
 WC_SEEDS=${WC_SEEDS:-}
+RESUME=${QUALIFY_RESUME:-0}
 BUILD_DIR=${QUALIFY_LINUX_BUILD:-$PRIMARY/.work/tmp/linux-build}
 
 case "$ARCH" in
@@ -59,7 +60,7 @@ write_fail_receipt() {
     mkdir -p "$(dirname -- "$RECEIPT")"
     tmp="$RECEIPT.tmp.$$"
     {
-        printf 'schema\tqualification-receipt/1\n'
+        printf 'schema\tqualification-receipt/2\n'
         printf 'commit\t%s\n' "$COMMIT"
         printf 'host\t%s\n' "$host"
         printf 'platform\t%s\n' "$platform"
@@ -92,8 +93,9 @@ fi
 
 ADAPTER_STAMP=$(cat "$ROOT/dev/oracle/adapter.c" "$ROOT/dev/oracle/build.sh" | PATH="$PATH:/sbin" sha256sum | awk '{print $1}')
 scratch="$BUILD_DIR/$ARCH"
-rm -rf "$scratch/src" "$scratch/out"
-mkdir -p "$scratch/src" "$scratch/cache/tools" "$scratch/cache/src" "$scratch/cache/oracle" "$scratch/out"
+rm -rf "$scratch/src" "$scratch/out/logs"
+rm -f "$scratch/out/$host.tsv" "$scratch/out/apk.log"
+mkdir -p "$scratch/src" "$scratch/cache/tools" "$scratch/cache/src" "$scratch/cache/oracle" "$scratch/out/logs" "$scratch/out/receipts"
 git -C "$ROOT" archive "$COMMIT" | tar -x -C "$scratch/src"
 git init -q "$scratch/src"
 mkdir -p "$scratch/src/.work/tools" "$scratch/src/.work/src" "$scratch/src/.work/oracle" "$scratch/src/.work/tmp"
@@ -123,6 +125,7 @@ st=0
     -e ARCH="$ARCH" -e HOST="$host" -e COMMIT="$COMMIT" -e RECEIPT="/out/$host.tsv" \
     -e EMULATED="$emulated" -e IMAGE="$IMAGE" -e CAP_MS="$CAP_MS" -e JOBS="$JOBS" \
     -e PACK_JOBS="$PACK_JOBS" -e CORPUS_LIMIT="$CORPUS_LIMIT" -e CR_SEEDS="$CR_SEEDS" -e WC_SEEDS="$WC_SEEDS" \
+    -e QUALIFY_RESUME="$RESUME" \
     -e ADAPTER_STAMP="$ADAPTER_STAMP" -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e LOGDIR="/out/logs" \
     -v "$scratch/src:/src" \

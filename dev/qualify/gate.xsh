@@ -8,7 +8,11 @@
 
 use fs
 
-const SCHEMA = "qualification-receipt/1"
+const SCHEMA = "qualification-receipt/2"
+const FILE_KEY_SCHEMA = "qualification-file-key/1"
+const FILE_ROW_SCHEMA = "qualification-file-receipt/1"
+const CORPUS_REVISION = "c93ac416f05635ff5cc490009add936d9753d01d"
+const FILE_ROW_COLUMNS = 26
 const HOSTS = ["macos-arm64", "linux-amd64", "linux-arm64"]
 const REQUIRED_CHECKS = [
   "check_check",
@@ -71,6 +75,18 @@ const METADATA_FIELDS = [
 ]
 const SUMMARY_HEADER = "# host\tcommit\tresult\tcorpus_files\tcorpus_records\tpacks\tcampaigns\treplays\tfreeze\tnote"
 
+type CaseRow = {
+  path: Str,
+  sha: Str,
+  unit: Str,
+  capability: Str,
+  disposition: Str,
+}
+
+pure is_digit(byte: Int) -> Bool {
+  byte >= 48 and byte <= 57
+}
+
 pure is_hex_digit(byte: Int) -> Bool {
   (byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102)
 }
@@ -81,6 +97,75 @@ proc is_sha256(text: Str) -> Bool {
     if !is_hex_digit(text.byte_at(index) ?? -1) { return false }
   }
   true
+}
+
+proc parse_int_strict(text: Str) -> Int {
+  let trimmed = text.trim()
+  if trimmed.byte_len() == 0 { return -1 }
+  for index in range(trimmed.byte_len()) {
+    if !is_digit(trimmed.byte_at(index) ?? -1) { return -1 }
+  }
+  trimmed.parse_int() ?? -1
+}
+
+proc sha256_text(text: Str) -> Str {
+  bytes.from_text(text).sha256().hex()
+}
+
+proc expected_target(platform: Str, arch: Str) -> Str {
+  if platform == "darwin/arm64" and arch == "arm64" { return "aarch64-apple-darwin" }
+  if platform == "linux/x86_64" or platform == "linux/amd64" { return "x86_64-linux-musl" }
+  if platform == "linux/aarch64" or platform == "linux/arm64" { return "aarch64-linux-musl" }
+  ""
+}
+
+proc toolchain_text(fields: Map[Str]) -> Str {
+  let lines = [
+    f"target={get_str(fields, "toolchain_target")}",
+    f"xsh_sha256={get_str(fields, "xsh_sha256")}",
+    f"xsht_sha256={get_str(fields, "xsht_sha256")}",
+    f"xsh_pinned_sha256={get_str(fields, "toolchain_xsh_pinned_sha256")}",
+    f"xsht_pinned_sha256={get_str(fields, "toolchain_xsht_pinned_sha256")}",
+    f"adapter_stamp={get_str(fields, "toolchain_adapter_stamp")}",
+    f"adapter_sha256={get_str(fields, "toolchain_adapter_sha256")}",
+    f"oracle_source_sha256={get_str(fields, "toolchain_oracle_source_sha256")}",
+    f"oracle_sqlite_source_id={get_str(fields, "toolchain_oracle_sqlite_source_id")}",
+    f"image={get_str(fields, "image")}",
+  ]
+  f"{lines.join("\n")}\n"
+}
+
+proc exec_text(fields: Map[Str]) -> Str {
+  let cap_ms = get_str(fields, "cap_ms").trim()
+  let lines = [
+    f"driver={get_str(fields, "driver")}",
+    f"driver_flags={get_str(fields, "driver_flags")}",
+    f"cap_ms={cap_ms}",
+    f"file_timeout_ms={cap_ms}",
+    f"file_timeout_scope={get_str(fields, "file_timeout_scope")}",
+    f"corpus_shards={get_str(fields, "corpus_shards").trim()}",
+    f"pack_jobs={get_str(fields, "pack_jobs").trim()}",
+  ]
+  f"{lines.join("\n")}\n"
+}
+
+proc key_text(fields: Map[Str]) -> Str {
+  let lines = [
+    f"engine_revision={get_str(fields, "commit")}",
+    f"toolchain_digest={get_str(fields, "toolchain_digest")}",
+    f"corpus_revision={get_str(fields, "corpus_revision")}",
+    f"corpus_cases_sha256={get_str(fields, "corpus_cases_sha256")}",
+    f"corpus_manifest_sha256={get_str(fields, "corpus_manifest_sha256")}",
+    f"host={get_str(fields, "host")}",
+    f"platform={get_str(fields, "platform")}",
+    f"arch={get_str(fields, "arch")}",
+    f"libc={get_str(fields, "libc")}",
+    f"kernel={get_str(fields, "kernel")}",
+    f"distribution={get_str(fields, "distribution")}",
+    f"emulated={get_str(fields, "emulated")}",
+    f"exec_config_digest={get_str(fields, "exec_config_digest")}",
+  ]
+  f"{lines.join("\n")}\n"
 }
 
 proc parse_fields(text: Str) -> Map[Str] {
@@ -133,7 +218,7 @@ proc pack_names() -> List[Str] {
   names
 }
 
-proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[Str]) -> List[Str] {
+proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[Str], cases_sha: Str, manifest_sha: Str) -> List[Str] {
   var out: List[Str] = []
   let path = receipts_dir / (host + ".tsv")
   if !(path.exists() ?? false) {
@@ -175,6 +260,100 @@ proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[St
     } else if !is_sha256(get_str(fields, key).trim()) {
       out += [f"host {host}: invalid tool digest {key}"]
     }
+  }
+  if !has_field(fields, "corpus_revision") or get_str(fields, "corpus_revision") == "" {
+    out += [f"host {host}: missing corpus revision"]
+  } else if get_str(fields, "corpus_revision") != CORPUS_REVISION {
+    out += [f"host {host}: corpus revision {get_str(fields, "corpus_revision")} does not match pinned {CORPUS_REVISION}"]
+  }
+  for key in ["corpus_cases_sha256", "corpus_manifest_sha256"] {
+    if !has_field(fields, key) or get_str(fields, key) == "" {
+      out += [f"host {host}: missing {key}"]
+    } else if !is_sha256(get_str(fields, key).trim()) {
+      out += [f"host {host}: invalid {key}"]
+    }
+  }
+  if has_field(fields, "corpus_cases_sha256") and get_str(fields, "corpus_cases_sha256") != cases_sha {
+    out += [f"host {host}: corpus cases digest {get_str(fields, "corpus_cases_sha256")} does not match conformance/cases.tsv {cases_sha}"]
+  }
+  if has_field(fields, "corpus_manifest_sha256") and get_str(fields, "corpus_manifest_sha256") != manifest_sha {
+    out += [f"host {host}: corpus manifest digest {get_str(fields, "corpus_manifest_sha256")} does not match dev/qualify/full-manifest.tsv {manifest_sha}"]
+  }
+  for key in ["toolchain_target", "toolchain_xsh_pinned_sha256", "toolchain_xsht_pinned_sha256", "toolchain_adapter_stamp", "toolchain_adapter_sha256", "toolchain_oracle_source_sha256", "toolchain_oracle_sqlite_source_id", "toolchain_digest"] {
+    if !has_field(fields, key) or get_str(fields, key).trim() == "" {
+      out += [f"host {host}: missing toolchain field {key}"]
+    }
+  }
+  for key in ["toolchain_xsh_pinned_sha256", "toolchain_xsht_pinned_sha256", "toolchain_adapter_stamp", "toolchain_adapter_sha256", "toolchain_digest"] {
+    if has_field(fields, key) and !is_sha256(get_str(fields, key).trim()) {
+      out += [f"host {host}: invalid toolchain digest field {key}"]
+    }
+  }
+  if has_field(fields, "toolchain_xsh_pinned_sha256") and get_str(fields, "xsh_sha256") != get_str(fields, "toolchain_xsh_pinned_sha256") {
+    out += [f"host {host}: toolchain digest mismatch: xsh_sha256 {get_str(fields, "xsh_sha256")} != pinned {get_str(fields, "toolchain_xsh_pinned_sha256")}"]
+  }
+  if has_field(fields, "toolchain_xsht_pinned_sha256") and get_str(fields, "xsht_sha256") != get_str(fields, "toolchain_xsht_pinned_sha256") {
+    out += [f"host {host}: toolchain digest mismatch: xsht_sha256 {get_str(fields, "xsht_sha256")} != pinned {get_str(fields, "toolchain_xsht_pinned_sha256")}"]
+  }
+  if has_field(fields, "toolchain_target") {
+    let want_target = expected_target(get_str(fields, "platform"), get_str(fields, "arch"))
+    if want_target == "" or get_str(fields, "toolchain_target") != want_target {
+      out += [f"host {host}: toolchain target {get_str(fields, "toolchain_target")} does not match host {get_str(fields, "platform")} expected {want_target}"]
+    }
+  }
+  if has_field(fields, "toolchain_digest") {
+    let computed = sha256_text(toolchain_text(fields))
+    if get_str(fields, "toolchain_digest") != computed {
+      out += [f"host {host}: toolchain digest {get_str(fields, "toolchain_digest")} does not match toolchain components {computed}"]
+    }
+  }
+  for key in ["pack_jobs", "driver", "driver_flags", "file_timeout_ms", "file_timeout_scope", "exec_config_digest", "key_digest"] {
+    if !has_field(fields, key) or get_str(fields, key).trim() == "" {
+      out += [f"host {host}: missing execution config field {key}"]
+    }
+  }
+  if has_field(fields, "corpus_shards") and parse_int_strict(get_str(fields, "corpus_shards")) <= 0 {
+    out += [f"host {host}: invalid corpus_shards {get_str(fields, "corpus_shards")}"]
+  }
+  if has_field(fields, "pack_jobs") and parse_int_strict(get_str(fields, "pack_jobs")) <= 0 {
+    out += [f"host {host}: invalid pack_jobs {get_str(fields, "pack_jobs")}"]
+  }
+  if has_field(fields, "driver") and get_str(fields, "driver") != "native" {
+    out += [f"host {host}: execution config driver {get_str(fields, "driver")} is not native"]
+  }
+  if has_field(fields, "driver_flags") and get_str(fields, "driver_flags") != "--memory" {
+    out += [f"host {host}: execution config driver_flags {get_str(fields, "driver_flags")} is not --memory"]
+  }
+  if has_field(fields, "file_timeout_scope") and get_str(fields, "file_timeout_scope") != "per-file" {
+    out += [f"host {host}: execution config file_timeout_scope {get_str(fields, "file_timeout_scope")} is not per-file"]
+  }
+  if has_field(fields, "file_timeout_ms") and get_str(fields, "file_timeout_ms").trim() != get_str(fields, "cap_ms").trim() {
+    out += [f"host {host}: execution config file_timeout_ms {get_str(fields, "file_timeout_ms")} != cap_ms {get_str(fields, "cap_ms")}"]
+  }
+  if has_field(fields, "exec_config_digest") {
+    if !is_sha256(get_str(fields, "exec_config_digest").trim()) {
+      out += [f"host {host}: invalid execution config digest"]
+    } else {
+      let computed = sha256_text(exec_text(fields))
+      if get_str(fields, "exec_config_digest") != computed {
+        out += [f"host {host}: execution config digest {get_str(fields, "exec_config_digest")} does not match execution config components {computed}"]
+      }
+    }
+  }
+  if has_field(fields, "key_digest") {
+    if !is_sha256(get_str(fields, "key_digest").trim()) {
+      out += [f"host {host}: invalid key_digest"]
+    } else {
+      let computed = sha256_text(key_text(fields))
+      if get_str(fields, "key_digest") != computed {
+        out += [f"host {host}: key_digest {get_str(fields, "key_digest")} does not match receipt identity {computed}"]
+      }
+    }
+  }
+  if !has_field(fields, "file_receipts") {
+    out += [f"host {host}: missing file_receipts count"]
+  } else if parse_int_strict(get_str(fields, "file_receipts")) != CORPUS_FILES {
+    out += [f"host {host}: file receipts count {get_str(fields, "file_receipts")} != fixed denominator {CORPUS_FILES}"]
   }
   if !has_field(fields, "cap_ms") {
     out += [f"host {host}: missing cap_ms"]
@@ -415,6 +594,278 @@ proc evaluate_receipt(host: Str, commit: Str, receipts_dir: Path, packs: List[St
   out
 }
 
+proc empty_case() -> CaseRow {
+  CaseRow(path: "", sha: "", unit: "", capability: "", disposition: "")
+}
+
+proc load_manifest() -> Map[Str] {
+  var out: Map[Str] = {}
+  let text = match fp"dev/qualify/full-manifest.tsv".read_text() {
+    Ok(value) => value,
+    Err(error) => {
+      eprint f"gate: cannot read dev/qualify/full-manifest.tsv: {error.message}"
+      exit 2
+    },
+  }
+  for line in text.split(separator: "\n") {
+    if line == "" or line.starts_with("#") { continue }
+    let cols = line.split(separator: "\t")
+    if cols.len() >= 2 { out[cols[0]] = cols[1] }
+  }
+  out
+}
+
+proc load_cases() -> Map[CaseRow] {
+  var out: Map[CaseRow] = {}
+  let text = match fp"conformance/cases.tsv".read_text() {
+    Ok(value) => value,
+    Err(error) => {
+      eprint f"gate: cannot read conformance/cases.tsv: {error.message}"
+      exit 2
+    },
+  }
+  for line in text.split(separator: "\n") {
+    if line == "" or line.starts_with("#") { continue }
+    let cols = line.split(separator: "\t")
+    if cols.len() >= 9 {
+      out[cols[0]] = CaseRow(path: cols[2], sha: cols[3], unit: cols[6], capability: cols[7], disposition: cols[8])
+    }
+  }
+  out
+}
+
+proc evaluate_file_receipts(host: Str, commit: Str, receipts_dir: Path, manifest: Map[Str], cases: Map[CaseRow]) -> List[Str] {
+  var out: List[Str] = []
+  let receipt_path = receipts_dir / (host + ".tsv")
+  if !(receipt_path.exists() ?? false) { return out }
+  let receipt_text = match receipt_path.read_text() {
+    Ok(value) => value,
+    Err(_) => { return out },
+  }
+  let receipt_fields = parse_fields(receipt_text)
+  let dir = receipts_dir / host
+  let key_path = dir / "key.tsv"
+  if !(key_path.exists() ?? false) {
+    out += [f"host {host}: missing file key {key_path.display()}"]
+    return out
+  }
+  let key_fields = parse_fields(match key_path.read_text() {
+    Ok(value) => value,
+    Err(error) => { out += [f"host {host}: cannot read file key: {error.message}"]; return out },
+  })
+  if get_str(key_fields, "schema") != FILE_KEY_SCHEMA {
+    out += [f"host {host}: missing or unknown file key schema (need {FILE_KEY_SCHEMA})"]
+  }
+  if get_str(key_fields, "file_receipt_schema") != FILE_ROW_SCHEMA {
+    out += [f"host {host}: file receipt schema {get_str(key_fields, "file_receipt_schema")} does not name {FILE_ROW_SCHEMA}"]
+  }
+  let key_receipt_fields = [
+    ["commit", "commit"],
+    ["toolchain_digest", "toolchain_digest"],
+    ["toolchain_target", "toolchain_target"],
+    ["toolchain_xsh_sha256", "xsh_sha256"],
+    ["toolchain_xsht_sha256", "xsht_sha256"],
+    ["toolchain_xsh_pinned_sha256", "toolchain_xsh_pinned_sha256"],
+    ["toolchain_xsht_pinned_sha256", "toolchain_xsht_pinned_sha256"],
+    ["toolchain_adapter_stamp", "toolchain_adapter_stamp"],
+    ["toolchain_adapter_sha256", "toolchain_adapter_sha256"],
+    ["toolchain_oracle_source_sha256", "toolchain_oracle_source_sha256"],
+    ["toolchain_oracle_sqlite_source_id", "toolchain_oracle_sqlite_source_id"],
+    ["toolchain_image", "image"],
+    ["corpus_revision", "corpus_revision"],
+    ["corpus_cases_sha256", "corpus_cases_sha256"],
+    ["corpus_manifest_sha256", "corpus_manifest_sha256"],
+    ["host", "host"],
+    ["host_platform", "platform"],
+    ["host_arch", "arch"],
+    ["host_libc", "libc"],
+    ["host_kernel", "kernel"],
+    ["host_distribution", "distribution"],
+    ["host_emulated", "emulated"],
+    ["exec_config_digest", "exec_config_digest"],
+    ["exec_cap_ms", "cap_ms"],
+    ["exec_corpus_shards", "corpus_shards"],
+    ["exec_pack_jobs", "pack_jobs"],
+    ["exec_driver", "driver"],
+    ["exec_driver_flags", "driver_flags"],
+    ["exec_file_timeout_ms", "file_timeout_ms"],
+    ["exec_file_timeout_scope", "file_timeout_scope"],
+    ["key_digest", "key_digest"],
+  ]
+  for pair in key_receipt_fields {
+    let key_name = pair[0]
+    let receipt_name = pair[1]
+    let key_value = get_str(key_fields, key_name)
+    let receipt_value = get_str(receipt_fields, receipt_name)
+    if key_value == "" or receipt_value == "" {
+      out += [f"host {host}: file key or receipt missing {key_name}"]
+    } else if key_value != receipt_value {
+      out += [f"host {host}: file key {key_name} {key_value} does not match receipt {receipt_name} {receipt_value}"]
+    }
+  }
+  let files_dir = dir / "files"
+  if !(files_dir.exists() ?? false) {
+    out += [f"host {host}: missing file receipts directory {files_dir.display()}"]
+    return out
+  }
+  let entries = fs.walk(files_dir, gitignore: false, hidden: true)?.collect()
+  var seen: Map[Str] = {}
+  var pass_count = 0
+  var zero_count = 0
+  var sum_passed = 0
+  var sum_total = 0
+  for entry in entries {
+    if entry.kind != "file" or !entry.name.ends_with(".tsv") { continue }
+    let text = match (files_dir / entry.name).read_text() {
+      Ok(value) => value,
+      Err(error) => {
+        out += [f"host {host}: cannot read file receipt {entry.name}: {error.message}"]
+        continue
+      },
+    }
+    var lines: List[Str] = []
+    for line in text.split(separator: "\n") {
+      if line != "" { lines += [line] }
+    }
+    if lines.len() != 1 {
+      out += [f"host {host}: corrupt file receipt {entry.name}: {lines.len()} rows"]
+      continue
+    }
+    let cols = lines[0].split(separator: "\t")
+    if cols.len() != FILE_ROW_COLUMNS {
+      out += [f"host {host}: corrupt file receipt {entry.name}: {cols.len()} columns"]
+      continue
+    }
+    let id = cols[0]
+    if !(id in manifest) {
+      out += [f"host {host}: unexpected file receipt id {id}"]
+      continue
+    }
+    if id in seen {
+      out += [f"host {host}: duplicate file receipt for {id}"]
+      continue
+    }
+    seen[id] = "yes"
+    let row_case = cases.get(id) ?? empty_case()
+    if row_case.path == "" {
+      out += [f"host {host}: file receipt {id} has no inventory row"]
+      continue
+    }
+    let outcome = cols[5]
+    let executed = parse_int_strict(cols[6])
+    let skipped = parse_int_strict(cols[7])
+    let passed = parse_int_strict(cols[8])
+    let unsupported = parse_int_strict(cols[9])
+    let divergent = parse_int_strict(cols[10])
+    let limited = parse_int_strict(cols[11])
+    let total = parse_int_strict(cols[13])
+    let manifest_total = parse_int_strict(manifest.get(id) ?? "-1")
+    if executed < 0 or skipped < 0 or passed < 0 or unsupported < 0 or divergent < 0 or limited < 0 or total < 0 {
+      out += [f"host {host}: corrupt file receipt {id}: non-numeric counts"]
+      continue
+    }
+    if total != manifest_total {
+      out += [f"host {host}: file receipt {id} total {total} != manifest total {manifest_total}"]
+    }
+    if cols[1] != row_case.path {
+      out += [f"host {host}: file receipt {id} path {cols[1]} does not match inventory {row_case.path}"]
+    }
+    if cols[2] != row_case.disposition {
+      out += [f"host {host}: file receipt {id} disposition {cols[2]} does not match inventory {row_case.disposition}"]
+    }
+    if cols[3] != row_case.unit {
+      out += [f"host {host}: file receipt {id} unit {cols[3]} does not match inventory {row_case.unit}"]
+    }
+    if cols[4] != row_case.capability {
+      out += [f"host {host}: file receipt {id} capability {cols[4]} does not match inventory {row_case.capability}"]
+    }
+    if cols[17] != row_case.sha {
+      out += [f"host {host}: file receipt {id} corpus file sha256 {cols[17]} does not match pinned {row_case.sha}"]
+    }
+    if cols[14] != commit or cols[14] != get_str(receipt_fields, "commit") {
+      out += [f"host {host}: file receipt {id} commit {cols[14]} does not match host commit {commit}"]
+    }
+    if cols[15] != get_str(key_fields, "toolchain_digest") or cols[15] != get_str(receipt_fields, "toolchain_digest") {
+      out += [f"host {host}: file receipt {id} toolchain digest {cols[15]} does not match host toolchain digest {get_str(receipt_fields, "toolchain_digest")}"]
+    }
+    if cols[16] != CORPUS_REVISION or cols[16] != get_str(receipt_fields, "corpus_revision") {
+      out += [f"host {host}: file receipt {id} corpus revision {cols[16]} does not match host corpus revision {get_str(receipt_fields, "corpus_revision")}"]
+    }
+    if cols[18] != host {
+      out += [f"host {host}: file receipt {id} host {cols[18]} does not match host {host}"]
+    }
+    if cols[19] != get_str(receipt_fields, "arch") {
+      out += [f"host {host}: file receipt {id} host arch {cols[19]} does not match host arch {get_str(receipt_fields, "arch")}"]
+    }
+    if cols[20] != get_str(receipt_fields, "emulated") {
+      out += [f"host {host}: file receipt {id} emulated {cols[20]} does not match host {get_str(receipt_fields, "emulated")}"]
+    }
+    if cols[21].trim() != get_str(receipt_fields, "cap_ms").trim() {
+      out += [f"host {host}: file receipt {id} cap_ms {cols[21]} does not match execution config cap_ms {get_str(receipt_fields, "cap_ms")}"]
+    }
+    if cols[22].trim() != get_str(receipt_fields, "corpus_shards").trim() {
+      out += [f"host {host}: file receipt {id} corpus_shards {cols[22]} does not match execution config shards {get_str(receipt_fields, "corpus_shards")}"]
+    }
+    if cols[23].trim() != get_str(receipt_fields, "pack_jobs").trim() {
+      out += [f"host {host}: file receipt {id} pack_jobs {cols[23]} does not match execution config pack_jobs {get_str(receipt_fields, "pack_jobs")}"]
+    }
+    if cols[24] != get_str(receipt_fields, "exec_config_digest") {
+      out += [f"host {host}: file receipt {id} execution config digest {cols[24]} does not match host execution config {get_str(receipt_fields, "exec_config_digest")}"]
+    }
+    if cols[25] != get_str(key_fields, "key_digest") {
+      out += [f"host {host}: file receipt {id} key_digest {cols[25]} does not match file key {get_str(key_fields, "key_digest")}"]
+    }
+    sum_passed += passed
+    sum_total += total
+    if id == FROZEN_ZERO_RECORD_ID {
+      if total == 0 and outcome == "unsupported" and executed == 0 and passed == 0 {
+        zero_count += 1
+      } else {
+        out += [f"host {host}: corpus file {id} must be the verified zero-record unsupported exception (got {outcome} {passed}/{total})"]
+      }
+    } else {
+      if outcome != "pass" {
+        out += [f"host {host}: corpus file {id} is {outcome} {passed}/{total} (whole pass required)"]
+      } else if executed <= 0 {
+        out += [f"host {host}: corpus file {id} is partial (executed 0)"]
+      } else if executed + skipped < total {
+        out += [f"host {host}: corpus file {id} is partial (executed {executed} skipped {skipped} < total {total})"]
+      } else if passed != total or divergent != 0 or unsupported != 0 or limited != 0 {
+        out += [f"host {host}: corpus file {id} is not whole pass ({passed}/{total})"]
+      } else {
+        pass_count += 1
+      }
+    }
+  }
+  if seen.len() != CORPUS_FILES {
+    out += [f"host {host}: file receipts count {seen.len()} != fixed denominator {CORPUS_FILES}"]
+  }
+  var missing = 0
+  var first_missing = ""
+  for {key, value} in manifest {
+    if !(key in seen) {
+      missing += 1
+      if first_missing == "" { first_missing = key }
+    }
+  }
+  if missing > 0 {
+    out += [f"host {host}: missing file receipt for {missing} manifest ids (first {first_missing})"]
+  }
+  if pass_count != get_int(receipt_fields, "corpus_pass") {
+    out += [f"host {host}: file receipts pass count {pass_count} != corpus_pass {get_int(receipt_fields, "corpus_pass")}"]
+  }
+  if zero_count != get_int(receipt_fields, "corpus_zero_record") {
+    out += [f"host {host}: file receipts zero-record count {zero_count} != corpus_zero_record {get_int(receipt_fields, "corpus_zero_record")}"]
+  }
+  if sum_passed != get_int(receipt_fields, "corpus_records_passed") {
+    out += [f"host {host}: file receipts records passed {sum_passed} != corpus records passed {get_int(receipt_fields, "corpus_records_passed")}"]
+  }
+  if sum_total != get_int(receipt_fields, "corpus_records_total") {
+    out += [f"host {host}: file receipts records total {sum_total} != corpus records total {get_int(receipt_fields, "corpus_records_total")}"]
+  }
+  out
+}
+
 proc evaluate_summary(summary: Path, commit: Str, receipts_dir: Path) -> List[Str] {
   var out: List[Str] = []
   if !(summary.exists() ?? false) {
@@ -544,9 +995,20 @@ proc main(...argv: List[Str]) {
   let receipts_dir = fp"{receipts_arg}"
   let summary_path = fp"{summary_arg}"
   let packs = pack_names()
+  let manifest = load_manifest()
+  let cases = load_cases()
+  let cases_sha = match fp"conformance/cases.tsv".read_text() {
+    Ok(value) => sha256_text(value),
+    Err(error) => { eprint f"gate: cannot read conformance/cases.tsv: {error.message}"; exit 2 },
+  }
+  let manifest_sha = match fp"dev/qualify/full-manifest.tsv".read_text() {
+    Ok(value) => sha256_text(value),
+    Err(error) => { eprint f"gate: cannot read dev/qualify/full-manifest.tsv: {error.message}"; exit 2 },
+  }
   var unmet: List[Str] = []
   for host in HOSTS {
-    unmet += evaluate_receipt(host, commit, receipts_dir, packs)
+    unmet += evaluate_receipt(host, commit, receipts_dir, packs, cases_sha, manifest_sha)
+    unmet += evaluate_file_receipts(host, commit, receipts_dir, manifest, cases)
   }
   unmet += evaluate_summary(summary_path, commit, receipts_dir)
   if unmet.len() == 0 {

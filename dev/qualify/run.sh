@@ -21,9 +21,28 @@ JOBS=${QUALIFY_JOBS:-}
 CORPUS_LIMIT=${QUALIFY_CORPUS_LIMIT:-}
 CR_SEEDS=${QUALIFY_CR_SEEDS:-}
 WC_SEEDS=${QUALIFY_WC_SEEDS:-}
+RESUME=${QUALIFY_RESUME:-0}
 SCRATCH_ROOT=${QUALIFY_SCRATCH:-$PRIMARY/.work/tmp/qualify}
+LINUX_BUILD_DIR=${QUALIFY_LINUX_BUILD:-$PRIMARY/.work/tmp/linux-build}
 
 mkdir -p "$RECEIPT_DIR" "$SCRATCH_ROOT"
+
+publish_file_receipts() {
+    host=$1
+    src=$2
+    dst="$RECEIPT_DIR/$host"
+    tmp="$RECEIPT_DIR/.$host.tmp.$$"
+    rm -rf "$tmp"
+    mkdir -p "$tmp/files"
+    if [ -f "$src/key.tsv" ]; then
+        cp "$src/key.tsv" "$tmp/key.tsv"
+    fi
+    if [ -d "$src/files" ]; then
+        cp "$src"/files/*.tsv "$tmp/files/" 2>/dev/null || true
+    fi
+    rm -rf "$dst"
+    mv "$tmp" "$dst"
+}
 
 sha256_file() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -82,6 +101,7 @@ measure_macos() {
     host=macos-arm64
     receipt="$RECEIPT_DIR/$host.tsv"
     rm -f "$receipt"
+    rm -rf "$RECEIPT_DIR/$host"
     if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
         printf 'qualify: %s requires a macOS arm64 host\n' "$host" >&2
         return 1
@@ -97,8 +117,10 @@ measure_macos() {
         cd "$tree"
         COMMIT="$COMMIT" EMULATED=no IMAGE="-" CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" \
             CORPUS_LIMIT="$CORPUS_LIMIT" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" LOGDIR="$logdir" \
+            QUALIFY_RESUME="$RESUME" QUALIFY_FILE_RECEIPTS="$SCRATCH_ROOT/$COMMIT/receipts/$host" \
             sh dev/qualify/measure.sh "$host" "$receipt"
     ) > "$logdir/run.log" 2>&1 || st=$?
+    publish_file_receipts "$host" "$SCRATCH_ROOT/$COMMIT/receipts/$host"
     if [ "$st" -ne 0 ]; then
         printf 'qualify: %s measurement failed (exit %s); log %s\n' "$host" "$st" "$logdir/run.log" >&2
     fi
@@ -110,14 +132,17 @@ measure_linux() {
     host="linux-$arch"
     receipt="$RECEIPT_DIR/$host.tsv"
     rm -f "$receipt"
+    rm -rf "$RECEIPT_DIR/$host"
     logdir="$SCRATCH_ROOT/$COMMIT/$host"
     rm -rf "$logdir"
     mkdir -p "$logdir"
     printf 'qualify: measuring %s at %s (cap_ms=%s jobs=%s)\n' "$host" "$COMMIT" "$CAP_MS" "${JOBS:-auto}"
     st=0
     CAP_MS="$CAP_MS" JOBS="$JOBS" PACK_JOBS="$PACK_JOBS" CORPUS_LIMIT="$CORPUS_LIMIT" CR_SEEDS="$CR_SEEDS" WC_SEEDS="$WC_SEEDS" \
+        QUALIFY_LINUX_BUILD="$LINUX_BUILD_DIR" QUALIFY_RESUME="$RESUME" \
         sh "$ROOT/dev/qualify/linux.sh" "$arch" "$COMMIT" "$receipt" > "$logdir/run.log" 2>&1 || st=$?
-    linux_logs="$PRIMARY/.work/tmp/linux-build/$arch/out/logs"
+    publish_file_receipts "$host" "$LINUX_BUILD_DIR/$arch/out/receipts/$host"
+    linux_logs="$LINUX_BUILD_DIR/$arch/out/logs"
     if [ -d "$linux_logs" ]; then
         cp -R "$linux_logs" "$logdir/logs" 2>/dev/null || true
     fi
