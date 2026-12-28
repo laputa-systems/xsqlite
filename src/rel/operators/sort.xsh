@@ -23,7 +23,9 @@ export pure default_nulls(direction: Direction) -> NullsOrder {
   }
 }
 
-type Entry = {keys: List[value.Value], row: List[value.Value]}
+type Entry = {row: List[value.Value]}
+
+type PairKey = {a: Bool, b: Int}
 
 pure is_null_value(item: value.Value) -> Bool {
   match item {
@@ -62,10 +64,20 @@ pure compare_key(left: value.Value, right: value.Value, key: SortKey) -> Int {
   }
 }
 
+pure validate_row(row: List[value.Value], keys: List[SortKey]) -> Result[Unit, failure.DbError] {
+  for key in keys {
+    if key.column < 0 or key.column >= row.len() {
+      return Err(failure.DbError.Mismatch(message: f"sort key column {key.column} is outside a row of {row.len()} values"))
+    }
+  }
+  Ok(())
+}
+
 pure compare_entries(left: Entry, right: Entry, keys: List[SortKey]) -> Int {
   var index = 0
   while index < keys.len() {
-    let order = compare_key(left.keys[index], right.keys[index], keys[index])
+    let key = keys[index]
+    let order = compare_key(left.row[key.column], right.row[key.column], key)
     if order != 0 {
       return order
     }
@@ -75,14 +87,69 @@ pure compare_entries(left: Entry, right: Entry, keys: List[SortKey]) -> Int {
 }
 
 pure make_entry(row: List[value.Value], keys: List[SortKey]) -> Result[Entry, failure.DbError] {
-  var key_values: List[value.Value] = []
-  for key in keys {
-    if key.column < 0 or key.column >= row.len() {
-      return Err(failure.DbError.Mismatch(message: f"sort key column {key.column} is outside a row of {row.len()} values"))
-    }
-    key_values += [row[key.column]]
+  validate_row(row, keys)?
+  Ok(Entry(row: row))
+}
+
+pure int_key_null_marker(key: SortKey) -> Bool {
+  let nulls_first = match key.nulls {
+    NullsFirst => true,
+    NullsLast => false,
   }
-  Ok(Entry(keys: key_values, row: row))
+  match key.direction {
+    Ascending => !nulls_first,
+    Descending => nulls_first,
+  }
+}
+
+pure is_int_sort_key(item: value.Value) -> Bool {
+  match item {
+    value.SqlInt(_) => true,
+    value.SqlNull => true,
+    else => false,
+  }
+}
+
+pure all_int_keys(entries: List[Entry], keys: List[SortKey]) -> Bool {
+  for entry in entries {
+    for key in keys {
+      if !is_int_sort_key(entry.row[key.column]) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+pure fast_int_sort(entries: List[Entry], keys: List[SortKey]) -> List[Entry] {
+  var ordered = entries
+  var key_index = keys.len()
+  while key_index > 0 {
+    key_index -= 1
+    let key = keys[key_index]
+    let column = key.column
+    let null_marker = int_key_null_marker(key)
+    let nonnull_marker = !null_marker
+    let descending = match key.direction {
+      Ascending => false,
+      Descending => true,
+    }
+    ordered = ordered |> sort-by(desc: descending) { |entry|
+      let projected: PairKey = match entry.row[column] {
+        value.SqlInt(number) => PairKey(a: nonnull_marker, b: number),
+        else => PairKey(a: null_marker, b: 0),
+      }
+      projected
+    }
+  }
+  ordered
+}
+
+pure order_entries(entries: List[Entry], keys: List[SortKey]) -> List[Entry] {
+  if keys.len() > 0 and keys.len() <= 4 and entries.len() > 1 and all_int_keys(entries, keys) {
+    return fast_int_sort(entries, keys)
+  }
+  merge_sort(entries, keys)
 }
 
 pure merge_entries(left: List[Entry], right: List[Entry], keys: List[SortKey]) -> List[Entry] {
@@ -136,6 +203,20 @@ pure check_top_capacity(held: Int, limit: Int, limits: transaction.Limits) -> Re
   Ok(())
 }
 
+## Orders already validated rows stably by keys without further capacity or key-column checks.
+export pure sort_prepared_rows(rows: List[List[value.Value]], keys: List[SortKey]) -> List[List[value.Value]] {
+  var entries: List[Entry] = []
+  for row in rows {
+    entries += [Entry(row: row)]
+  }
+  let ordered = order_entries(entries, keys)
+  var out: List[List[value.Value]] = []
+  for entry in ordered {
+    out += [entry.row]
+  }
+  out
+}
+
 ## Orders the rows of a stream stably by keys. Rows whose keys compare equal keep their input order.
 export stream sort(rows: Stream[List[value.Value]], keys: List[SortKey], limits: transaction.Limits) -> Stream[List[value.Value]] {
   var entries: List[Entry] = []
@@ -144,7 +225,7 @@ export stream sort(rows: Stream[List[value.Value]], keys: List[SortKey], limits:
     let _capacity = check_sort_capacity(entries.len(), limits)?
     entries += [entry]
   }
-  let ordered = merge_sort(entries, keys)
+  let ordered = order_entries(entries, keys)
   for entry in ordered {
     yield entry.row
   }
