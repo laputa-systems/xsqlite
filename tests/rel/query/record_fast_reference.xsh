@@ -70,6 +70,33 @@ proc check_error(tally_in: Tally, label: Str, data: Bytes, alias: Int, real_flag
   tally
 }
 
+proc check_error_selected(tally_in: Tally, label: Str, data: Bytes, alias: Int, real_flags: List[Bool], needed_flags: List[Bool], width: Int) -> Tally {
+  var tally = tally_in
+  tally.checks += 1
+  let reference = match record_fast.decode(data) {
+    Ok(_) => "ok",
+    Err(error) => match error {
+      failure.DbError.Corrupt {page, message} => f"corrupt:{page}:{message}",
+      else => "other",
+    },
+  }
+  let actual = match record_fast.decode_row_selected(data, alias, real_flags, needed_flags, width, 7, true, true) {
+    Ok(_) => "ok",
+    Err(error) => match error {
+      failure.DbError.Corrupt {page, message} => f"corrupt:{page}:{message}",
+      else => "other",
+    },
+  }
+  if reference != actual {
+    tally.mismatches += 1
+    if tally.reported < 20 {
+      tally.reported += 1
+      print f"SELECTED ERROR MISMATCH {label}: decode={reference} selected={actual}"
+    }
+  }
+  tally
+}
+
 pure expected_mapping(values: List[value.Value], alias: Int, real_flags: List[Bool], needed_flags: List[Bool], width: Int, rowid: Int, include_rowid: Bool) -> List[value.Value] {
   if values.len() < width { return [] }
   var out: List[value.Value] = []
@@ -108,7 +135,67 @@ proc check_mapping(tally_in: Tally, label: Str, data: Bytes, values: List[value.
       print f"MISMATCH {label}: expected={show_row(expected)} actual={show_row(actual)}"
     }
   }
+  tally = check_selected(tally, label + " selected", data, values, alias, real_flags, needed_flags, width, rowid, include_rowid, include_rowid)?
+  tally = check_selected(tally, label + " selected no-rowid", data, values, alias, real_flags, needed_flags, width, rowid, include_rowid, false)?
   Ok(tally)
+}
+
+pure expected_selected(values: List[value.Value], alias: Int, real_flags: List[Bool], needed_flags: List[Bool], width: Int, rowid: Int, include_rowid: Bool, want_rowid: Bool) -> List[value.Value] {
+  if values.len() < width { return [] }
+  var out: List[value.Value] = []
+  var index = 0
+  while index < width {
+    if needed_flags[index] {
+      if index == alias {
+        out += [value.SqlInt(rowid)]
+      } else {
+        let raw = values[index]
+        var mapped = raw
+        if real_flags[index] {
+          match raw {
+            value.SqlInt(integer) => { mapped = value.SqlReal(integer.float()) },
+            else => {},
+          }
+        }
+        out += [mapped]
+      }
+    }
+    index += 1
+  }
+  if want_rowid and include_rowid { out += [value.SqlInt(rowid)] }
+  out
+}
+
+proc check_selected(tally_in: Tally, label: Str, data: Bytes, values: List[value.Value], alias: Int, real_flags: List[Bool], needed_flags: List[Bool], width: Int, rowid: Int, include_rowid: Bool, want_rowid: Bool) -> Tally {
+  var tally = tally_in
+  tally.checks += 1
+  let expected = expected_selected(values, alias, real_flags, needed_flags, width, rowid, include_rowid, want_rowid)
+  match record_fast.decode_row_selected(data, alias, real_flags, needed_flags, width, rowid, include_rowid, want_rowid) {
+    Ok(decoded) => {
+      let actual = decoded.values
+      if decoded.short and expected.len() > 0 {
+        tally.mismatches += 1
+        if tally.reported < 20 {
+          tally.reported += 1
+          print f"MISMATCH {label}: unexpected short record"
+        }
+      } else if !rows_equal(actual, expected) {
+        tally.mismatches += 1
+        if tally.reported < 20 {
+          tally.reported += 1
+          print f"MISMATCH {label}: expected={show_row(expected)} actual={show_row(actual)}"
+        }
+      }
+    },
+    Err(_) => {
+      tally.mismatches += 1
+      if tally.reported < 20 {
+        tally.reported += 1
+        print f"MISMATCH {label}: unexpected error"
+      }
+    },
+  }
+  tally
 }
 
 pure range_flags(count: Int, from: Int) -> List[Bool] {
@@ -242,6 +329,8 @@ proc main() {
     let rf = [false]
     tally = check_error(tally, f"corrupt len={data.len()}", data, -1, rf, always, 1)
     tally = check_error(tally, f"corrupt alias len={data.len()}", data, 0, rf, always, 1)
+    tally = check_error_selected(tally, f"corrupt selected len={data.len()}", data, -1, rf, always, 1)
+    tally = check_error_selected(tally, f"corrupt selected alias len={data.len()}", data, 0, rf, always, 1)
   }
 
   print f"record_fast checks={tally.checks} mismatches={tally.mismatches}"

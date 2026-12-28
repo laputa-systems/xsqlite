@@ -452,25 +452,23 @@ export stream seek_scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.
     match top.raw.kind {
       pagecodec.LeafIndex => {
         let count = top.raw.offsets.len()
-        if top.next >= count {
-          stack = stack[..stack.len() - 1]
-        } else {
+        var cell_index = top.next
+        while cell_index < count {
           var record: List[value.Value] = []
           if top.records != null {
             let in_hand: List[List[value.Value]] = top.records ?? []
-            record = in_hand[top.next]
+            record = in_hand[cell_index]
           } else {
-            let cell = fast_page.index_leaf_cell(top.raw, top.next)?
+            let cell = fast_page.index_leaf_cell(top.raw, cell_index)?
             record = decode_cell_record(snapshot, top.page_number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?
             if record.len() < keys.len() {
               short_record_error(top.page_number, record.len(), keys.len())?
             }
           }
-          let next_frame = FastSeekFrame(page_number: top.page_number, raw: top.raw, next: top.next + 1, bounds: top.bounds, records: top.records)
-          stack = stack[..stack.len() - 1]
-          stack += [next_frame]
           yield KeyRecord(values: record)
+          cell_index += 1
         }
+        stack = stack[..stack.len() - 1]
       },
       pagecodec.InteriorIndex => {
         let count = top.raw.offsets.len()
