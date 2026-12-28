@@ -31,6 +31,7 @@ export type RawPage = {
   first_free: Int,
   fragments: Int,
   offsets: List[Int],
+  offsets_sorted: Bool,
   right_child: Int?,
   internal: Bool,
 }
@@ -272,15 +273,19 @@ export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failur
     free_cur = next_free
   }
   var offsets: List[Int] = []
+  var offsets_sorted = true
+  var prev_offset = 0
   for i in range(ncell) {
     let at = ptr_start + i * 2
     let cell_offset = (image.byte_at(at) ?? 0) * 256 + (image.byte_at(at + 1) ?? 0)
     if cell_offset < content_start or cell_offset >= usable_size {
       return Err(failure.DbError.Corrupt(page: number, message: f"cell {i} offset {cell_offset} is outside the cell content area"))
     }
+    if i > 0 and cell_offset <= prev_offset { offsets_sorted = false }
+    prev_offset = cell_offset
     offsets += [cell_offset]
   }
-  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, offsets: offsets, right_child: right_child, internal: internal))
+  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, offsets: offsets, offsets_sorted: offsets_sorted, right_child: right_child, internal: internal))
 }
 
 ## Decodes one index leaf cell from a parsed page.
@@ -781,14 +786,7 @@ proc splice_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, u
     fresh_len = 4
   }
   if old_count > 0 {
-    if raw.offsets[0] != raw.content_start { return Ok(null) }
-    var prev = raw.offsets[0]
-    var i = 1
-    while i < old_count {
-      if raw.offsets[i] <= prev { return Ok(null) }
-      prev = raw.offsets[i]
-      i += 1
-    }
+    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
   } else if raw.content_start != usable_size {
     return Ok(null)
   }
@@ -921,14 +919,7 @@ proc splice_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, u
     fresh_len = 4
   }
   if old_count > 0 {
-    if raw.offsets[0] != raw.content_start { return Ok(null) }
-    var prev = raw.offsets[0]
-    var i = 1
-    while i < old_count {
-      if raw.offsets[i] <= prev { return Ok(null) }
-      prev = raw.offsets[i]
-      i += 1
-    }
+    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
   } else if raw.content_start != usable_size {
     return Ok(null)
   }
@@ -1053,14 +1044,7 @@ proc splice_remove_leaf(raw: RawPage, page_number: Int, page_size: Int, usable_s
   if raw.first_free != 0 or raw.fragments != 0 { return Ok(null) }
   if position < 0 or position >= old_count { return Ok(null) }
   if old_count > 0 {
-    if raw.offsets[0] != raw.content_start { return Ok(null) }
-    var prev = raw.offsets[0]
-    var i = 1
-    while i < old_count {
-      if raw.offsets[i] <= prev { return Ok(null) }
-      prev = raw.offsets[i]
-      i += 1
-    }
+    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
   } else {
     return Ok(null)
   }

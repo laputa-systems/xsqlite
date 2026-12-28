@@ -659,6 +659,18 @@ proc leaf_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage
 
 proc interior_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
   let cell = fast_page.index_interior_cell(raw, index)?
+  if cell.overflow_page == null and cell.local_payload.len() == cell.payload_size {
+    match record_fast.decode_prefix(cell.local_payload, keys.len()) {
+      Ok(values) => {
+        if values.len() < keys.len() {
+          return Err(failure.DbError.Corrupt(page: number, message: f"index record has {values.len()} values, fewer than {keys.len()} key parts"))
+        }
+        return Ok(values)
+      },
+      Err(failure.DbError.Corrupt {message, ..}) => { return Err(failure.DbError.Corrupt(page: number, message: message)) },
+      Err(other) => { return Err(other) },
+    }
+  }
   decode_cell_prefix(snapshot, number, interior_payload(cell), keys)
 }
 
@@ -906,10 +918,7 @@ proc delete_from(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
   }
   match raw.kind {
     pagecodec.LeafIndex => delete_leaf_fast(raw, snapshot, number, keys, values, is_root, bounds, limits)
-    pagecodec.InteriorIndex => {
-      let decoded = read_decoded(snapshot, number)?
-      delete_interior(decoded, snapshot, number, keys, values, depth, bounds, limits)
-    },
+    pagecodec.InteriorIndex => delete_interior(raw, snapshot, number, keys, values, depth, bounds, limits),
     else => Err(failure.DbError.Corrupt(page: number, message: f"page {number} is not an index b-tree page"))
   }
 }
@@ -1007,36 +1016,98 @@ proc finish_fixed_parent(snapshot: page.Snapshot, number: Int, fix: ParentFix, l
   Ok(split_step(written.snapshot, written.split_right, written.promoted))
 }
 
-proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], depth: Int, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let cells = interior_cells_of(decoded.cells, number)?
-  let n = cells.len()
-  let right = decoded.right_child ?? 0
+proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.IndexInteriorCell], failure.DbError] {
+  var out: List[pagecodec.IndexInteriorCell] = []
+  let n = raw.offsets.len()
+  var i = 0
+  while i < n {
+    out += [fast_page.index_interior_cell(raw, i)?]
+    i += 1
+  }
+  Ok(out)
+}
+
+proc raw_interior_records(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, keys: List[ordering.KeyPart]) -> Result[List[List[value.Value]], failure.DbError] {
+  var records: List[List[value.Value]] = []
+  let n = raw.offsets.len()
+  var i = 0
+  while i < n {
+    records += [interior_record_at(snapshot, number, raw, i, keys)?]
+    i += 1
+  }
+  Ok(records)
+}
+
+proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], depth: Int, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
+  let n = raw.offsets.len()
+  let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
   }
-  let records = interior_records(snapshot, number, cells, keys, bounds)?
   var lo = 0
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let order = compare_records(records[mid], values, keys, number)?
+    let record = interior_record_at(snapshot, number, raw, mid, keys)?
+    let order = compare_records(record, values, keys, number)?
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let j = lo
   var equal = false
+  var position_record: List[value.Value] = []
   if j < n {
-    equal = compare_records(records[j], values, keys, number)? == 0
+    let found = interior_record_at(snapshot, number, raw, j, keys)?
+    position_record = found
+    equal = compare_records(found, values, keys, number)? == 0
   }
+  var first_record: List[value.Value]? = null
+  var last_record: List[value.Value]? = null
+  if n > 0 {
+    if bounds.has_lo {
+      if j == 0 and j < n { first_record = position_record } else { first_record = interior_record_at(snapshot, number, raw, 0, keys)? }
+    }
+    if bounds.has_hi {
+      if j == n - 1 and j < n { last_record = position_record } else { last_record = interior_record_at(snapshot, number, raw, n - 1, keys)? }
+    }
+  }
+  var before_record: List[value.Value]? = null
+  var after_record: List[value.Value]? = null
+  if n > 1 {
+    if j > 0 and j < n {
+      before_record = interior_record_at(snapshot, number, raw, j - 1, keys)?
+      after_record = position_record
+    } else if j >= n {
+      before_record = interior_record_at(snapshot, number, raw, n - 2, keys)?
+      after_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
+    } else {
+      before_record = position_record
+      after_record = interior_record_at(snapshot, number, raw, 1, keys)?
+    }
+  }
+  check_existing_local(number, keys, bounds, n, first_record, last_record, before_record, after_record)?
   if equal {
+    let cells = raw_interior_cells(raw)?
+    let records = raw_interior_records(snapshot, number, raw, keys)?
     return delete_interior_entry(snapshot, number, keys, cells, records, right, bounds, j, depth, limits)
   }
-  let child = if j < n { cells[j].left_child } else { right }
+  var child = right
+  if j < n {
+    child = (fast_page.index_interior_cell(raw, j)?).left_child
+  }
   var child_bounds = bounds
   if j > 0 {
-    child_bounds = KeyBounds(has_lo: true, lo: records[j - 1], has_hi: child_bounds.has_hi, hi: child_bounds.hi)
+    var lower = position_record
+    if j >= n {
+      lower = interior_record_at(snapshot, number, raw, j - 1, keys)?
+    } else if before_record != null {
+      lower = before_record ?? position_record
+    } else {
+      lower = interior_record_at(snapshot, number, raw, j - 1, keys)?
+    }
+    child_bounds = KeyBounds(has_lo: true, lo: lower, has_hi: child_bounds.has_hi, hi: child_bounds.hi)
   }
   if j < n {
-    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: records[j])
+    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: position_record)
   }
   let step = delete_from(snapshot, child, keys, values, false, depth + 1, child_bounds, limits)?
   match step.kind {
@@ -1047,6 +1118,8 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
         let written = write_page(freed, number, leaf_page_content([]), limits)?
         return Ok(gone_step(written))
       }
+      let cells = raw_interior_cells(raw)?
+      let records = raw_interior_records(snapshot, number, raw, keys)?
       let fix = fix_empty_child(step.snapshot, number, keys, cells, records, right, bounds, j, limits)?
       finish_fixed_parent(fix.snapshot, number, fix, limits)
     }
@@ -1054,6 +1127,7 @@ proc delete_interior(decoded: pagecodec.BTreePage, snapshot: page.Snapshot, numb
       if !step.has_split {
         return Ok(content_step(step.snapshot))
       }
+      let cells = raw_interior_cells(raw)?
       var updated: List[pagecodec.IndexInteriorCell] = []
       var new_right = right
       if j < n {
