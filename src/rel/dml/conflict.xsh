@@ -3535,10 +3535,10 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
 
-## Applies one parsed DELETE statement to a connection and returns the next connection with its RETURNING cursor.
-export proc run_delete(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value]) -> Result[conn.Execution, failure.DbError] {
+## Applies one parsed DELETE statement to a connection and returns the next connection with its RETURNING cursor. Constraint and trigger failures return DmlFailure carrying the connection that SQLite leaves behind: FAIL keeps rows changed before the violation, ROLLBACK rolls back the transaction, ABORT and validation errors leave the snapshot unchanged.
+export proc run_delete(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value]) -> Result[conn.Execution, DmlFailure] {
   match run_delete_core(connection, deletion, parameters, trig.no_trigger_context()) {
     Ok(execution) => Ok(execution),
-    Err(stop) => Err(stop.cause),
+    Err(stop) => Err(DmlFailure.Failed(connection: stop.connection, cause: stop.cause)),
   }
 }

@@ -25,8 +25,9 @@ type OperationOutcome = {connections: List[OpenConnection], lines: List[Str]}
 type HandleOutcome = {handle: DriverConnection, lines: List[Str], failed: Bool}
 type StepLines = {lines: List[Str], failed: Bool}
 
+## Resource bounds for every driver connection: the pinned corpus has 10000-row tables with several secondary indexes (a few thousand dirty pages in an in-memory snapshot) and sorts/groupings of 10000 rows.
 pure driver_limits() -> transaction.Limits {
-  transaction.Limits(value_bytes: 1000000, sql_bytes: 1048576, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 1000, sort_rows: 1000)
+  transaction.Limits(value_bytes: 1000000, sql_bytes: 1048576, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 100000, sort_rows: 1000000)
 }
 
 proc fatal(message: Str) {
