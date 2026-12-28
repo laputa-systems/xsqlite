@@ -18,6 +18,7 @@ CORPUS_BETWEEN100=.work/src/sqllogictest/test/index/between/100/slt_good_0.test
 CORPUS_COMMUTE1000=.work/src/sqllogictest/test/index/commute/1000/slt_good_1.test
 CORPUS_DELETE1000=.work/src/sqllogictest/test/index/delete/1000/slt_good_0.test
 CORPUS_ORDERBY1000=.work/src/sqllogictest/test/index/orderby/1000/slt_good_0.test
+CORPUS_ORDERBY_NOSORT1000=.work/src/sqllogictest/test/index/orderby_nosort/1000/slt_good_0.test
 CORPUS_IN1000=.work/src/sqllogictest/test/index/in/1000/slt_good_0.test
 profile_stage() {
     $XSHT check dev/tractability &&
@@ -42,6 +43,7 @@ profile_stage() {
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_BETWEEN100" --start 107 --end 124 --slow 3 --budget-ms 120000 --min-executed 17
     fi &&
     if [ -f "$CORPUS_COMMUTE1000" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_COMMUTE1000" --start 1022 --end 1042 --slow 3 --budget-ms 60000 --min-executed 20 &&
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_COMMUTE1000" --start 2000 --end 2050 --slow 3 --budget-ms 120000 --min-executed 50
     fi &&
     if [ -f "$CORPUS_DELETE1000" ]; then
@@ -49,6 +51,9 @@ profile_stage() {
     fi &&
     if [ -f "$CORPUS_ORDERBY1000" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_ORDERBY1000" --start 1024 --end 1049 --slow 3 --budget-ms 120000 --min-executed 25
+    fi &&
+    if [ -f "$CORPUS_ORDERBY_NOSORT1000" ]; then
+        $XSH dev/tractability/corpus_profile.xsh "$CORPUS_ORDERBY_NOSORT1000" --start 1201 --end 1226 --slow 3 --budget-ms 60000 --min-executed 25
     fi &&
     if [ -f "$CORPUS_IN1000" ]; then
         $XSH dev/tractability/corpus_profile.xsh "$CORPUS_IN1000" --start 1039 --end 1049 --slow 3 --budget-ms 120000 --min-executed 10
