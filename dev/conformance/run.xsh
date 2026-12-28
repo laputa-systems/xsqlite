@@ -109,43 +109,13 @@ pure valid_hex_at(text: Str, start: Int) -> Bool {
   true
 }
 
-pure decimal_at(text: Str, start: Int) -> Bool {
-  let end = text.byte_len()
-  if start >= end { return false }
-  var pos = start
-  var negative = false
-  if text.byte_at(pos) == 45 {
-    negative = true
-    pos += 1
-    if pos >= end { return false }
-  }
-  let limit = 922337203685477580
-  var acc = 0
-  while pos < end {
-    let byte = text.byte_at(pos) ?? -1
-    if byte < 48 or byte > 57 { return false }
-    let digit = byte - 48
-    if acc > limit { return false }
-    if acc == limit {
-      if negative {
-        if digit > 8 { return false }
-      } else {
-        if digit > 7 { return false }
-      }
-    }
-    acc = acc * 10 + digit
-    pos += 1
-  }
-  pos > start and !(negative and pos == start + 1)
-}
-
 pure validate_cell(cell: Str) -> Bool {
   if cell == "n" { return true }
   let length = cell.byte_len()
   if length == 0 { return false }
   let prefix = cell.byte_at(0) ?? 0
   if prefix == 105 {
-    decimal_at(cell, 1)
+    decimal_cell(cell.byte_slice(1))
   } else if prefix == 102 {
     length == 17 and valid_hex_at(cell, 1)
   } else if prefix == 116 or prefix == 98 {
@@ -1256,6 +1226,9 @@ if render_fixture_arg != "" {
           rows += [cells]
         }
         cases += 1
+        for row in rows {
+          for cell in row { let _ = validate_cell(cell) }
+        }
         match render_values(fields[1], rows, fields[0]) {
           Err(message) => {
             mismatches += 1
