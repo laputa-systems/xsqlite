@@ -1,10 +1,10 @@
-schema	qualification-receipt/1
-commit	c7d79fc14ee68c27740b9d2bd3852697bc66f211
+schema	qualification-receipt/2
+commit	4238e3197127f69d87345a6ff92e13c637b76b08
 host	linux-amd64
 platform	linux/x86_64
 arch	x86_64
 libc	musl libc (x86_64) Version 1.2.5
-kernel	6.18.60-instabox
+kernel	7.3.9-0-stable
 distribution	Alpine 3.20.10
 image	alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
 emulated	no
@@ -14,24 +14,42 @@ xsht_sha256	8502c2acea8e7f5693e133e20ed5ed93f984c4c9473966bc4c968987d0d67bf9
 xsht_version	xsht 0.0.1 (aefac4c66738423eabc7269fb7cf824be13aa592)
 compiler	cc (Alpine 13.2.1_git20240309) 13.2.1 20240309
 cap_ms	900000
+pack_jobs	8
+driver	native
+driver_flags	--memory
+file_timeout_ms	900000
+file_timeout_scope	per-file
+corpus_revision	c93ac416f05635ff5cc490009add936d9753d01d
+corpus_cases_sha256	6fb8bdada6fd99f9b3d61fb1f96f62868aba9ea7945f6ad3da17ff47a4218756
+corpus_manifest_sha256	939a6c11bf87c36c6c4bb1570d1dc619a098459cd22ad53faef480357a11bc9a
+corpus_shards	8
+toolchain_target	x86_64-linux-musl
+toolchain_xsh_pinned_sha256	d81aadbe100f9aa2587c44f949ebdddef01c73295a88216d4d32f78fab4d8a8c
+toolchain_xsht_pinned_sha256	8502c2acea8e7f5693e133e20ed5ed93f984c4c9473966bc4c968987d0d67bf9
+toolchain_adapter_stamp	f44c8ffcd4736cedebd769127e625a79b4311ce2a95fe8967ffb7ac91c16d314
+toolchain_adapter_sha256	d4afa93e56666cc0d44a2f992f0d3499d3bae59247628c9b52a312dcd622c01a
+toolchain_oracle_source_sha256	adf4d7f9defe89a4ab4ed59e5fdb74da0cf0d2d7a62fb16f9a52f3df47fac3c4
+toolchain_oracle_sqlite_source_id	2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76
+toolchain_digest	98d04726fed806878b0f559c2b3022b052b0b295417901cc10aba0a5f3b8c365
+exec_config_digest	fad1e3db60e120e4ec98c733480206c8d301453eeb3c5db9dde9f16826703bcf
+key_digest	09e9fdaef226d189054aaa818a6e1d019206773925f6d1f14403c41ac01680df
 durability_profile	durable
 excluded_profiles	unsafe
 crash_profile	durable
 wal_profile	durable
-corpus_scope	bounded
-corpus_limit	smallest_records:25
-corpus_shards	4
-check_check	pass 38 s
-check_pure	pass 21 s
+corpus_scope	full
+corpus_limit	-
+check_check	pass 16 s
+check_pure	pass 25 s
 check_controls	pass 1 s
-check_interop	pass 197 s
-check_differential	pass 33 s
-check_conformance	pass 2 s
+check_interop	pass 175 s
+check_differential	pass 25 s
+check_conformance	pass 1 s
 pack_fts_match	pass 192/192
 pack_fts_write	pass 144/144
-pack_function_date	divergent 54/63
+pack_function_date	pass 63/63
 pack_function_json	pass 141/141
-pack_function_scalar	divergent 221/225
+pack_function_scalar	pass 225/225
 pack_query_aggregate	pass 103/103
 pack_query_compound	pass 112/112
 pack_query_cte	pass 100/100
@@ -39,34 +57,34 @@ pack_query_join	pass 120/120
 pack_query_select	pass 100/100
 pack_query_subquery	pass 100/100
 pack_query_window	pass 145/145
-pack_schema_alter_drop	divergent 209/211
-pack_schema_create	divergent 203/220
+pack_schema_alter_drop	pass 211/211
+pack_schema_create	pass 220/220
 pack_schema_pragma	pass 127/127
 pack_schema_transaction	pass 206/206
-pack_write_conflict	divergent 211/214
+pack_write_conflict	pass 214/214
 pack_write_constraints	pass 206/206
-pack_write_foreign_key	divergent 225/239
+pack_write_foreign_key	pass 239/239
 pack_write_insert	pass 167/167
-pack_write_trigger	divergent 161/167
-pack_write_update_delete	divergent 150/165
+pack_write_trigger	pass 167/167
+pack_write_update_delete	pass 165/165
 packs_total	22
-packs_pass	14
+packs_pass	22
 packs_partial	0
-packs_divergent	8
+packs_divergent	0
 packs_unsupported	0
 packs_limited	0
 packs_timeout	0
 packs_crashed	0
 packs_missing	0
-packs_records_passed	3397
+packs_records_passed	3467
 packs_records_total	3467
-check_packs	fail 105 s
+check_packs	pass 44 s
 crash_seeds	6
 crash_trials	6
 crash_comparisons	91
 crash_negative_controls	2
 crash_profile	durable
-check_crash_campaign	pass 29 s
+check_crash_campaign	pass 24 s
 wal_seeds	4
 wal_trials	24
 wal_commit_trials	4
@@ -75,7 +93,7 @@ wal_recovery_trials	4
 wal_comparisons	180
 wal_negative_controls	2
 wal_profile	durable
-check_wal_campaign	pass 29 s
+check_wal_campaign	pass 19 s
 replays_scripts	4
 replays_pass	4
 replays_divergent	0
@@ -83,7 +101,7 @@ replays_unsupported	0
 replays_crashed	0
 replays_missing	0
 replays_comparisons	280
-check_replays	pass 118 s
+check_replays	pass 95 s
 freeze_cases	622
 freeze_required_cases	618
 freeze_features	392
@@ -92,15 +110,20 @@ freeze_covered	255
 freeze_blockers	0
 check_freeze	pass 0 s
 corpus_files	622
-corpus_pass	20
+corpus_pass	612
 corpus_partial	0
-corpus_divergent	1
-corpus_unsupported	2
+corpus_divergent	0
+corpus_unsupported	0
 corpus_limited	0
-corpus_timeout	2
+corpus_timeout	9
 corpus_crashed	0
-corpus_missing	597
-corpus_records_passed	10385
+corpus_missing	0
+corpus_zero_record	1
+corpus_zero_record_id	slt:index/view/10/slt_good_0
+corpus_zero_record_sha256	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+corpus_zero_record_verified	yes
+corpus_records_passed	5838454
 corpus_records_total	5939879
-check_corpus	fail 1861 s
+file_receipts	622
+check_corpus	fail 1806 s
 result	fail
