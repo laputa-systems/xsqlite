@@ -39,12 +39,12 @@ crash_profile	durable
 wal_profile	durable
 corpus_scope	full
 corpus_limit	-
-check_check	pass 74 s
-check_pure	pass 30 s
-check_controls	pass 7 s
-check_interop	pass 920 s
-check_differential	pass 118 s
-check_conformance	pass 7 s
+check_check	pass 14 s
+check_pure	pass 18 s
+check_controls	pass 3 s
+check_interop	pass 116 s
+check_differential	pass 16 s
+check_conformance	pass 5 s
 pack_fts_match	pass 192/192
 pack_fts_write	pass 144/144
 pack_function_date	pass 63/63
@@ -78,13 +78,13 @@ packs_crashed	0
 packs_missing	0
 packs_records_passed	3467
 packs_records_total	3467
-check_packs	pass 230 s
+check_packs	pass 74 s
 crash_seeds	6
 crash_trials	6
 crash_comparisons	91
 crash_negative_controls	2
 crash_profile	durable
-check_crash_campaign	pass 118 s
+check_crash_campaign	pass 22 s
 wal_seeds	4
 wal_trials	24
 wal_commit_trials	4
@@ -93,7 +93,7 @@ wal_recovery_trials	4
 wal_comparisons	180
 wal_negative_controls	2
 wal_profile	durable
-check_wal_campaign	pass 85 s
+check_wal_campaign	pass 12 s
 replays_scripts	4
 replays_pass	4
 replays_divergent	0
@@ -101,29 +101,29 @@ replays_unsupported	0
 replays_crashed	0
 replays_missing	0
 replays_comparisons	280
-check_replays	pass 545 s
+check_replays	pass 74 s
 freeze_cases	622
 freeze_required_cases	618
 freeze_features	392
 freeze_packs	22
 freeze_covered	255
 freeze_blockers	0
-check_freeze	pass 1 s
+check_freeze	pass 0 s
 corpus_files	622
-corpus_pass	615
+corpus_pass	620
 corpus_partial	0
 corpus_divergent	0
 corpus_unsupported	0
 corpus_limited	0
-corpus_timeout	6
+corpus_timeout	1
 corpus_crashed	0
 corpus_missing	0
 corpus_zero_record	1
 corpus_zero_record_id	slt:index/view/10/slt_good_0
 corpus_zero_record_sha256	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 corpus_zero_record_verified	yes
-corpus_records_passed	5871580
+corpus_records_passed	5936022
 corpus_records_total	5939879
 file_receipts	622
-check_corpus	fail 63413 s
+check_corpus	fail 3723 s
 result	fail
