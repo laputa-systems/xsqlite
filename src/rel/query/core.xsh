@@ -5885,7 +5885,7 @@ proc lookup_subquery_entry(entries: List[SubqueryEntry], index: Int) -> Result[S
 proc collect_scalar_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]]) -> Result[List[List[value.Value]], failure.DbError] {
   var rows: List[List[value.Value]] = []
   let attempt = try {
-    for row in execute_plan(plan, outer_scopes, outer_rows, null) {
+    for row in plan_rows(plan, outer_scopes, outer_rows, null) {
       rows += [row]
       break
     }
@@ -5900,7 +5900,7 @@ proc collect_scalar_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
 proc collect_in_rows(plan: QueryPlan, outer_scopes: List[relation.Scope], outer_rows: List[List[value.Value]], limit: Int) -> Result[List[List[value.Value]], failure.DbError] {
   var rows: List[List[value.Value]] = []
   let attempt = try {
-    for row in execute_plan(plan, outer_scopes, outer_rows, null) {
+    for row in plan_rows(plan, outer_scopes, outer_rows, null) {
       if rows.len() >= limit {
         return Err(failure.DbError.ResourceLimit(limit: "sort_rows", message: f"subquery would hold {limit + 1} rows, exceeding the limit of {limit}"))
       }
@@ -9785,7 +9785,7 @@ proc execute_exists_plan(plan: QueryPlan, outer_scopes: List[relation.Scope], ou
   if plan.compound_members != null {
     var found = false
     let attempt = try {
-      for _row in execute_plan(plan, outer_scopes, outer_rows, null) {
+      for _row in plan_rows(plan, outer_scopes, outer_rows, null) {
         found = true
         break
       }
