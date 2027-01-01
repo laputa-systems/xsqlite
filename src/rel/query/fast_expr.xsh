@@ -14,9 +14,16 @@ use src.rel.value.number
 ## A precomputed IN subquery key set: the comparison affinity and collation the membership was built under, the right operand's affinity and collation used to re-derive them, and the encoded key set.
 export type InMembership = {affinity: value.Affinity, collation: value.Collation, column_affinity: value.Affinity, column_collation: value.Collation, keys: Map[Bool], has_null: Bool, row_count: Int}
 
+## A non-correlated scalar subquery value computed at compile time with the affinity of its result column.
+export type ScalarValue = {value: value.Value, affinity: value.Affinity}
+
+## What fast_expr needs to know about one subquery entry at marker index: an IN key set or a precomputed scalar value.
+export enum SubqueryBinding { BindingIn(InMembership), BindingScalar(ScalarValue) }
+
 ## A flattened compiled-expression node. Children are indices into the node list so evaluating a row walks ints instead of copying nested expression trees.
 export enum FlatNode {
   FLit(value.Value),
+  FLitTyped(value.Value, value.Affinity),
   FCol(Int, Int),
   FParam(Int),
   FColConst(ast.BinaryOp, Int, Int, value.Affinity, value.Collation, value.Value),
@@ -44,6 +51,7 @@ type FlatBuild = {nodes: List[FlatNode], index: Int}
 ## A compiled expression node over an expression subset.
 export enum FExpr {
   FLiteral(value.Value),
+  FLitAffinity(value.Value, value.Affinity),
   FBoolean(Bool),
   FParameter(Int),
   FColumn(Int, Int, value.Affinity, Str?),
@@ -476,6 +484,7 @@ pure truth_literal(expr: ast.Expr) -> Bool? {
 pure affinity_of(expr: FExpr) -> value.Affinity {
   match expr {
     FLiteral(_) => value.NoAffinity,
+    FLitAffinity(_, affinity) => affinity,
     FBoolean(_) => value.NoAffinity,
     FParameter(_) => value.NoAffinity,
     FColumn(_, _, affinity, _) => affinity,
@@ -500,6 +509,7 @@ pure affinity_of(expr: FExpr) -> value.Affinity {
 pure collation_of(expr: FExpr) -> Str? {
   match expr {
     FLiteral(_) => null,
+    FLitAffinity(_, _) => null,
     FBoolean(_) => null,
     FParameter(_) => null,
     FColumn(_, _, _, collation) => collation,
@@ -524,6 +534,7 @@ pure collation_of(expr: FExpr) -> Str? {
 pure explicit_of(expr: FExpr) -> Bool {
   match expr {
     FLiteral(_) => false,
+    FLitAffinity(_, _) => false,
     FBoolean(_) => false,
     FParameter(_) => false,
     FColumn(_, _, _, _) => false,
@@ -622,12 +633,36 @@ pure find_column(reference: ast.ColumnRef, scopes: List[relation.Scope]) -> Foun
   null
 }
 
-pure compile_marker(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_marker(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[SubqueryBinding?]) -> CompiledNode? {
+  let scalar = subquery.scalar_marker(expr)
+  if scalar != null {
+    let sinfo = scalar ?? subquery.ScalarMarker(index: 0, affinity: value.NoAffinity, width: 1)
+    if sinfo.width != 1 { return null }
+    if sinfo.index < 0 or sinfo.index >= subqueries.len() { return null }
+    let scalar_binding = subqueries[sinfo.index]
+    if scalar_binding == null { return null }
+    let chosen = scalar_binding ?? BindingScalar(ScalarValue(value: value.SqlNull, affinity: value.NoAffinity))
+    match chosen {
+      BindingScalar(sv) => {
+        if sv.affinity != sinfo.affinity { return null }
+        let out: CompiledNode? = CompiledNode(expr: FLitAffinity(sv.value, sv.affinity), syn: null, truth: null)
+        return out
+      },
+      else => { return null },
+    }
+  }
   let marker = subquery.in_marker(expr)
   if marker == null { return null }
   let info = marker ?? subquery.InMarker(subject: ast.Literal(value.SqlNull), index: 0, negated: false, collation: null)
   if info.index < 0 or info.index >= subqueries.len() { return null }
-  let membership_opt = subqueries[info.index]
+  let binding_opt = subqueries[info.index]
+  if binding_opt == null { return null }
+  let in_binding = binding_opt ?? BindingIn(InMembership(affinity: value.NoAffinity, collation: value.Binary, column_affinity: value.NoAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0))
+  var membership_opt: InMembership? = null
+  match in_binding {
+    BindingIn(m) => { membership_opt = m },
+    else => {},
+  }
   if membership_opt == null { return null }
   let membership = membership_opt ?? InMembership(affinity: value.NoAffinity, collation: value.Binary, column_affinity: value.NoAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0)
   let subject = compile_node(info.subject, scopes, subqueries)
@@ -644,7 +679,7 @@ pure compile_marker(expr: ast.Expr, scopes: List[relation.Scope], subqueries: Li
   out
 }
 
-pure compile_node(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_node(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   match expr {
     ast.Literal(item) => CompiledNode(expr: FLiteral(item), syn: null, truth: always_truth(expr)),
     ast.Boolean(flag) => CompiledNode(expr: FBoolean(flag), syn: null, truth: always_truth(expr)),
@@ -807,7 +842,7 @@ pure compile_node(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List
   }
 }
 
-pure compile_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   match op {
     ast.LogicalAnd => compile_logical_binary(true, left, right, scopes, original, subqueries),
     ast.LogicalOr => compile_logical_binary(false, left, right, scopes, original, subqueries),
@@ -825,7 +860,7 @@ pure compile_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: L
   }
 }
 
-pure compile_logical_binary(is_and: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_logical_binary(is_and: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   let l = compile_node(left, scopes, subqueries)
   if l == null { return null }
   let r = compile_node(right, scopes, subqueries)
@@ -866,7 +901,7 @@ pure compile_logical_binary(is_and: Bool, left: ast.Expr, right: ast.Expr, scope
   out
 }
 
-pure compile_comparison_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_comparison_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   if is_row_value(left) or is_row_value(right) { return null }
   let l = compile_node(left, scopes, subqueries)
   if l == null { return null }
@@ -902,7 +937,7 @@ pure compile_comparison_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr
   out
 }
 
-pure compile_is_binary(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_is_binary(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   let flag = truth_literal(right)
   if flag != null {
     let l = compile_node(left, scopes, subqueries)
@@ -950,7 +985,7 @@ pure compile_is_binary(negated: Bool, left: ast.Expr, right: ast.Expr, scopes: L
   }
 }
 
-pure compile_arithmetic_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[InMembership?]) -> CompiledNode? {
+pure compile_arithmetic_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr, scopes: List[relation.Scope], original: ast.Expr, subqueries: List[SubqueryBinding?]) -> CompiledNode? {
   if is_row_value(left) or is_row_value(right) { return null }
   let l = compile_node(left, scopes, subqueries)
   if l == null { return null }
@@ -967,6 +1002,7 @@ pure compile_arithmetic_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr
 pure constant_fexpr(expr: FExpr) -> Bool {
   match expr {
     FLiteral(_) => true,
+    FLitAffinity(_, _) => false,
     FBoolean(_) => true,
     FParameter(_) => false,
     FColumn(_, _, _, _) => false,
@@ -1037,7 +1073,7 @@ pure fold_fexpr(expr: FExpr) -> FExpr {
 }
 
 ## Compiles expr for scopes into a fast tree, or null when any node is outside the supported subset.
-export pure compile(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[InMembership?]) -> FExpr? {
+export pure compile(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[SubqueryBinding?]) -> FExpr? {
   let compiled = compile_node(expr, scopes, subqueries)
   if compiled == null { return null }
   let node = compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
@@ -1102,6 +1138,7 @@ pure eval_operand(expr: FExpr, rows: List[List[value.Value]], parameters: List[v
 export pure eval(expr: FExpr, rows: List[List[value.Value]], parameters: List[value.Value]) -> value.Value {
   match expr {
     FLiteral(item) => item,
+    FLitAffinity(item, _) => item,
     FBoolean(flag) => if flag { value.SqlInt(1) } else { value.SqlInt(0) },
     FParameter(index) => if index >= 1 and index <= parameters.len() { parameters[index - 1] } else { value.SqlNull },
     FColumn(depth, position, _, _) => rows[depth][position],
@@ -1501,6 +1538,7 @@ pure operand_single(expr: FExpr, row: List[value.Value], parameters: List[value.
 export pure eval_single(expr: FExpr, row: List[value.Value], parameters: List[value.Value]) -> value.Value {
   match expr {
     FLiteral(item) => item,
+    FLitAffinity(item, _) => item,
     FBoolean(flag) => if flag { value.SqlInt(1) } else { value.SqlInt(0) },
     FParameter(index) => if index >= 1 and index <= parameters.len() { parameters[index - 1] } else { value.SqlNull },
     FColumn(depth, position, _, _) => if depth == 0 { row[position] } else { value.SqlNull },
@@ -1806,6 +1844,7 @@ pure flat_add(nodes: List[FlatNode], node: FlatNode) -> FlatBuild {
 pure flatten_node(expr: FExpr, nodes_in: List[FlatNode]) -> FlatBuild {
   match expr {
     FLiteral(item) => flat_add(nodes_in, FLit(item)),
+    FLitAffinity(item, affinity) => flat_add(nodes_in, FLitTyped(item, affinity)),
     FBoolean(flag) => flat_add(nodes_in, FLit(if flag { value.SqlInt(1) } else { value.SqlInt(0) })),
     FParameter(index) => flat_add(nodes_in, FParam(index)),
     FColumn(depth, position, _, _) => flat_add(nodes_in, FCol(depth, position)),
@@ -1906,6 +1945,7 @@ export pure flatten(expr: FExpr) -> FlatExpr {
 pure eval_flat_value_at(nodes: List[FlatNode], index: Int, row: List[value.Value], parameters: List[value.Value]) -> value.Value {
   match nodes[index] {
     FLit(item) => item,
+    FLitTyped(item, _) => item,
     FCol(depth, position) => if depth == 0 { row[position] } else { value.SqlNull },
     FParam(index) => if index >= 1 and index <= parameters.len() { parameters[index - 1] } else { value.SqlNull },
     FColConst(op, depth, position, affinity, collation, literal_item) => truth_value(compare_column_literal(op, affinity, collation, row[position], literal_item)),
@@ -2338,6 +2378,7 @@ pure truth_from_code(code: Int) -> value.Truth {
 pure flat_is_constant(nodes: List[FlatNode], index: Int) -> Bool {
   match nodes[index] {
     FLit(_) => true,
+    FLitTyped(_, _) => true,
     FParam(_) => false,
     FCol(_, _) => false,
     FColConst(_, _, _, _, _, _) => false,
@@ -2444,6 +2485,7 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
           if depth != 0 { return filter_fail() }
           match right_node {
             FLit(literal) => compile_filter_atom(position, op_to_code(op), literal, affinity, collation, build_in),
+            FLitTyped(literal, _) => compile_filter_atom(position, op_to_code(op), literal, affinity, collation, build_in),
             else => filter_fail(),
           }
         },
@@ -2459,6 +2501,13 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
             },
             else => filter_fail(),
           }
+        },
+        FLitTyped(literal, _) => match right_node {
+          FCol(depth, position) => {
+            if depth != 0 { return filter_fail() }
+            compile_filter_atom(position, flip_op_code(op_to_code(op)), literal, affinity, collation, build_in)
+          },
+          else => filter_fail(),
         },
         else => filter_fail(),
       }
@@ -2513,18 +2562,25 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
           var rvals: List[Float] = []
           var values: List[value.Value] = []
           for item_index in item_indices {
+            var item_value: value.Value? = null
             match nodes[item_index] {
-              FLit(item) => {
-                values += [item]
-                match item {
-                  value.SqlInt(integer) => { ivals += [integer]; all_real = false },
-                  value.SqlReal(real_value) => {
-                    if real_value != real_value { all_int = false; all_real = false } else { rvals += [real_value]; all_int = false }
-                  },
-                  else => { all_int = false; all_real = false },
-                }
-              },
-              else => { all_int = false; all_real = false },
+              FLit(item) => { item_value = item },
+              FLitTyped(item, _) => { item_value = item },
+              else => {},
+            }
+            if item_value == null {
+              all_int = false
+              all_real = false
+            } else {
+              let item = item_value ?? value.SqlNull
+              values += [item]
+              match item {
+                value.SqlInt(integer) => { ivals += [integer]; all_real = false },
+                value.SqlReal(real_value) => {
+                  if real_value != real_value { all_int = false; all_real = false } else { rvals += [real_value]; all_int = false }
+                },
+                else => { all_int = false; all_real = false },
+              }
             }
           }
           if all_int {
@@ -3125,6 +3181,7 @@ export pure filter_remap(program: FilterProgram, position_map: List[Int]) -> Fil
 pure append_expr_positions(expr: FExpr, positions: List[Int]) -> List[Int]? {
   match expr {
     FLiteral(_) => positions,
+    FLitAffinity(_, _) => positions,
     FBoolean(_) => positions,
     FParameter(_) => positions,
     FColumn(depth, position, _, _) => if depth == 0 { positions + [position] } else { null },
@@ -3626,6 +3683,7 @@ export type InnerComparison = {column: Int, op: ast.BinaryOp, affinity: value.Af
 export pure references_depth(expr: FExpr, depth: Int) -> Bool {
   match expr {
     FLiteral(_) => false,
+    FLitAffinity(_, _) => false,
     FBoolean(_) => false,
     FParameter(_) => false,
     FColumn(d, _, _, _) => d == depth,

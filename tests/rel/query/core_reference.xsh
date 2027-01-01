@@ -1337,6 +1337,17 @@ proc main() {
     FixedCase(sql: "SELECT count(*) FROM items WHERE qty > 5 AND qty < 3", parameters: [], ordered: true),
     FixedCase(sql: "SELECT changes(), total_changes(), last_insert_rowid()", parameters: [], ordered: true),
     FixedCase(sql: "SELECT last_insert_rowid() FROM items ORDER BY id LIMIT 2", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty = (SELECT max(qty) FROM items) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty < (SELECT max(qty) FROM items) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE price < (SELECT avg(price) FROM items) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE name = (SELECT max(name) FROM items) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty = (SELECT qty FROM empty_t) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty = (SELECT max(qty) FROM items WHERE qty > 100) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE (SELECT max(qty) FROM items) = qty ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty + (SELECT count(*) FROM items) > 11 ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty = (SELECT name FROM items WHERE id = 1) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE qty = (SELECT qty FROM items WHERE id = 100) ORDER BY id", parameters: [], ordered: true),
+    FixedCase(sql: "SELECT id FROM items WHERE category = (SELECT category FROM items WHERE id = 3) ORDER BY id", parameters: [], ordered: true),
   ]
 
   for item in fixed {
