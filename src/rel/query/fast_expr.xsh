@@ -964,12 +964,84 @@ pure compile_arithmetic_binary(op: ast.BinaryOp, left: ast.Expr, right: ast.Expr
   out
 }
 
+pure constant_fexpr(expr: FExpr) -> Bool {
+  match expr {
+    FLiteral(_) => true,
+    FBoolean(_) => true,
+    FParameter(_) => false,
+    FColumn(_, _, _, _) => false,
+    FColumnConst(_, _, _, _, _, _) => false,
+    FColumnIsNull(_, _, _) => false,
+    FUnary(_, inner, _, _) => constant_fexpr(inner),
+    FCollate(inner, _) => constant_fexpr(inner),
+    FCompare(_, left, right, _, _, _, _) => constant_fexpr(left) and constant_fexpr(right),
+    FIs(left, right, _, _, _, _, _) => constant_fexpr(left) and constant_fexpr(right),
+    FIsTruth(left, _, _, _, _) => constant_fexpr(left),
+    FBoolOf(left, _, _) => constant_fexpr(left),
+    FLogicalChain(items, _, _, _) => {
+      for item in items {
+        if !constant_fexpr(item) { return false }
+      }
+      true
+    },
+    FArith(_, left, right, _, _) => constant_fexpr(left) and constant_fexpr(right),
+    FBetween(subject, low, high, _, _, _, _, _, _, _) => constant_fexpr(subject) and constant_fexpr(low) and constant_fexpr(high),
+    FInList(subject, items, _, _, _, _, _) => {
+      if !constant_fexpr(subject) { return false }
+      for item in items {
+        if !constant_fexpr(item) { return false }
+      }
+      true
+    },
+    FInSubquery(_, _, _, _, _) => false,
+    FCase(_, conditions, results, has_otherwise, otherwise, _, _) => {
+      for condition in conditions {
+        if !constant_fexpr(condition) { return false }
+      }
+      for result in results {
+        if !constant_fexpr(result) { return false }
+      }
+      if has_otherwise and !constant_fexpr(otherwise) { return false }
+      true
+    },
+    FCast(inner, _, _) => constant_fexpr(inner),
+  }
+}
+
+pure fold_fexpr(expr: FExpr) -> FExpr {
+  if constant_fexpr(expr) {
+    return FLiteral(eval(expr, [], []))
+  }
+  match expr {
+    FUnary(op, inner, meta, explicit) => FUnary(op, fold_fexpr(inner), meta, explicit),
+    FCollate(inner, name) => FCollate(fold_fexpr(inner), name),
+    FArith(op, left, right, meta, explicit) => FArith(op, fold_fexpr(left), fold_fexpr(right), meta, explicit),
+    FCast(inner, declared, affinity) => FCast(fold_fexpr(inner), declared, affinity),
+    FLogicalChain(items, is_and, meta, explicit) => {
+      var folded: List[FExpr] = []
+      for item in items {
+        folded += [fold_fexpr(item)]
+      }
+      FLogicalChain(folded, is_and, meta, explicit)
+    },
+    FCompare(op, left, right, affinity, collation, meta, explicit) => FCompare(op, fold_fexpr(left), fold_fexpr(right), affinity, collation, meta, explicit),
+    FInList(subject, items, negated, affinity, collation, meta, explicit) => {
+      var folded: List[FExpr] = []
+      for item in items {
+        folded += [fold_fexpr(item)]
+      }
+      FInList(fold_fexpr(subject), folded, negated, affinity, collation, meta, explicit)
+    },
+    else => expr,
+  }
+}
+
 ## Compiles expr for scopes into a fast tree, or null when any node is outside the supported subset.
 export pure compile(expr: ast.Expr, scopes: List[relation.Scope], subqueries: List[InMembership?]) -> FExpr? {
   let compiled = compile_node(expr, scopes, subqueries)
   if compiled == null { return null }
   let node = compiled ?? CompiledNode(expr: FLiteral(value.SqlNull), syn: null, truth: null)
-  let out: FExpr? = node.expr
+  let out: FExpr? = fold_fexpr(node.expr)
   out
 }
 
@@ -1574,7 +1646,13 @@ export pure eval_single(expr: FExpr, row: List[value.Value], parameters: List[va
       truth_value(membership_truth(subject_value, membership, negated))
     },
     FCase(_, _, _, _, _, _, _) => eval(expr, [row], parameters),
-    FCast(_, _, _) => eval(expr, [row], parameters),
+    FCast(inner, declared, _) => {
+      let item = operand_single(inner, row, parameters)
+      match value_affinity.cast_value(item, declared) {
+        Ok(converted) => converted,
+        Err(_) => value.SqlNull,
+      }
+    },
   }
 }
 
