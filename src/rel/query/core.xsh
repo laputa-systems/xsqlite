@@ -7968,6 +7968,10 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
   var skip = if offset > 0 { offset } else { 0 }
   var remaining = limit
   var held = 0
+  if filter_prog != null {
+    let constant = fast_expr.filter_program_constant(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0))
+    if constant != null and (constant ?? 0) != 1 { remaining = 0 }
+  }
   if remaining != 0 {
     let source = plan.source
     let direct = match source {
@@ -8251,6 +8255,10 @@ stream fused_ordered_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[Lis
     },
     else => {},
   }
+  if filter_prog != null {
+    let constant = fast_expr.filter_program_constant(filter_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0))
+    if constant != null and (constant ?? 0) != 1 { filter_ok = false }
+  }
   let eligible = only_columns and only_keys and filter_ok and source_ok and plan.source_env.identity and runtime.outer_scopes.len() == 0 and runtime.outer_rows.len() == 0 and plan.sort_limit < 0 and plan.group == null and plan.windows.len() == 0 and !plan.distinct and plan.order_keys.len() > 0
   if !eligible {
     let filtered = filter_rows(source_rows(plan, runtime), plan, runtime)
@@ -8385,9 +8393,12 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
         let prog_opt = fast_expr.compile_filter(filter_base)
         if prog_opt != null {
           let prog = prog_opt ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
-          for row in rows {
-            if fast_expr.eval_filter_program(prog, row) == value.IsTrue {
-              yield row
+          let constant = fast_expr.filter_program_constant(prog)
+          if constant == null or (constant ?? 0) == 1 {
+            for row in rows {
+              if fast_expr.eval_filter_program(prog, row) == value.IsTrue {
+                yield row
+              }
             }
           }
         } else {

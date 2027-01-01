@@ -2555,7 +2555,191 @@ pure compile_filter_node(build_in: FilterBuild, nodes: List[FlatNode], index: In
 type PredBuild = {nodes: List[PredNode], steps: List[FilterStep], metas: List[FilterMeta]}
 type PredResult = {build: PredBuild, root: Int}
 
-pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild) -> PredResult? {
+type BoundAtom = {op: Int, value: value.Value}
+
+pure predicate_constant(nodes: List[PredNode], steps: List[FilterStep], root: Int) -> Int? {
+  match nodes[root] {
+    PredAtom(step_index) => {
+      if step_index >= 0 and step_index < steps.len() and steps[step_index].kind == 9 {
+        return steps[step_index].op
+      }
+      null
+    },
+    else => null,
+  }
+}
+
+pure constant_predicate(build: PredBuild, code: Int) -> PredResult {
+  let step_index = build.steps.len()
+  let next_steps = build.steps + [filter_step(9, 0, code, 0, 0, 0.0, 0.0, 0, [], [], false)]
+  let node_index = build.nodes.len()
+  let next = PredBuild(nodes: build.nodes + [PredAtom(step_index)], steps: next_steps, metas: build.metas + [empty_filter_meta()])
+  PredResult(build: next, root: node_index)
+}
+
+pure compare_bound_values(left: value.Value, right: value.Value) -> Int {
+  value_compare.compare_values(left, right, value.Binary)
+}
+
+pure step_bound_value(step: FilterStep) -> value.Value {
+  if step.kind == 0 { value.SqlInt(step.ival) } else { value.SqlReal(step.rval) }
+}
+
+pure step_in_values(step: FilterStep) -> List[value.Value] {
+  var out: List[value.Value] = []
+  if step.kind == 5 {
+    for item in step.ivals { out += [value.SqlInt(item)] }
+  } else if step.kind == 6 {
+    for item in step.rvals { out += [value.SqlReal(item)] }
+  }
+  out
+}
+
+pure is_comparison_kind(kind: Int) -> Bool {
+  kind == 0 or kind == 1
+}
+
+pure is_in_kind(kind: Int) -> Bool {
+  kind == 5 or kind == 6
+}
+
+pure comparison_op_holds(op: Int, order: Int) -> Bool {
+  if op == 0 { return order < 0 }
+  if op == 1 { return order <= 0 }
+  if op == 2 { return order > 0 }
+  if op == 3 { return order >= 0 }
+  if op == 4 { return order != 0 }
+  order == 0
+}
+
+pure comparisons_conflict(op_a: Int, va: value.Value, op_b: Int, vb: value.Value) -> Bool {
+  if op_a == 4 and op_b == 4 { return false }
+  if op_a == 4 { return op_b == 5 and compare_bound_values(va, vb) == 0 }
+  if op_b == 4 { return op_a == 5 and compare_bound_values(va, vb) == 0 }
+  if op_a == 5 and op_b == 5 { return compare_bound_values(va, vb) != 0 }
+  if op_a == 5 { return !comparison_op_holds(op_b, compare_bound_values(va, vb)) }
+  if op_b == 5 { return !comparison_op_holds(op_a, compare_bound_values(vb, va)) }
+  let lower_a = op_a == 2 or op_a == 3
+  let lower_b = op_b == 2 or op_b == 3
+  if lower_a == lower_b { return false }
+  var lo = va
+  var lo_op = op_a
+  var hi = vb
+  var hi_op = op_b
+  if !lower_a {
+    lo = vb
+    lo_op = op_b
+    hi = va
+    hi_op = op_a
+  }
+  let order = compare_bound_values(lo, hi)
+  if order > 0 { return true }
+  if order < 0 { return false }
+  lo_op == 2 or hi_op == 0
+}
+
+pure comparison_holds(op: Int, left: value.Value, right: value.Value) -> Bool {
+  comparison_op_holds(op, compare_bound_values(left, right))
+}
+
+pure is_between_kind(kind: Int) -> Bool {
+  kind == 3
+}
+
+pure step_bounds(step: FilterStep) -> List[BoundAtom] {
+  var out: List[BoundAtom] = []
+  if is_comparison_kind(step.kind) {
+    out += [BoundAtom(op: step.op, value: step_bound_value(step))]
+  } else if is_between_kind(step.kind) {
+    out += [BoundAtom(op: 3, value: value.SqlInt(step.ival))]
+    out += [BoundAtom(op: 1, value: value.SqlInt(step.ival2))]
+  }
+  out
+}
+
+pure in_list_satisfies_all(step: FilterStep, bounds: List[BoundAtom]) -> Bool {
+  for item in step_in_values(step) {
+    var ok = true
+    for bound in bounds {
+      if !comparison_holds(bound.op, item, bound.value) { ok = false }
+    }
+    if ok { return true }
+  }
+  false
+}
+
+pure in_lists_conflict(a: FilterStep, b: FilterStep) -> Bool {
+  for item in step_in_values(a) {
+    for other in step_in_values(b) {
+      if compare_bound_values(item, other) == 0 { return false }
+    }
+  }
+  true
+}
+
+pure bounds_conflict(left_bounds: List[BoundAtom], right_bounds: List[BoundAtom]) -> Bool {
+  for left in left_bounds {
+    for right in right_bounds {
+      if comparisons_conflict(left.op, left.value, right.op, right.value) { return true }
+    }
+  }
+  false
+}
+
+pure atom_pair_conflicts(a: FilterStep, ma: FilterMeta, b: FilterStep, mb: FilterMeta) -> Bool {
+  if a.col != b.col { return false }
+  if a.kind == 2 or b.kind == 2 {
+    if a.kind == 2 and b.kind == 2 { return a.negated != b.negated }
+    let null_step = if a.kind == 2 { a } else { b }
+    let other = if a.kind == 2 { b } else { a }
+    if null_step.negated { return false }
+    return is_comparison_kind(other.kind) or is_in_kind(other.kind) or is_between_kind(other.kind)
+  }
+  if ma.affinity == value.TextAffinity or mb.affinity == value.TextAffinity { return false }
+  if ma.affinity != mb.affinity or ma.collation != mb.collation { return false }
+  if a.kind == 3 and (compare_bound_values(value.SqlInt(a.ival), value.SqlInt(a.ival2)) > 0) {
+    if !a.negated { return true }
+  }
+  if b.kind == 3 and (compare_bound_values(value.SqlInt(b.ival), value.SqlInt(b.ival2)) > 0) {
+    if !b.negated { return true }
+  }
+  if a.negated or b.negated { return false }
+  let a_bounds = step_bounds(a)
+  let b_bounds = step_bounds(b)
+  let a_in = is_in_kind(a.kind)
+  let b_in = is_in_kind(b.kind)
+  if !a_in and !b_in and a_bounds.len() > 0 and b_bounds.len() > 0 {
+    return bounds_conflict(a_bounds, b_bounds)
+  }
+  if a_in and b_in { return in_lists_conflict(a, b) }
+  if a_in and b_bounds.len() > 0 { return !in_list_satisfies_all(a, b_bounds) }
+  if b_in and a_bounds.len() > 0 { return !in_list_satisfies_all(b, a_bounds) }
+  false
+}
+
+pure and_chain_contradiction(nodes: List[PredNode], steps: List[FilterStep], metas: List[FilterMeta], roots: List[Int]) -> Bool {
+  var atoms: List[Int] = []
+  for root in roots {
+    match nodes[root] {
+      PredAtom(step_index) => { atoms += [step_index] },
+      else => {},
+    }
+  }
+  var i = 0
+  while i < atoms.len() {
+    let si = atoms[i]
+    var j = i + 1
+    while j < atoms.len() {
+      let sj = atoms[j]
+      if atom_pair_conflicts(steps[si], metas[si], steps[sj], metas[sj]) { return true }
+      j += 1
+    }
+    i += 1
+  }
+  false
+}
+
+pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild, positive: Bool) -> PredResult? {
   match flat_nodes[index] {
     FLogical(children, is_and) => {
       if children.len() == 0 {
@@ -2565,7 +2749,7 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild)
       var current = build
       var child_roots: List[Int] = []
       for child in children {
-        let compiled = compile_pred_node(flat_nodes, child, current)
+        let compiled = compile_pred_node(flat_nodes, child, current, positive)
         if compiled == null {
           let none: PredResult? = null
           return none
@@ -2574,30 +2758,110 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild)
         current = done.build
         child_roots += [done.root]
       }
-      if child_roots.len() == 1 {
-        let out: PredResult? = PredResult(build: current, root: child_roots[0])
+      var kept: List[Int] = []
+      var unknown_root = -1
+      var unknown_present = false
+      var nonconstant_present = false
+      for root in child_roots {
+        let constant = predicate_constant(current.nodes, current.steps, root)
+        if constant == null {
+          nonconstant_present = true
+          kept += [root]
+        } else {
+          let code = constant ?? 0
+          if is_and {
+            if code == 0 {
+              let always_false = constant_predicate(current, 0)
+              let out: PredResult? = always_false
+              return out
+            }
+            if code == 2 {
+              unknown_present = true
+              unknown_root = root
+              kept += [root]
+            }
+          } else {
+            if code == 1 {
+              let always_true = PredResult(build: current, root: root)
+              let out: PredResult? = always_true
+              return out
+            }
+            if code == 2 {
+              unknown_present = true
+              unknown_root = root
+              kept += [root]
+            }
+          }
+        }
+      }
+      if kept.len() == 0 {
+        let all_true = constant_predicate(current, if is_and { 1 } else { 0 })
+        let out: PredResult? = all_true
         return out
       }
+      if unknown_present and !nonconstant_present {
+        let unknown_only = PredResult(build: current, root: unknown_root)
+        let out: PredResult? = unknown_only
+        return out
+      }
+      if positive and unknown_present {
+        if is_and {
+          let never_true = constant_predicate(current, 0)
+          let out: PredResult? = never_true
+          return out
+        }
+        var filtered: List[Int] = []
+        for root in kept {
+          if predicate_constant(current.nodes, current.steps, root) == null { filtered += [root] }
+        }
+        kept = filtered
+      }
+      if kept.len() == 1 {
+        let out: PredResult? = PredResult(build: current, root: kept[0])
+        return out
+      }
+      if positive and is_and {
+        if and_chain_contradiction(current.nodes, current.steps, current.metas, kept) {
+          let never_true = constant_predicate(current, 0)
+          let out: PredResult? = never_true
+          return out
+        }
+      }
       let node_index = current.nodes.len()
-      let node = if is_and { PredAnd(child_roots) } else { PredOr(child_roots) }
+      let node = if is_and { PredAnd(kept) } else { PredOr(kept) }
       let next = PredBuild(nodes: current.nodes + [node], steps: current.steps, metas: current.metas)
       let out: PredResult? = PredResult(build: next, root: node_index)
       out
     },
     FUnaryOp(ast.LogicalNot, child) => {
-      let compiled = compile_pred_node(flat_nodes, child, build)
+      let compiled = compile_pred_node(flat_nodes, child, build, !positive)
       if compiled == null {
         let none: PredResult? = null
         return none
       }
       let done = compiled
+      let child_constant = predicate_constant(done.build.nodes, done.build.steps, done.root)
+      if child_constant != null {
+        let code = child_constant ?? 0
+        let flipped = if code == 1 { 0 } else if code == 0 { 1 } else { 2 }
+        match done.build.nodes[done.root] {
+          PredAtom(step_index) => {
+            let old = done.build.steps[step_index]
+            let patched = FilterStep(kind: 9, col: 0, op: flipped, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, target: 0, ivals: [], rvals: [], negated: false)
+            let next = PredBuild(nodes: done.build.nodes, steps: done.build.steps[..step_index] + [patched] + done.build.steps[step_index + 1..], metas: done.build.metas)
+            let out: PredResult? = PredResult(build: next, root: done.root)
+            return out
+          },
+          else => {},
+        }
+      }
       let node_index = done.build.nodes.len()
       let next = PredBuild(nodes: done.build.nodes + [PredNot(done.root)], steps: done.build.steps, metas: done.build.metas)
       let out: PredResult? = PredResult(build: next, root: node_index)
       out
     },
-    FBoolOfNode(child) => compile_pred_node(flat_nodes, child, build),
-    FCollateNode(child) => compile_pred_node(flat_nodes, child, build),
+    FBoolOfNode(child) => compile_pred_node(flat_nodes, child, build, positive),
+    FCollateNode(child) => compile_pred_node(flat_nodes, child, build, positive),
     else => {
       let before = build.steps.len()
       let atom_build = compile_filter_node(FilterBuild(steps: build.steps, metas: build.metas, ok: true), flat_nodes, index)
@@ -2616,7 +2880,7 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild)
 ## Compiles a filter expression into atom steps and a predicate tree, or null when it uses shapes outside the fast subset.
 export pure compile_filter(expr: FExpr) -> FilterProgram? {
   let flat = flatten(expr)
-  let built = compile_pred_node(flat.nodes, flat.root, PredBuild(nodes: [], steps: [], metas: []))
+  let built = compile_pred_node(flat.nodes, flat.root, PredBuild(nodes: [], steps: [], metas: []), true)
   if built == null {
     let none: FilterProgram? = null
     return none
@@ -2624,6 +2888,12 @@ export pure compile_filter(expr: FExpr) -> FilterProgram? {
   let done = built
   let program: FilterProgram? = FilterProgram(steps: done.build.steps, metas: done.build.metas, nodes: done.build.nodes, root: done.root)
   program
+}
+
+## Returns 1 when the program is true for every row, 0 when it is never true (false or unknown), 2 when it is always unknown, or null when it depends on the row.
+export pure filter_program_constant(program: FilterProgram) -> Int? {
+  if program.root < 0 or program.root >= program.nodes.len() { return null }
+  predicate_constant(program.nodes, program.steps, program.root)
 }
 
 ## One-step filter program specialization for the common column comparison shapes.
