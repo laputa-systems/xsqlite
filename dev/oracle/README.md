@@ -15,7 +15,7 @@
 | Adapter binary | `.work/oracle/adapter` |
 | Adapter source | `dev/oracle/adapter.c` |
 | Build receipt, not tracked | `.work/oracle/receipt.json` |
-| Comparison interpreter | `.work/tools/xsh` of the primary checkout, or `XSH_BIN` (pinned `xsh 0.0.1`, revision `aefac4c66738423eabc7269fb7cf824be13aa592`) |
+| Comparison interpreter | `.work/tools/xsh` of the primary checkout, or `XSH_BIN` (pinned `xsh 0.0.1`, revision `6295f37e0ed6d17da6d363f754dddce91cdae9e1`) |
 
 ## Build
 
