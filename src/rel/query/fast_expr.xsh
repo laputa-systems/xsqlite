@@ -3238,6 +3238,18 @@ pure filter_in_list_truth(subject: value.Value, items: List[value.Value], negate
   }
 }
 
+pure int_real_order(integer: Int, real_value: Float) -> Int {
+  if real_value < -9223372036854775808.0 { return 1 }
+  if real_value >= 9223372036854775808.0 { return -1 }
+  let truncated = number.real_to_integer(real_value)
+  if integer < truncated { return -1 }
+  if integer > truncated { return 1 }
+  let as_real = integer.float()
+  if as_real < real_value { return -1 }
+  if as_real > real_value { return 1 }
+  0
+}
+
 pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) -> Int {
   let kind = step.kind
   if kind == 0 {
@@ -3250,7 +3262,13 @@ pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) 
         if holds { 1 } else { 0 }
       },
       value.SqlNull => 2,
-      value.SqlReal(lr) => if number.real_is_nan(lr) { 2 } else { truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))) },
+      value.SqlReal(lr) => {
+        if number.real_is_nan(lr) { 2 } else {
+          let order = 0 - int_real_order(ival, lr)
+          let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+          if holds { 1 } else { 0 }
+        }
+      },
       else => truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))),
     }
     return truth
@@ -3262,6 +3280,11 @@ pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) 
     let truth = match left {
       value.SqlReal(lr) => {
         if number.real_is_nan(lr) { 2 } else { let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }; if holds { 1 } else { 0 } }
+      },
+      value.SqlInt(li) => {
+        let order = int_real_order(li, rval)
+        let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+        if holds { 1 } else { 0 }
       },
       value.SqlNull => 2,
       else => truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlReal(rval))),
@@ -3369,9 +3392,98 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
     PredAnd(children) => {
       var saw_unknown = false
       for child in children {
+        let child_node = program.nodes[child]
         var truth = 0
-        match program.nodes[child] {
-          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+        match child_node {
+          PredAtom(step_index) => {
+            let step = program.steps[step_index]
+            let meta = program.metas[step_index]
+            let kind = step.kind
+            if kind == 0 {
+              let left = row[step.col]
+              let ival = step.ival
+              let code = step.op
+              match left {
+                value.SqlInt(li) => {
+                  let holds = if code == 0 { li < ival } else if code == 1 { li <= ival } else if code == 2 { li > ival } else if code == 3 { li >= ival } else if code == 4 { li != ival } else { li == ival }
+                  truth = if holds { 1 } else { 0 }
+                },
+                value.SqlNull => { truth = 2 },
+                value.SqlReal(lr) => {
+                  if number.real_is_nan(lr) { truth = 2 } else {
+                    let order = 0 - int_real_order(ival, lr)
+                    let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+                    truth = if holds { 1 } else { 0 }
+                  }
+                },
+                else => { truth = truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))) },
+              }
+            } else if kind == 1 {
+              let left = row[step.col]
+              let rval = step.rval
+              let code = step.op
+              match left {
+                value.SqlReal(lr) => {
+                  if number.real_is_nan(lr) { truth = 2 } else {
+                    let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }
+                    truth = if holds { 1 } else { 0 }
+                  }
+                },
+                value.SqlInt(li) => {
+                  let order = int_real_order(li, rval)
+                  let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+                  truth = if holds { 1 } else { 0 }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlReal(rval))) },
+              }
+            } else if kind == 2 {
+              let item = row[step.col]
+              let isnull = match item {
+                value.SqlNull => true,
+                value.SqlReal(real_value) => number.real_is_nan(real_value),
+                else => false,
+              }
+              let answer = if step.negated { !isnull } else { isnull }
+              truth = if answer { 1 } else { 0 }
+            } else if kind == 5 {
+              let left = row[step.col]
+              let ivals = step.ivals
+              match left {
+                value.SqlInt(si) => {
+                  var matched = false
+                  for item in ivals {
+                    if item == si { matched = true; break }
+                  }
+                  var base = if matched { 1 } else { 0 }
+                  if step.negated { base = if base == 1 { 0 } else { 1 } }
+                  truth = base
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)) },
+              }
+            } else if kind == 6 {
+              let left = row[step.col]
+              let rvals = step.rvals
+              match left {
+                value.SqlReal(sr) => {
+                  if number.real_is_nan(sr) { truth = 2 } else {
+                    var matched = false
+                    for item in rvals {
+                      if item == sr { matched = true; break }
+                    }
+                    var base = if matched { 1 } else { 0 }
+                    if step.negated { base = if base == 1 { 0 } else { 1 } }
+                    truth = base
+                  }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)) },
+              }
+            } else {
+              truth = eval_atom_code(step, meta, row)
+            }
+          },
           else => { truth = eval_predicate_code(program, child, row) },
         }
         if truth == 0 { return 0 }
@@ -3383,9 +3495,98 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
     PredOr(children) => {
       var saw_unknown = false
       for child in children {
+        let child_node = program.nodes[child]
         var truth = 0
-        match program.nodes[child] {
-          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
+        match child_node {
+          PredAtom(step_index) => {
+            let step = program.steps[step_index]
+            let meta = program.metas[step_index]
+            let kind = step.kind
+            if kind == 0 {
+              let left = row[step.col]
+              let ival = step.ival
+              let code = step.op
+              match left {
+                value.SqlInt(li) => {
+                  let holds = if code == 0 { li < ival } else if code == 1 { li <= ival } else if code == 2 { li > ival } else if code == 3 { li >= ival } else if code == 4 { li != ival } else { li == ival }
+                  truth = if holds { 1 } else { 0 }
+                },
+                value.SqlNull => { truth = 2 },
+                value.SqlReal(lr) => {
+                  if number.real_is_nan(lr) { truth = 2 } else {
+                    let order = 0 - int_real_order(ival, lr)
+                    let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+                    truth = if holds { 1 } else { 0 }
+                  }
+                },
+                else => { truth = truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlInt(ival))) },
+              }
+            } else if kind == 1 {
+              let left = row[step.col]
+              let rval = step.rval
+              let code = step.op
+              match left {
+                value.SqlReal(lr) => {
+                  if number.real_is_nan(lr) { truth = 2 } else {
+                    let holds = if code == 0 { lr < rval } else if code == 1 { lr <= rval } else if code == 2 { lr > rval } else if code == 3 { lr >= rval } else if code == 4 { lr != rval } else { lr == rval }
+                    truth = if holds { 1 } else { 0 }
+                  }
+                },
+                value.SqlInt(li) => {
+                  let order = int_real_order(li, rval)
+                  let holds = if code == 0 { order < 0 } else if code == 1 { order <= 0 } else if code == 2 { order > 0 } else if code == 3 { order >= 0 } else if code == 4 { order != 0 } else { order == 0 }
+                  truth = if holds { 1 } else { 0 }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(compare_column_literal(op_from_code(code), meta.affinity, meta.collation, left, value.SqlReal(rval))) },
+              }
+            } else if kind == 2 {
+              let item = row[step.col]
+              let isnull = match item {
+                value.SqlNull => true,
+                value.SqlReal(real_value) => number.real_is_nan(real_value),
+                else => false,
+              }
+              let answer = if step.negated { !isnull } else { isnull }
+              truth = if answer { 1 } else { 0 }
+            } else if kind == 5 {
+              let left = row[step.col]
+              let ivals = step.ivals
+              match left {
+                value.SqlInt(si) => {
+                  var matched = false
+                  for item in ivals {
+                    if item == si { matched = true; break }
+                  }
+                  var base = if matched { 1 } else { 0 }
+                  if step.negated { base = if base == 1 { 0 } else { 1 } }
+                  truth = base
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)) },
+              }
+            } else if kind == 6 {
+              let left = row[step.col]
+              let rvals = step.rvals
+              match left {
+                value.SqlReal(sr) => {
+                  if number.real_is_nan(sr) { truth = 2 } else {
+                    var matched = false
+                    for item in rvals {
+                      if item == sr { matched = true; break }
+                    }
+                    var base = if matched { 1 } else { 0 }
+                    if step.negated { base = if base == 1 { 0 } else { 1 } }
+                    truth = base
+                  }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(filter_in_list_truth(left, meta.values, step.negated, meta.affinity, meta.collation)) },
+              }
+            } else {
+              truth = eval_atom_code(step, meta, row)
+            }
+          },
           else => { truth = eval_predicate_code(program, child, row) },
         }
         if truth == 1 { return 1 }
@@ -3399,45 +3600,7 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
 
 ## Evaluates a compiled filter program over one already-split source row to SQLite three-valued truth.
 export pure eval_filter_program(program: FilterProgram, row: List[value.Value]) -> value.Truth {
-  let root_node = program.nodes[program.root]
-  match root_node {
-    PredAtom(step_index) => {
-      return truth_from_code(eval_atom_code(program.steps[step_index], program.metas[step_index], row))
-    },
-    PredOr(children) => {
-      var saw_unknown = false
-      for child in children {
-        let child_node = program.nodes[child]
-        var truth = 0
-        match child_node {
-          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
-          else => { truth = eval_predicate_code(program, child, row) },
-        }
-        if truth == 1 { return value.IsTrue }
-        if truth == 2 { saw_unknown = true }
-      }
-      if saw_unknown { return value.IsUnknown }
-      return value.IsFalse
-    },
-    PredAnd(children) => {
-      var saw_unknown = false
-      for child in children {
-        let child_node = program.nodes[child]
-        var truth = 0
-        match child_node {
-          PredAtom(step_index) => { truth = eval_atom_code(program.steps[step_index], program.metas[step_index], row) },
-          else => { truth = eval_predicate_code(program, child, row) },
-        }
-        if truth == 0 { return value.IsFalse }
-        if truth == 2 { saw_unknown = true }
-      }
-      if saw_unknown { return value.IsUnknown }
-      return value.IsTrue
-    },
-    PredNot(_) => {
-      return truth_from_code(eval_predicate_code(program, program.root, row))
-    },
-  }
+  truth_from_code(eval_predicate_code(program, program.root, row))
 }
 
 pure between_fallback(meta: FilterMeta, subject: value.Value, low: value.Value, high: value.Value, negated: Bool) -> value.Truth {
