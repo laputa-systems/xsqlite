@@ -5869,9 +5869,41 @@ proc evaluate_expr_scalar(expr: ast.Expr, environment: relation.Env, runtime: So
   Ok(evaluated.fields[0].value)
 }
 
-pure membership_bindings(subqueries: List[SubqueryEntry]) -> List[fast_expr.InMembership?] {
-  var out: List[fast_expr.InMembership?] = []
-  for entry in subqueries { out += [entry.membership] }
+pure scalar_value_of(entry: SubqueryEntry) -> fast_expr.ScalarValue? {
+  match entry.body {
+    Precompute(ok, stored_rows, _) => {
+      if !ok { return null }
+      if entry.columns.len() != 1 { return null }
+      var item = value.SqlNull
+      if stored_rows.len() > 0 and stored_rows[0].len() > 0 { item = stored_rows[0][0] }
+      let out: fast_expr.ScalarValue? = fast_expr.ScalarValue(value: item, affinity: entry.columns[0].affinity)
+      out
+    },
+    Live(_) => null,
+    CorrelatedTable(_) => null,
+  }
+}
+
+pure subquery_bindings(subqueries: List[SubqueryEntry]) -> List[fast_expr.SubqueryBinding?] {
+  var out: List[fast_expr.SubqueryBinding?] = []
+  for entry in subqueries {
+    let membership = entry.membership
+    if membership != null {
+      let m = membership ?? fast_expr.InMembership(affinity: value.NoAffinity, collation: value.Binary, column_affinity: value.NoAffinity, column_collation: value.Binary, keys: {}, has_null: false, row_count: 0)
+      let binding: fast_expr.SubqueryBinding? = fast_expr.BindingIn(m)
+      out += [binding]
+    } else {
+      let scalar = scalar_value_of(entry)
+      if scalar != null {
+        let sv = scalar ?? fast_expr.ScalarValue(value: value.SqlNull, affinity: value.NoAffinity)
+        let binding: fast_expr.SubqueryBinding? = fast_expr.BindingScalar(sv)
+        out += [binding]
+      } else {
+        let missing: fast_expr.SubqueryBinding? = null
+        out += [missing]
+      }
+    }
+  }
   out
 }
 
@@ -7428,11 +7460,11 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
         }
         var on_fast: fast_expr.FExpr? = null
         if plan.on != null {
-          on_fast = fast_expr.compile(plan.on ?? ast.Literal(value.SqlNull), plan.on_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+          on_fast = fast_expr.compile(plan.on ?? ast.Literal(value.SqlNull), plan.on_env.scopes + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
         }
         var using_fast: fast_expr.FExpr? = null
         if plan.using_expr != null {
-          using_fast = fast_expr.compile(plan.using_expr ?? ast.Literal(value.SqlNull), [plan.using_scope] + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+          using_fast = fast_expr.compile(plan.using_expr ?? ast.Literal(value.SqlNull), [plan.using_scope] + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
         }
         if is_right or is_full {
           var right_rows: List[List[value.Value]] = []
@@ -7645,7 +7677,7 @@ stream source_plan_rows(sp: SourcePlan, runtime: SourceRuntime, outer_scopes: Li
             buckets_all[rev] = buckets
           }
           if step.on != null {
-            on_all[rev] = fast_expr.compile(step.on ?? ast.Literal(value.SqlNull), step.on_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+            on_all[rev] = fast_expr.compile(step.on ?? ast.Literal(value.SqlNull), step.on_env.scopes + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
           }
           rev -= 1
         }
@@ -7741,7 +7773,7 @@ proc fast_filter_expr(plan: QueryPlan, runtime: SourceRuntime) -> fast_expr.FExp
     let none: fast_expr.FExpr? = null
     return none
   }
-  fast_expr.compile(filter_opt ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+  fast_expr.compile(filter_opt ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
 }
 
 proc project_row(row: List[value.Value], plan: QueryPlan, runtime: SourceRuntime, items: List[ProjItem], fast_opt: fast_expr.FExpr?, outer_empty: Bool, has_group_key: Bool, has_generic: Bool, has_fast_proj: Bool) -> Result[List[value.Value], failure.DbError] {
@@ -8234,7 +8266,7 @@ stream fused_ordered_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[Lis
   var filter_prog: fast_expr.FilterProgram? = null
   var filter_ok = plan.filter == null
   if plan.filter != null {
-    let compiled = fast_expr.compile(plan.filter ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+    let compiled = fast_expr.compile(plan.filter ?? ast.Literal(value.SqlNull), plan.source_env.scopes + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
     if compiled != null {
       let prog_opt = fast_expr.compile_filter(compiled ?? fast_expr.FLiteral(value.SqlNull))
       if prog_opt != null {
@@ -8386,7 +8418,7 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
     }
   } else {
     let filter_expr = plan.filter ?? ast.Literal(value.SqlNull)
-    let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes, membership_bindings(runtime.subqueries))
+    let compiled = fast_expr.compile(filter_expr, plan.source_env.scopes + runtime.outer_scopes, subquery_bindings(runtime.subqueries))
     if compiled != null {
       if runtime.outer_rows.len() == 0 and runtime.outer_scopes.len() == 0 and plan.source_env.identity and plan.source_env.scopes.len() == 1 {
         let filter_base = compiled ?? fast_expr.FLiteral(value.SqlNull)
@@ -8475,7 +8507,7 @@ pure compile_proj(plan: QueryPlan, runtime: SourceRuntime) -> List[ProjItem] {
         if direct >= 0 {
           items += [ProjColumn(direct)]
         } else {
-          let compiled = fast_expr.compile(expr, scopes, membership_bindings(runtime.subqueries))
+          let compiled = fast_expr.compile(expr, scopes, subquery_bindings(runtime.subqueries))
           if compiled != null {
             items += [ProjFast(compiled)]
           } else {
@@ -8604,7 +8636,7 @@ pure compile_keys(plan: QueryPlan, runtime: SourceRuntime) -> List[KeyItem] {
     match key.source {
       OrderOutput(index) => keys += [KeyOut(index)],
       OrderExpression(expr) => {
-        let compiled = fast_expr.compile(expr, scopes, membership_bindings(runtime.subqueries))
+        let compiled = fast_expr.compile(expr, scopes, subquery_bindings(runtime.subqueries))
         if compiled != null {
           keys += [KeyFast(compiled)]
         } else {
@@ -9424,7 +9456,7 @@ proc build_fast_aggregates(plan: grouping.GroupPlan, shape: grouping.EnvShape, r
       if ap.args.len() == 0 {
         out += [FastAggregate(kind: FastAggCount, name: ap.call.name, arity: 0, arg: null, collation: value.Binary, is_max: false)]
       } else if ap.args.len() == 1 {
-        let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+        let compiled = fast_expr.compile(ap.args[0], scopes, subquery_bindings(runtime.subqueries))
         if compiled == null {
           let none: List[FastAggregate]? = null
           return Ok(none)
@@ -9440,7 +9472,7 @@ proc build_fast_aggregates(plan: grouping.GroupPlan, shape: grouping.EnvShape, r
         let none: List[FastAggregate]? = null
         return Ok(none)
       }
-      let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+      let compiled = fast_expr.compile(ap.args[0], scopes, subquery_bindings(runtime.subqueries))
       if compiled == null {
         let none: List[FastAggregate]? = null
         return Ok(none)
@@ -9452,7 +9484,7 @@ proc build_fast_aggregates(plan: grouping.GroupPlan, shape: grouping.EnvShape, r
         let none: List[FastAggregate]? = null
         return Ok(none)
       }
-      let compiled = fast_expr.compile(ap.args[0], scopes, membership_bindings(runtime.subqueries))
+      let compiled = fast_expr.compile(ap.args[0], scopes, subquery_bindings(runtime.subqueries))
       if compiled == null {
         let none: List[FastAggregate]? = null
         return Ok(none)
