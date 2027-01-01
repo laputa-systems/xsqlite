@@ -18,7 +18,7 @@ if [ -z "${XSHT:-}" ]; then
     XSHT=$ROOT/../../tools/xsht
   fi
 fi
-REV=aefac4c66738423eabc7269fb7cf824be13aa592
+REV=6295f37e0ed6d17da6d363f754dddce91cdae9e1
 SCRATCH=.work/tmp/probes
 LOG=$SCRATCH/check.log
 
@@ -121,6 +121,7 @@ for probe in \
   dev/probes/language_probe.xsh \
   dev/probes/mods/main.xsh \
   dev/probes/cancellation_probe.xsh \
+  dev/probes/repro/repro_fsync_fd.xsh \
   dev/probes/capability_probe.xsh
 do
   run_one "$probe"
@@ -131,8 +132,6 @@ expect_check_failure dev/probes/helpers/restricted_effect.xsh \
 
 expect_check_failure dev/probes/repro/repro_lock_range.xsh \
   'unknown module API `unix.lock_range`'
-expect_check_failure dev/probes/repro/repro_fsync_fd.xsh \
-  'unknown module API `unix.fsync_fd`'
 expect_check_failure dev/probes/repro/repro_ftruncate_fd.xsh \
   'unknown module API `unix.ftruncate_fd`'
 expect_check_failure dev/probes/repro/repro_pread_pwrite.xsh \

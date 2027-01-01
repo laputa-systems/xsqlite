@@ -1,6 +1,6 @@
 # Pinned XSH toolchain probes
 
-Evidence for what the pinned XSH pair (`release-aefac4c66738423eabc7269fb7cf824be13aa592`) can and cannot
+Evidence for what the pinned XSH pair (`release-6295f37e0ed6d17da6d363f754dddce91cdae9e1`) can and cannot
 provide as the base for a database engine written purely in XSH. No probe uses or executes XSH's standard
 `sqlite` module; SQLite, Python fcntl, and the host OS are reference/oracle tools only.
 
@@ -73,6 +73,8 @@ Python 3.12.13); Linux amd64 musl has not been run. `python3` with `fcntl` is re
 Each reproducer below is checked by `run.sh` and must exit 2 with the recorded diagnostic.
 
 Revision `375bafb2724aec366a0239b931fe727b291d627f` closed the open-handle and byte-range lock gaps through the `FsFile` primitive (`fs.open_file`; positioned `read_at`/`write_at`, `size`, `identity`, `resize`, `sync`/`sync_data`, `close`) and OFD range locks (`fs.set_range`, `fs.range_blocked`), proved by `handle_probe.xsh`. The `unix.*` reproducers (`repro_lock_range.xsh`, `repro_fsync_fd.xsh`, `repro_ftruncate_fd.xsh`, `repro_pread_pwrite.xsh`, `repro_open_fd_create.xsh`) stay checked by `run.sh` only to record that those legacy `unix.*` names are not the API; the capability is no longer missing.
+
+Revision `6295f37e0ed6d17da6d363f754dddce91cdae9e1` adds descriptor-level `unix.read_at_fd`, `unix.write_at_fd`, `unix.fsync_fd` and `unix.sync_disk_cache_fd` (xsh merge `b17b638b9`, "feat(unix): positioned fd I/O and guarded disk-cache flush"), so `repro_fsync_fd.xsh` is a passing probe at this pin; the `unix.lock_range`, `unix.ftruncate_fd`, `unix.pread_fd`/`unix.pwrite_fd` and `unix.open_fd(create:)` reproducers still only record that those legacy `unix.*` names are not the API.
 
 Revision `aefac4c66738423eabc7269fb7cf824be13aa592` (xsh PR #1637, merge `67d6607956ab44506c1e40b17725f467580d3247`) closes the mmap/shared memory gap through the generic scoped mapping primitive `fs.map_shared(file, length)` returning an opaque `SharedMap` with `length`, `read_at`, `write_at`, `load_u32`, `store_u32`, `fence` and `close`, byte and word ranges checked against the mapped length, aligned 4-byte atomic words with `fs.MemoryOrder` (`Relaxed`, `Acquire`, `Release`, `AcqRel`, `SeqCst`), and in-process truncation refused below a live mapping; `shm_map_probe.xsh` proves the surface and refusals. A process that truncates the file below the mapped length can still cause `SIGBUS`; the caller must serialize truncation (see `dev/shm/README.md`), and `repro_mmap_shm.xsh` stays only as a record that the legacy `unix.mmap_file` name is not the API.
 
