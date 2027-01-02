@@ -525,10 +525,13 @@ pure parse_word_primary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr]
   } else if word == "current_date" or word == "current_time" or word == "current_timestamp" {
     let call = ast.FunctionCall(name: tok.text, distinct: false, star: false, args: [], order_by: [], filter: null, over: null)
     Ok(Step(pos: pos + 1, value: ast.Function(call)))
-  } else if token.is_reserved_keyword(tok.text) {
+  } else if token.is_reserved_folded(word) {
     Err(fail_at(tok))
   } else if is_op(peek(ctx, pos + 1), "(") {
     parse_function_call(ctx, tok.text, pos + 1, depth)
+  } else if !is_op(peek(ctx, pos + 1), ".") {
+    let reference = ast.ColumnRef(schema: null, table: null, name: tok.text, double_quoted: false)
+    Ok(Step(pos: pos + 1, value: ast.Column(reference)))
   } else {
     parse_column_ref(ctx, pos)
   }
@@ -697,7 +700,10 @@ pure parse_pattern(ctx: Ctx, subject: ast.Expr, negated: Bool, op: ast.PatternOp
 
 pure parse_unary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failure.DbError] {
   let tok = peek(ctx, pos)
-  if is_op(tok, "-") {
+  match tok.kind {
+    token.Op => {
+    let text = tok.text
+    if text == "-" {
     let next = peek(ctx, pos + 1)
     let min_int_value = -9223372036854775807 - 1
     let hex_min = match next.kind {
@@ -712,17 +718,23 @@ pure parse_unary(ctx: Ctx, pos: Int, depth: Int) -> Result[Step[ast.Expr], failu
       let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_UNARY)?
       Ok(Step(pos: operand.pos, value: ast.Unary(ast.Negate, operand.value)))
     }
-  } else if is_op(tok, "+") {
-    let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_UNARY)?
-    Ok(Step(pos: operand.pos, value: ast.Unary(ast.Identity, operand.value)))
-  } else if is_op(tok, "~") {
-    let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_UNARY)?
-    Ok(Step(pos: operand.pos, value: ast.Unary(ast.BitNot, operand.value)))
-  } else if is_word(tok, "not") {
-    let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_NOT)?
-    Ok(Step(pos: operand.pos, value: ast.Unary(ast.LogicalNot, operand.value)))
-  } else {
-    parse_primary(ctx, pos, depth)
+    } else if text == "+" {
+      let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_UNARY)?
+      Ok(Step(pos: operand.pos, value: ast.Unary(ast.Identity, operand.value)))
+    } else if text == "~" {
+      let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_UNARY)?
+      Ok(Step(pos: operand.pos, value: ast.Unary(ast.BitNot, operand.value)))
+    } else {
+      parse_primary(ctx, pos, depth)
+    }
+    },
+    token.Word => if token.is_keyword(tok, "not") {
+      let operand = parse_expr_prec(ctx, pos + 1, depth + 1, PREC_NOT)?
+      Ok(Step(pos: operand.pos, value: ast.Unary(ast.LogicalNot, operand.value)))
+    } else {
+      parse_primary(ctx, pos, depth)
+    },
+    else => parse_primary(ctx, pos, depth),
   }
 }
 

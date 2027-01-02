@@ -57,26 +57,17 @@ pure is_digit(b: Int) -> Bool {
   b >= 48 and b <= 57
 }
 
-pure is_space(b: Int) -> Bool {
-  b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13
-}
 
 pure ascii_fold(text: Str) -> Str {
+  let lowered = text.lower()
+  if lowered == text { return text }
   var i = 0
   let n = text.byte_len()
-  var ascii = true
   while i < n {
-    let b = text.byte_at(i) ?? 0
-    if b >= 128 {
-      ascii = false
-    }
+    if (text.byte_at(i) ?? 0) >= 128 { return text }
     i = i + 1
   }
-  if ascii {
-    text.lower()
-  } else {
-    text
-  }
+  lowered
 }
 
 ## Folds ASCII letters of a keyword spelling to lower case.
@@ -84,9 +75,15 @@ export pure fold(text: Str) -> Str {
   ascii_fold(text)
 }
 
+## Reports whether a folded bare word cannot be used as an identifier.
+export pure is_reserved_folded(folded: Str) -> Bool {
+  if folded.byte_len() > 13 { return false }
+  folded in RESERVED
+}
+
 ## Reports whether a bare word cannot be used as an identifier.
 export pure is_reserved_keyword(word: Str) -> Bool {
-  ascii_fold(word) in RESERVED
+  is_reserved_folded(ascii_fold(word))
 }
 
 ## Reports whether a token is a bare word equal to a keyword.
@@ -170,7 +167,7 @@ pure scan_quoted(text: Str, start: Int, quote: Int, marker: Str) -> Tok {
   }
 }
 
-type DigitRun = {pos: Int, count: Int, bad: Bool}
+type DigitRun = {pos: Int, count: Int, bad: Bool, us: Bool, value: Int, fits: Bool}
 
 pure is_hex_digit(b: Int) -> Bool {
   (b >= 48 and b <= 57) or (b >= 65 and b <= 70) or (b >= 97 and b <= 102)
@@ -186,32 +183,36 @@ pure hex_val(b: Int) -> Int {
   }
 }
 
-pure digit_of(b: Int, hex: Bool) -> Bool {
-  if hex {
-    is_hex_digit(b)
-  } else {
-    is_digit(b)
-  }
-}
-
-pure scan_digit_run(text: Str, from: Int, hex: Bool) -> DigitRun {
+pure scan_digit_run(text: Str, from: Int) -> DigitRun {
   let n = text.byte_len()
   var i = from
   var count = 0
   var bad = false
+  var us = false
   var prev_digit = false
   var go = true
+  var value = 0
+  var fits = true
   while i < n and go {
     let b = text.byte_at(i) ?? 0
-    if digit_of(b, hex) {
+    if b >= 48 and b <= 57 {
       count = count + 1
+      if fits {
+        if count <= 15 {
+          value = value * 10 + (b - 48)
+        } else {
+          fits = false
+        }
+      }
       prev_digit = true
       i = i + 1
     } else if b == 95 {
+      us = true
       if !prev_digit {
         bad = true
       }
-      if !digit_of(text.byte_at(i + 1) ?? 0, hex) {
+      let next_b = text.byte_at(i + 1) ?? 0
+      if next_b < 48 or next_b > 57 {
         bad = true
       }
       prev_digit = false
@@ -220,18 +221,18 @@ pure scan_digit_run(text: Str, from: Int, hex: Bool) -> DigitRun {
       go = false
     }
   }
-  DigitRun(pos: i, count:, bad:)
+  DigitRun(pos: i, count:, bad:, us:, value:, fits:)
 }
 
 pure extend_ident(text: Str, from: Int) -> Int {
   let n = text.byte_len()
   var i = from
-  var go = true
-  while i < n and go {
-    if is_ident_char(text.byte_at(i) ?? 0) {
+  while i < n {
+    let b = text.byte_at(i) ?? 0
+    if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or (b >= 48 and b <= 57) or b == 36 or b >= 128 {
       i = i + 1
     } else {
-      go = false
+      break
     }
   }
   i
@@ -326,23 +327,26 @@ pure scan_decimal(text: Str, start: Int) -> Tok {
   var bad = false
   var has_dot = false
   var has_exp = false
+  var has_us = false
   if (text.byte_at(i) ?? 0) == 46 {
     has_dot = true
     i = i + 1
   }
-  let first = scan_digit_run(text, i, false)
+  let first = scan_digit_run(text, i)
   i = first.pos
   if first.bad {
     bad = true
   }
+  if first.us { has_us = true }
   if !has_dot and i < n and (text.byte_at(i) ?? 0) == 46 {
     has_dot = true
     i = i + 1
-    let frac = scan_digit_run(text, i, false)
+    let frac = scan_digit_run(text, i)
     i = frac.pos
     if frac.bad {
       bad = true
     }
+    if frac.us { has_us = true }
   }
   if i < n and ((text.byte_at(i) ?? 0) == 101 or (text.byte_at(i) ?? 0) == 69) {
     has_exp = true
@@ -353,11 +357,12 @@ pure scan_decimal(text: Str, start: Int) -> Tok {
       i = i + 1
     }
     let exp_start = i
-    let er = scan_digit_run(text, i, false)
+    let er = scan_digit_run(text, i)
     i = er.pos
     if er.bad {
       bad = true
     }
+    if er.us { has_us = true }
     if er.count == 0 {
       bad = true
       if i == exp_start {
@@ -372,18 +377,23 @@ pure scan_decimal(text: Str, start: Int) -> Tok {
   if bad {
     illegal(text, start, i)
   } else {
-    let clean = strip_underscores(slice(text, start, i))
+    let raw = slice(text, start, i)
+    let clean = if has_us { strip_underscores(raw) } else { raw }
     if !has_dot and !has_exp {
+      if !has_us and first.fits and first.count > 0 {
+        Tok(kind: IntLit(first.value), start: start, end: i, text: raw)
+      } else {
       match clean.parse_int() {
-        Ok(v) => Tok(kind: IntLit(v), start: start, end: i, text: slice(text, start, i)),
+        Ok(v) => Tok(kind: IntLit(v), start: start, end: i, text: raw),
         Err(_) => match clean.parse_float() {
-          Ok(f) => Tok(kind: RealLit(f), start: start, end: i, text: slice(text, start, i)),
+          Ok(f) => Tok(kind: RealLit(f), start: start, end: i, text: raw),
           Err(_) => illegal(text, start, i)
         }
       }
+      }
     } else {
       match clean.parse_float() {
-        Ok(f) => Tok(kind: RealLit(f), start: start, end: i, text: slice(text, start, i)),
+        Ok(f) => Tok(kind: RealLit(f), start: start, end: i, text: raw),
         Err(_) => illegal(text, start, i)
       }
     }
@@ -433,8 +443,13 @@ pure scan_dollar(text: Str, start: Int) -> Tok {
   let n = text.byte_len()
   var i = start + 1
   let idstart = i
-  while i < n and is_ident_char(text.byte_at(i) ?? 0) {
-    i = i + 1
+  while i < n {
+    let cb = text.byte_at(i) ?? 0
+    if (cb >= 65 and cb <= 90) or (cb >= 97 and cb <= 122) or cb == 95 or (cb >= 48 and cb <= 57) or cb == 36 or cb >= 128 {
+      i = i + 1
+    } else {
+      break
+    }
   }
   if i == idstart {
     illegal(text, start, start + 1)
@@ -508,8 +523,13 @@ pure scan_word(text: Str, start: Int) -> Tok {
     scan_blob(text, start)
   } else {
     var i = start + 1
-    while i < n and is_ident_char(text.byte_at(i) ?? 0) {
-      i = i + 1
+    while i < n {
+      let b = text.byte_at(i) ?? 0
+      if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or (b >= 48 and b <= 57) or b == 36 or b >= 128 {
+        i = i + 1
+      } else {
+        break
+      }
     }
     Tok(kind: Word, start: start, end: i, text: slice(text, start, i))
   }
@@ -522,10 +542,6 @@ pure is_illegal(tok: Tok) -> Bool {
   }
 }
 
-pure next_byte(text: Str, i: Int) -> Int {
-  text.byte_at(i) ?? 0
-}
-
 ## Tokenizes SQL text up to the first lexical error.
 export pure tokenize(text: Str) -> List[Tok] {
   let n = text.byte_len()
@@ -533,21 +549,21 @@ export pure tokenize(text: Str) -> List[Tok] {
   var i = 0
   var done = false
   while i < n and !done {
-    let b = next_byte(text, i)
-    if is_space(b) {
+    let b = text.byte_at(i) ?? 0
+    if b == 32 or b == 9 or b == 10 or b == 11 or b == 12 or b == 13 {
       i = i + 1
-    } else if b == 45 and next_byte(text, i + 1) == 45 {
+    } else if b == 45 and (text.byte_at(i + 1) ?? 0) == 45 {
       i = i + 2
-      while i < n and next_byte(text, i) != 10 and next_byte(text, i) != 13 {
+      while i < n and (text.byte_at(i) ?? 0) != 10 and (text.byte_at(i) ?? 0) != 13 {
         i = i + 1
       }
-    } else if b == 47 and next_byte(text, i + 1) == 42 {
+    } else if b == 47 and (text.byte_at(i + 1) ?? 0) == 42 {
       if i + 2 < n {
         var j = i + 2
         var found = false
         var go = true
         while j + 1 < n and go {
-          if next_byte(text, j) == 42 and next_byte(text, j + 1) == 47 {
+          if (text.byte_at(j) ?? 0) == 42 and (text.byte_at(j + 1) ?? 0) == 47 {
             found = true
             j = j + 2
             go = false
@@ -582,7 +598,7 @@ export pure tokenize(text: Str) -> List[Tok] {
       } else {
         i = tok.end
       }
-    } else if is_digit(b) or (b == 46 and is_digit(next_byte(text, i + 1))) {
+    } else if (b >= 48 and b <= 57) or (b == 46 and (text.byte_at(i + 1) ?? 0) >= 48 and (text.byte_at(i + 1) ?? 0) <= 57) {
       let tok = scan_number(text, i)
       out += [tok]
       if is_illegal(tok) {
@@ -598,7 +614,7 @@ export pure tokenize(text: Str) -> List[Tok] {
       } else {
         i = tok.end
       }
-    } else if is_ident_start(b) {
+    } else if (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95 or b >= 128 {
       let tok = scan_word(text, i)
       out += [tok]
       if is_illegal(tok) {
@@ -607,29 +623,29 @@ export pure tokenize(text: Str) -> List[Tok] {
         i = tok.end
       }
     } else if b == 124 {
-      let width = if next_byte(text, i + 1) == 124 { 2 } else { 1 }
+      let width = if (text.byte_at(i + 1) ?? 0) == 124 { 2 } else { 1 }
       out += [op_tok(text, i, i + width)]
       i = i + width
     } else if b == 45 {
-      let width = if next_byte(text, i + 1) == 62 {
-        if next_byte(text, i + 2) == 62 { 3 } else { 2 }
+      let width = if (text.byte_at(i + 1) ?? 0) == 62 {
+        if (text.byte_at(i + 2) ?? 0) == 62 { 3 } else { 2 }
       } else {
         1
       }
       out += [op_tok(text, i, i + width)]
       i = i + width
     } else if b == 60 {
-      let nb = next_byte(text, i + 1)
+      let nb = (text.byte_at(i + 1) ?? 0)
       let width = if nb == 61 or nb == 62 or nb == 60 { 2 } else { 1 }
       out += [op_tok(text, i, i + width)]
       i = i + width
     } else if b == 62 {
-      let nb = next_byte(text, i + 1)
+      let nb = (text.byte_at(i + 1) ?? 0)
       let width = if nb == 61 or nb == 62 { 2 } else { 1 }
       out += [op_tok(text, i, i + width)]
       i = i + width
     } else if b == 33 {
-      if next_byte(text, i + 1) == 61 {
+      if (text.byte_at(i + 1) ?? 0) == 61 {
         out += [op_tok(text, i, i + 2)]
         i = i + 2
       } else {
@@ -637,7 +653,7 @@ export pure tokenize(text: Str) -> List[Tok] {
         done = true
       }
     } else if b == 61 {
-      let width = if next_byte(text, i + 1) == 61 { 2 } else { 1 }
+      let width = if (text.byte_at(i + 1) ?? 0) == 61 { 2 } else { 1 }
       out += [op_tok(text, i, i + width)]
       i = i + width
     } else if b == 43 or b == 42 or b == 47 or b == 37 or b == 38 or b == 126 or b == 40 or b == 41 or b == 44 or b == 59 or b == 46 {
