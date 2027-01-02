@@ -11,16 +11,24 @@ NAMES=$COMMON/info/private-names
 [ -s "$NAMES" ] || { echo "scope: $NAMES is missing; it lists private names, one extended regular expression per line" >&2; exit 1; }
 TMP=.work/tmp/scope
 mkdir -p "$TMP"
-git show "$BASE:conformance/units.tsv" > "$TMP/units.tsv"
-git show "$BASE:conformance/briefs.md" > "$TMP/briefs.md"
-git show "$BASE:dev/ledger.awk" > "$TMP/ledger.awk"
-OWNS=$(awk -v mode=field -v field=owns -v unit="$UNIT" -v briefs="$TMP/briefs.md" -f "$TMP/ledger.awk" "$TMP/units.tsv")
+case "$UNIT" in XSQL-[0-9]*) ;; *) echo "scope: expected XSQL ticket ID" >&2; exit 1 ;; esac
+case "$UNIT" in *[!A-Z0-9-]*) echo "scope: invalid ticket ID" >&2; exit 1 ;; esac
+git show "$BASE:work/tickets/$UNIT.json" > "$TMP/ticket.json"
 git diff --no-renames --name-only "$BASE...HEAD" > "$TMP/paths"
 [ -s "$TMP/paths" ] || { echo "scope: $UNIT changes nothing" >&2; exit 1; }
-awk -v unit="$UNIT" -v owns="$OWNS" '
-    BEGIN { n = split(owns, path, ",") }
-    { ok = 0; for (i = 1; i <= n; i++) if (index($0, path[i]) == 1) ok = 1; if (!ok) { print "scope: " unit " may not change " $0; bad = 1 } }
-    END { exit bad }' "$TMP/paths" >&2
+python3 - "$UNIT" "$TMP/ticket.json" "$TMP/paths" <<'PYCODE'
+import json, pathlib, sys
+unit, ticket, paths = sys.argv[1:]
+record = json.loads(pathlib.Path(ticket).read_text())
+if record.get("ref") != {"repo": "laputa-systems/xsqlite", "id": unit}:
+    sys.exit("scope: ticket reference mismatch")
+scopes = record.get("scope")
+if not isinstance(scopes, list) or not scopes or any(not isinstance(s, str) or not s or s.startswith("/") or ".." in s.split("/") for s in scopes):
+    sys.exit("scope: invalid ticket scope")
+for path in pathlib.Path(paths).read_text().splitlines():
+    if not any(path == s.rstrip("/") or path.startswith(s.rstrip("/") + "/") for s in scopes):
+        sys.exit(f"scope: {unit} may not change {path}")
+PYCODE
 git log -p --format='%B' "$BASE..HEAD" > "$TMP/log"
 awk '!/^-/' "$TMP/log" > "$TMP/text"
 refuse() {

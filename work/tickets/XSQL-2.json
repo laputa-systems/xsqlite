@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-2"
+  },
+  "title": "Measure the post-C6 performance baseline",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Legacy perf-baseline is locked until correctness qualification is accepted.",
+  "recommendation": "After XSQL-1, pin a qualified pre-optimization revision and measure paired SQLite and xsqlite workloads under equivalent conditions.",
+  "done_when": [
+    "make qualify remains passing and the paired baseline records latency, throughput, memory, IO and code-size measurements as described in docs/hillclimb.md."
+  ],
+  "scope": [
+    "bench",
+    "docs/hillclimb.md"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/xsqlite",
+      "id": "XSQL-1"
+    }
+  ]
+}

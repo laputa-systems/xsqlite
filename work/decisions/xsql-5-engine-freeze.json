@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "id": "XSQL-5/engine-freeze",
+  "repo": "laputa-systems/xsqlite",
+  "question": "May engine work resume to resolve the qualification timeouts?",
+  "kind": "hold",
+  "options": [
+    {
+      "id": "hold",
+      "label": "Keep the engine frozen"
+    },
+    {
+      "id": "authorize",
+      "label": "Authorize engine work on the named timeout classes"
+    }
+  ],
+  "reason": "The handoff explicitly reserves this choice for the owner and freezes the engine.",
+  "risk": "Changing the frozen engine invalidates exact-revision evidence.",
+  "recommendation": "hold",
+  "blocked": [
+    {
+      "repo": "laputa-systems/xsqlite",
+      "id": "XSQL-5"
+    }
+  ],
+  "evidence": [
+    {
+      "ref": "docs/qualification.md:149-158",
+      "revision": "3e1c0c8e8bac0175817bd4cc8f048344056bf769",
+      "status": "ready"
+    }
+  ],
+  "prerequisites": [],
+  "answers": [],
+  "fulfillment": []
+}

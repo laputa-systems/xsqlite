@@ -1,0 +1,22 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-7"
+  },
+  "title": "Resolve deferred foreign key edge cases",
+  "priority": "P1",
+  "state": "open",
+  "problem": "The DML results record two deviations: failed autocommit SQL errors do not clear defer_foreign_keys as SQLite does, and turning defer_foreign_keys off can still report an earlier initially-deferred violation at COMMIT.",
+  "recommendation": "Confirm against SQLite 3.54.1 and fix generally with oracle-backed regressions.",
+  "done_when": [
+    "xsh tests/rel/dml/foreign_key_reference.xsh passes with regression cases for both deviations."
+  ],
+  "scope": [
+    "src/rel/dml",
+    "src/api",
+    "tests/rel/dml"
+  ],
+  "depends_on": []
+}

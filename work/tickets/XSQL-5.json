@@ -1,0 +1,27 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-5"
+  },
+  "title": "Resolve frozen-engine qualification timeouts",
+  "priority": "P1",
+  "state": "open",
+  "problem": "The qualification handoff freezes the engine and says the owner must choose whether to accept the timeouts as final or authorize engine work on slt:select4 and the Linux 1000-row index files.",
+  "recommendation": "Keep the engine frozen pending the owner decision; do not infer approval from previous tractability work.",
+  "done_when": [
+    "If authorized, sh dev/tractability/check.sh passes the affected correctness and corpus-shaped checks; otherwise preserve the nonpassing qualification result."
+  ],
+  "scope": [
+    "src/rel/query",
+    "src/rel/operators",
+    "src/storage/tree",
+    "tests/rel/query",
+    "dev/tractability"
+  ],
+  "depends_on": [],
+  "decision_ids": [
+    "XSQL-5/engine-freeze"
+  ]
+}

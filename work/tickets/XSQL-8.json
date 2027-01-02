@@ -1,0 +1,23 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-8"
+  },
+  "title": "Retire harness outcome classification debt",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The roadmap records message-text matching for unsupported results and text-only closed outcome and disposition sets.",
+  "recommendation": "Use the existing driver error contract for classification and eliminate inconsistent closed text sets without hiding failures.",
+  "done_when": [
+    "make conformance and make controls pass including controls distinguishing unsupported from divergent results."
+  ],
+  "scope": [
+    "dev/conformance",
+    "dev/inventory",
+    "tests/conformance",
+    "tests/controls"
+  ],
+  "depends_on": []
+}
