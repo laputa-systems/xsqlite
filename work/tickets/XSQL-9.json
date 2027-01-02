@@ -1,0 +1,25 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-9"
+  },
+  "title": "Resolve remaining auto-vacuum integrity limitations",
+  "priority": "P2",
+  "state": "open",
+  "problem": "The auto-vacuum result records missing FULL commit-time shrink and native integrity checking of pointer-map contents.",
+  "recommendation": "Check admitted scope and implement the required SQLite-compatible semantics without weakening corruption checks. Keep the engine frozen until the owner permits changes in the relevant scope.",
+  "done_when": [
+    "xsh tests/storage/space_reference.xsh and xsh tests/storage/integrity_reference.xsh pass with SQLite comparisons for the admitted cases."
+  ],
+  "scope": [
+    "src/storage",
+    "src/api",
+    "tests/storage"
+  ],
+  "depends_on": [],
+  "decision_ids": [
+    "XSQL-5/engine-freeze"
+  ]
+}

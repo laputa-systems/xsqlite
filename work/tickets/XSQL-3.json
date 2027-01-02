@@ -1,0 +1,27 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-3"
+  },
+  "title": "Improve performance against the qualified baseline",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Legacy perf-hill is locked until the post-C6 baseline.",
+  "recommendation": "Use evidence-ranked hypotheses with paired trials and preserve correctness.",
+  "done_when": [
+    "make qualify remains passing and the experiments in docs/hillclimb.md have repeatable paired results against XSQL-2."
+  ],
+  "scope": [
+    "bench",
+    "src",
+    "tests"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/xsqlite",
+      "id": "XSQL-2"
+    }
+  ]
+}

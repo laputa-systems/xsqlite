@@ -1,0 +1,24 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-1"
+  },
+  "title": "Qualify the full frozen correctness scope",
+  "priority": "P1",
+  "state": "open",
+  "problem": "Legacy qualify-full was active; the 2026-12-31 handoff says no work is in flight. Frozen engine 4238e31 has complete per-file receipts with 12 timeouts across three hosts and C6 closed. The unit required exact-head qualification, not the historical ratchet.",
+  "recommendation": "Reconcile any reservation before dispatch. Preserve receipts and the frozen denominator; run exact-head qualification on all three native hosts without treating timeouts as passes. Engine speed work remains separately held under XSQL-5.",
+  "done_when": [
+    "make qualify and make qualify-gate pass on the exact integrated revision on macOS arm64 and Linux amd64/arm64 musl with all required cases and packs accounted for; make qualify-check passes its controls."
+  ],
+  "scope": [
+    "dev/qualify",
+    "conformance/receipts",
+    "conformance/qualification.tsv",
+    "docs/qualification.md",
+    "docs/roadmap.md"
+  ],
+  "depends_on": []
+}

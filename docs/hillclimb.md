@@ -1,21 +1,23 @@
 # Working on a unit
 
-Work is split into units. Each unit has a row in `conformance/units.tsv` (dependencies, state, files, check) and a section in `conformance/briefs.md` (what to build). This page is the procedure for one worker on one unit. The coordinator's side is in [coordinating.md](coordinating.md).
+Work is tracked in [typed tickets](../work/tickets/); conformance rows and
+receipts are historical evidence, not a queue. The coordinator's side is in
+[coordinating.md](coordinating.md).
 
 ## Loop
 
-1. `make next` lists units whose dependencies have landed. Take one marked `free`, or the one the coordinator gave you.
-2. `make claim UNIT=<id>` creates `origin/hill/<id>` and a worktree in `.work/wt/<id>`. If it says the unit is claimed, choose another. Work only in that worktree. Before the first commit, run `make setup` there if `.work/tools` is missing.
-3. `make brief UNIT=<id>`. Read the brief, the contracts it uses in `src/contracts`, and one landed module with its tests as a model: `src/storage/tree` with `tests/storage/tree/reference.xsh`.
-4. Write the reference script first and see it fail for the right reason. Then write the smallest code that makes one more case pass. Repeat.
-5. `make unit UNIT=<id>` runs the native tests, the purity audit and the unit's own check. It must pass before every push.
-6. Commit small steps and push to `hill/<id>`. Never push to `main`, never force-push.
-7. Before reporting, merge `origin/main` into your branch, run `make unit` again, then `sh dev/scope.sh <id>`.
-8. Report: commit, commands with exit codes, comparison counts, what is refused as unsupported, what is still wrong. End with `ACCEPTANCE: met` or `ACCEPTANCE: not met` and the reason. An honest "not met" is useful; a false "met" costs a full review.
+1. Read the assigned ticket, its prerequisites and any owner hold. Reconcile
+   reservations before starting; a ticket alone is not a claim.
+2. Work only within its scope. Read the relevant contracts and reference tests.
+3. Write a reference case first, then make the smallest correction. Run the named
+   check and the native tests and purity audit as applicable.
+4. Commit small steps; before reporting, run `sh dev/scope.sh XSQL-N BASE`,
+   using a base that contains the assigned ticket. Report commands, exit codes,
+   comparisons, unsupported behavior and remaining failures.
 
 ## Rules
 
-- Change only the paths under "Write only". If you need another file changed, such as a contract, stop and say exactly what and why.
+- Change only the paths in the ticket scope. If you need another file changed, such as a contract, stop and say exactly what and why.
 - The engine is XSH only. Code under `src` must never reach the `sqlite` module, a process, the network or a foreign library. Tests may use SQLite as the reference. `make pure` checks this.
 - SQLite 3.54.1 decides what is correct, not memory and not documentation of another version. When unsure, ask it in a scratch script. Its source is in `.work/src`; read it, do not copy it without its notice.
 - What is not implemented fails with `Unsupported` and names the feature, before anything changes. Never return a guess, an empty result or a stub.
@@ -45,7 +47,6 @@ Run `xsht guide` before writing code, and look an API up before using it.
 
 | Command | What it proves |
 | --- | --- |
-| `make unit UNIT=id` | the unit's check, on top of `check` and `pure` |
 | `make check` | ledger, types and native tests |
 | `make pure` | no module under `src` reaches a forbidden import (static audit only) |
 | `make interop`, `make differential` | storage, parser and values against SQLite |
@@ -56,11 +57,10 @@ Run `xsht guide` before writing code, and look an API up before using it.
 
 The score is a progress signal over 19 corpus files and the packs. It is not gate C6, which needs every required case in the frozen scope. Expected failures in the corpus are listed in `conformance/expected_errors.tsv`, each with the exact error; nothing else may be excused.
 
-## States
+## Evidence
 
-- `pending`: not started. `active`: a worker has it. `blocked`: needs something named in the brief or the roadmap.
-- `landed`: on main, its check passed on macOS arm64. Dependents may start.
-- `accepted`: also passed on every required host with the pinned tools. No unit is accepted yet.
+`conformance/units.tsv` preserves landed and accepted rows. Ticket state is not
+conformance acceptance; historical evidence must not be rewritten as a closure.
 
 ## Performance phase (locked until C6)
 

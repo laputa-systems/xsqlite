@@ -1,0 +1,26 @@
+{
+  "kind": "ticket",
+  "version": 2,
+  "ref": {
+    "repo": "laputa-systems/xsqlite",
+    "id": "XSQL-4"
+  },
+  "title": "Prepare adoption readiness on copied data",
+  "priority": "P2",
+  "state": "open",
+  "problem": "Legacy adoption is locked until perf-hill; packaging, resource bounds, operational drills and proposed consumer candidates remain.",
+  "recommendation": "Prepare readiness only after XSQL-3, using copied data. Any actual production use remains a separate owner decision.",
+  "done_when": [
+    "make qualify remains passing and docs/adoption.md records packaging, resource envelope, backup/restore/upgrade/rollback drills and three proposed copied-data candidates."
+  ],
+  "scope": [
+    "docs/adoption.md",
+    "tests"
+  ],
+  "depends_on": [
+    {
+      "repo": "laputa-systems/xsqlite",
+      "id": "XSQL-3"
+    }
+  ]
+}

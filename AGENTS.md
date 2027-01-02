@@ -1,6 +1,6 @@
 # xsqlite agent contract
 
-Read [roadmap](docs/roadmap.md), [qualification](docs/qualification.md), [hillclimb](docs/hillclimb.md), [coordination](docs/coordinating.md), and the fleet [charter](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md) and [XSH charter](https://github.com/laputa-systems/xsh/blob/master/docs/charter.md). Resume from roadmap Status. Tier 2 campaign-led dogfood; no Tier 1 diversion or production replacement.
+Read [roadmap](docs/roadmap.md), [qualification](docs/qualification.md), [hillclimb](docs/hillclimb.md), [coordination](docs/coordinating.md), and the fleet [charter](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md) and [XSH charter](https://github.com/laputa-systems/xsh/blob/master/docs/charter.md). Consult work/tickets for open work and the roadmap for design and results. Tier 2 campaign-led dogfood; no Tier 1 diversion or production replacement.
 
 Production database implementation is XSH. SQLite, Turso, foreign libraries and foreign executables are oracle/donor tools only. No runtime delegation, including XSH's existing sqlite module; no database-specific native intrinsic, FFI engine or transpilation. Generic XSH substrate improvements require isolated reproducers and coordination with XSH's owner. Run xsht guide and look up actual APIs on the pinned pair before writing code; do not wait for published fixes if a locally built exact xsh/xsht pair qualifies. Linux amd64/arm64 musl primary, macOS arm64 development/qualification; no glibc target.
 

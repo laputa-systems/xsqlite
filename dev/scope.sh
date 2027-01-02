@@ -11,15 +11,15 @@ NAMES=$COMMON/info/private-names
 [ -s "$NAMES" ] || { echo "scope: $NAMES is missing; it lists private names, one extended regular expression per line" >&2; exit 1; }
 TMP=.work/tmp/scope
 mkdir -p "$TMP"
-git show "$BASE:conformance/units.tsv" > "$TMP/units.tsv"
-git show "$BASE:conformance/briefs.md" > "$TMP/briefs.md"
-git show "$BASE:dev/ledger.awk" > "$TMP/ledger.awk"
-OWNS=$(awk -v mode=field -v field=owns -v unit="$UNIT" -v briefs="$TMP/briefs.md" -f "$TMP/ledger.awk" "$TMP/units.tsv")
+case "$UNIT" in XSQL-[0-9]*) ;; *) echo "scope: expected XSQL ticket ID" >&2; exit 1 ;; esac
+case "$UNIT" in *[!A-Z0-9-]*) echo "scope: invalid ticket ID" >&2; exit 1 ;; esac
+git show "$BASE:work/tickets/$UNIT.json" > "$TMP/ticket.json"
 git diff --no-renames --name-only "$BASE...HEAD" > "$TMP/paths"
 [ -s "$TMP/paths" ] || { echo "scope: $UNIT changes nothing" >&2; exit 1; }
+OWNS=$(jaq -er --arg unit "$UNIT" 'select(.ref.id == $unit) | .scope | map(rtrimstr("/")) | join(",")' "$TMP/ticket.json") || { echo "scope: $UNIT names no paths at $BASE" >&2; exit 1; }
 awk -v unit="$UNIT" -v owns="$OWNS" '
     BEGIN { n = split(owns, path, ",") }
-    { ok = 0; for (i = 1; i <= n; i++) if (index($0, path[i]) == 1) ok = 1; if (!ok) { print "scope: " unit " may not change " $0; bad = 1 } }
+    { ok = 0; for (i = 1; i <= n; i++) if ($0 == path[i] || index($0, path[i] "/") == 1) ok = 1; if (!ok) { print "scope: " unit " may not change " $0; bad = 1 } }
     END { exit bad }' "$TMP/paths" >&2
 git log -p --format='%B' "$BASE..HEAD" > "$TMP/log"
 awk '!/^-/' "$TMP/log" > "$TMP/text"
