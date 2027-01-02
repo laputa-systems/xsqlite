@@ -382,7 +382,7 @@ proc analyze_header(snapshot: page.Snapshot, db_header: header.DbHeader) -> Resu
 
 proc refresh_auto(snapshot: page.Snapshot, candidate: page.Snapshot, limits: transaction.Limits) -> Result[page.Snapshot, failure.DbError] {
   let page1 = source.read_page(candidate, 1)?
-  let db_header = header.decode(page1[..100])?
+  let db_header = header.decode(page1)?
   if !is_auto_header(db_header) {
     return Ok(candidate)
   }
@@ -481,7 +481,7 @@ export proc read_header(snapshot: page.Snapshot) -> Result[header.DbHeader, fail
 ## Returns the pointer-map page numbers inside an auto-vacuum snapshot; empty for databases without auto-vacuum.
 export proc pointer_map_pages(snapshot: page.Snapshot) -> Result[List[Int], failure.DbError] {
   let page1 = source.read_page(snapshot, 1)?
-  let db_header = header.decode(page1[..100])?
+  let db_header = header.decode(page1)?
   if !is_auto_header(db_header) {
     return Ok([])
   }
@@ -548,10 +548,31 @@ export proc put_page(snapshot: page.Snapshot, number: Int, data: Bytes, limits: 
     return Ok(candidate)
   }
   dirty_budget(snapshot, [1, number], limits)?
+  let next_counter = (current.change_counter + 1) % 4294967296
+  let next_count = snapshot.page_count
+  if next_count < 0 or next_count > 4294967295 {
+    return Err(failure.DbError.Corrupt(page: 1, message: "header field is outside the unsigned 32-bit range"))
+  }
+  if auto and current.largest_root_page > next_count {
+    return Err(failure.DbError.Unsupported(feature: "auto_vacuum", message: "auto-vacuum largest root page is past the page count"))
+  }
+  let key = f"{number}"
   var overlay = snapshot.overlay
-  overlay[f"{number}"] = data
-  let next_header = with_bump(current, snapshot.page_count)
-  let candidate = header_snapshot(snapshot, next_header, loaded.page1[100..], overlay, snapshot.page_count)?
+  let p1 = bytes.with_be(loaded.page1, next_counter, 4, 24)
+  let p2 = if p1 != null { bytes.with_be(p1 ?? loaded.page1, next_count, 4, 28) } else { null }
+  let p3 = if p2 != null { bytes.with_be(p2 ?? loaded.page1, next_counter, 4, 92) } else { null }
+  if p3 == null {
+    overlay[key] = data
+    let next_header = with_bump(current, next_count)
+    let candidate = header_snapshot(snapshot, next_header, loaded.page1[100..], overlay, next_count)?
+    if auto {
+      return refresh_auto(snapshot, candidate, limits)
+    }
+    return Ok(candidate)
+  }
+  overlay[key] = data
+  overlay["1"] = p3 ?? loaded.page1
+  let candidate = snapshot_with_overlay(snapshot, overlay, next_count)
   if auto {
     return refresh_auto(snapshot, candidate, limits)
   }
@@ -1095,7 +1116,7 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
   }
   let tmp = with_overlay(snapshot, overlay, page_count)
   let page1 = source.read_page(tmp, 1)?
-  var final_header = header.decode(page1[..100])?
+  var final_header = header.decode(page1)?
   final_header.freelist_trunk = db_header.freelist_trunk
   final_header.freelist_pages = db_header.freelist_pages
   final_header.page_count = page_count
@@ -1140,7 +1161,7 @@ proc load_writable(snapshot: page.Snapshot) -> Result[Loaded, failure.DbError] {
 }
 
 proc decode_header(snapshot: page.Snapshot, page1: Bytes) -> Result[header.DbHeader, failure.DbError] {
-  let db_header = header.decode(page1[..100])?
+  let db_header = header.decode(page1)?
   if db_header.page_size != snapshot.format.page_size {
     return Err(failure.DbError.Corrupt(page: 1, message: f"header page size {db_header.page_size} does not match snapshot page size {snapshot.format.page_size}"))
   }
@@ -1175,18 +1196,22 @@ proc dirty_budget(snapshot: page.Snapshot, pages: List[Int], limits: transaction
   Ok(())
 }
 
+pure snapshot_with_overlay(snapshot: page.Snapshot, overlay: Map[Bytes], page_count: Int) -> page.Snapshot {
+  page.Snapshot(
+    path: snapshot.path,
+    base: snapshot.base,
+    format: snapshot.format,
+    page_count: page_count,
+    overlay: overlay,
+    frames: snapshot.frames,
+    wal_path: snapshot.wal_path,
+  )
+}
+
 proc header_snapshot(snapshot: page.Snapshot, db_header: header.DbHeader, page1_tail: Bytes, overlay: Map[Bytes], page_count: Int) -> Result[page.Snapshot, failure.DbError] {
   let prefix = header.encode(db_header)?
   let merged = bytes.concat([prefix, page1_tail])
   var next_overlay = overlay
   next_overlay["1"] = merged
-  Ok(page.Snapshot(
-    path: snapshot.path,
-    base: snapshot.base,
-    format: snapshot.format,
-    page_count: page_count,
-    overlay: next_overlay,
-    frames: snapshot.frames,
-    wal_path: snapshot.wal_path,
-  ))
+  Ok(snapshot_with_overlay(snapshot, next_overlay, page_count))
 }

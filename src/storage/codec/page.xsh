@@ -73,10 +73,10 @@ export pure lock_byte_page(page_size: Int) -> Result[Int, failure.DbError] {
 
 ## Reports whether page_number is the lock-byte page for page_size.
 export pure is_lock_byte_page(page_number: Int, page_size: Int) -> Bool {
-  match lock_byte_page(page_size) {
-    Ok(lock) => page_number == lock
-    Err(_) => false
+  if page_size != 512 and page_size != 1024 and page_size != 2048 and page_size != 4096 and page_size != 8192 and page_size != 16384 and page_size != 32768 and page_size != 65536 {
+    return false
   }
+  page_number == 1073741824 / page_size + 1
 }
 
 ## Returns the pointer-map page number holding the entry for page_number in an auto-vacuum database: 0 for page 1, and the page after the lock-byte page when the pointer map would land on it.
