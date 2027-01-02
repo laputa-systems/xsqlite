@@ -1,4 +1,4 @@
-##! Writable page space on an immutable snapshot: new databases, page writes, allocation and freeing, and the SQLite freelist and header bookkeeping around them. No file is written and no lock is taken; changed pages live in the snapshot overlay.
+##! Writable page space on an immutable snapshot: new databases, page writes, allocation and freeing, the SQLite freelist and header bookkeeping around them, auto-vacuum pointer maps and the FULL auto-vacuum commit step and incremental vacuum. No file is written and no lock is taken; changed pages live in the snapshot overlay.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -19,12 +19,6 @@ type FreeRemove = {overlay: Map[Bytes], trunk: Int, pages: Int}
 ## The snapshot and step count returned by incremental vacuum.
 export type VacuumResult = {snapshot: page.Snapshot, steps: Int}
 
-const PTRMAP_ROOTPAGE = 1
-const PTRMAP_FREEPAGE = 2
-const PTRMAP_OVERFLOW1 = 3
-const PTRMAP_OVERFLOW2 = 4
-const PTRMAP_BTREE = 5
-
 pure default_limits() -> transaction.Limits {
   transaction.Limits(value_bytes: 0, sql_bytes: 0, expression_depth: 0, compound_terms: 0, columns: 0, parameters: 0, trigger_depth: 0, dirty_pages: 1000, sort_rows: 0)
 }
@@ -41,20 +35,6 @@ pure zero_list(length: Int) -> List[Int] {
   out
 }
 
-pure ptrmap_page_for(usable: Int, page_size: Int, number: Int) -> Int {
-  if number < 2 { return 0 }
-  let per_map = usable / 5 + 1
-  let index = (number - 2) / per_map
-  var candidate = index * per_map + 2
-  let lock = 1073741824 / page_size + 1
-  if candidate == lock { candidate += 1 }
-  candidate
-}
-
-pure is_ptrmap_page(usable: Int, page_size: Int, number: Int) -> Bool {
-  number >= 2 and ptrmap_page_for(usable, page_size, number) == number
-}
-
 pure with_overlay(snapshot: page.Snapshot, overlay: Map[Bytes], page_count: Int) -> page.Snapshot {
   page.Snapshot(path: snapshot.path, base: snapshot.base, format: snapshot.format, page_count: page_count, overlay: overlay, frames: snapshot.frames, wal_path: snapshot.wal_path)
 }
@@ -69,7 +49,7 @@ proc collect_freelist(snapshot: page.Snapshot, db_header: header.DbHeader, usabl
     if steps > snapshot.page_count + 1 {
       return Err(failure.DbError.Corrupt(page: trunk, message: "freelist trunk chain cycles"))
     }
-    if trunk < 2 or trunk > snapshot.page_count or pagecodec.is_lock_byte_page(trunk, page_size) or is_ptrmap_page(usable, page_size, trunk) {
+    if trunk < 2 or trunk > snapshot.page_count or pagecodec.is_lock_byte_page(trunk, page_size) or pagecodec.is_pointer_map_page(usable, page_size, trunk) {
       return Err(failure.DbError.Corrupt(page: trunk, message: f"freelist trunk {trunk} is not an allocatable page"))
     }
     let key = f"{trunk}"
@@ -81,7 +61,7 @@ proc collect_freelist(snapshot: page.Snapshot, db_header: header.DbHeader, usabl
     pages[key] = true
     count += 1
     for leaf in decoded.leaves {
-      if leaf < 2 or leaf > snapshot.page_count or pagecodec.is_lock_byte_page(leaf, page_size) or is_ptrmap_page(usable, page_size, leaf) {
+      if leaf < 2 or leaf > snapshot.page_count or pagecodec.is_lock_byte_page(leaf, page_size) or pagecodec.is_pointer_map_page(usable, page_size, leaf) {
         return Err(failure.DbError.Corrupt(page: trunk, message: f"freelist leaf {leaf} is not an allocatable page"))
       }
       let leaf_key = f"{leaf}"
@@ -105,10 +85,10 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
   var roots: List[Int] = []
   var schema_rows = 0
   if root != 1 {
-    if root < 2 or root > snapshot.page_count or pagecodec.is_lock_byte_page(root, page_size) or is_ptrmap_page(usable, page_size, root) {
+    if root < 2 or root > snapshot.page_count or pagecodec.is_lock_byte_page(root, page_size) or pagecodec.is_pointer_map_page(usable, page_size, root) {
       return Err(failure.DbError.Corrupt(page: root, message: "root page is not an allocatable b-tree page"))
     }
-    entries[f"{root}"] = PtrEntry(kind: PTRMAP_ROOTPAGE, parent: 0)
+    entries[f"{root}"] = PtrEntry(kind: pagecodec.PTRMAP_ROOTPAGE, parent: 0)
   }
   var pending: List[Int] = [root]
   var steps = 0
@@ -128,12 +108,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
           match cell {
             pagecodec.TableInterior(c) => {
               let child = c.left_child
-              if child < 1 or child > snapshot.page_count or pagecodec.is_lock_byte_page(child, page_size) or is_ptrmap_page(usable, page_size, child) {
+              if child < 1 or child > snapshot.page_count or pagecodec.is_lock_byte_page(child, page_size) or pagecodec.is_pointer_map_page(usable, page_size, child) {
                 return Err(failure.DbError.Corrupt(page: page, message: f"interior child {child} is not a valid page"))
               }
               let child_key = f"{child}"
               if free_pages.get(child_key) is Err(_) and entries.get(child_key) is Err(_) {
-                entries[child_key] = PtrEntry(kind: PTRMAP_BTREE, parent: page)
+                entries[child_key] = PtrEntry(kind: pagecodec.PTRMAP_BTREE, parent: page)
                 pending += [child]
               }
             },
@@ -141,12 +121,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
           }
         }
         let right = decoded.right_child ?? 0
-        if right < 1 or right > snapshot.page_count or pagecodec.is_lock_byte_page(right, page_size) or is_ptrmap_page(usable, page_size, right) {
+        if right < 1 or right > snapshot.page_count or pagecodec.is_lock_byte_page(right, page_size) or pagecodec.is_pointer_map_page(usable, page_size, right) {
           return Err(failure.DbError.Corrupt(page: page, message: f"interior right child {right} is not a valid page"))
         }
         let right_key = f"{right}"
         if free_pages.get(right_key) is Err(_) and entries.get(right_key) is Err(_) {
-          entries[right_key] = PtrEntry(kind: PTRMAP_BTREE, parent: page)
+          entries[right_key] = PtrEntry(kind: pagecodec.PTRMAP_BTREE, parent: page)
           pending += [right]
         }
       },
@@ -155,12 +135,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
           match cell {
             pagecodec.IndexInterior(c) => {
               let child = c.left_child
-              if child < 1 or child > snapshot.page_count or pagecodec.is_lock_byte_page(child, page_size) or is_ptrmap_page(usable, page_size, child) {
+              if child < 1 or child > snapshot.page_count or pagecodec.is_lock_byte_page(child, page_size) or pagecodec.is_pointer_map_page(usable, page_size, child) {
                 return Err(failure.DbError.Corrupt(page: page, message: f"interior child {child} is not a valid page"))
               }
               let child_key = f"{child}"
               if free_pages.get(child_key) is Err(_) and entries.get(child_key) is Err(_) {
-                entries[child_key] = PtrEntry(kind: PTRMAP_BTREE, parent: page)
+                entries[child_key] = PtrEntry(kind: pagecodec.PTRMAP_BTREE, parent: page)
                 pending += [child]
               }
               if c.overflow_page != null {
@@ -170,12 +150,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
                 var ov_steps = 0
                 while current_ov != 0 {
                   ov_steps += 1
-                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or is_ptrmap_page(usable, page_size, current_ov) {
+                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or pagecodec.is_pointer_map_page(usable, page_size, current_ov) {
                     return Err(failure.DbError.Corrupt(page: page, message: f"overflow page {current_ov} is not a valid page"))
                   }
                   let ov_key = f"{current_ov}"
                   if free_pages.get(ov_key) is Ok(_) or entries.get(ov_key) is Ok(_) { break }
-                  let ov_kind = if first_ov { PTRMAP_OVERFLOW1 } else { PTRMAP_OVERFLOW2 }
+                  let ov_kind = if first_ov { pagecodec.PTRMAP_OVERFLOW1 } else { pagecodec.PTRMAP_OVERFLOW2 }
                   let ov_parent = if first_ov { page } else { previous_ov }
                   entries[ov_key] = PtrEntry(kind: ov_kind, parent: ov_parent)
                   let ov_image = source.read_page(snapshot, current_ov)?
@@ -190,12 +170,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
           }
         }
         let right = decoded.right_child ?? 0
-        if right < 1 or right > snapshot.page_count or pagecodec.is_lock_byte_page(right, page_size) or is_ptrmap_page(usable, page_size, right) {
+        if right < 1 or right > snapshot.page_count or pagecodec.is_lock_byte_page(right, page_size) or pagecodec.is_pointer_map_page(usable, page_size, right) {
           return Err(failure.DbError.Corrupt(page: page, message: f"interior right child {right} is not a valid page"))
         }
         let right_key = f"{right}"
         if free_pages.get(right_key) is Err(_) and entries.get(right_key) is Err(_) {
-          entries[right_key] = PtrEntry(kind: PTRMAP_BTREE, parent: page)
+          entries[right_key] = PtrEntry(kind: pagecodec.PTRMAP_BTREE, parent: page)
           pending += [right]
         }
       },
@@ -213,13 +193,13 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
                   var ov_steps = 0
                   while payload.len() < c.payload_size {
                     ov_steps += 1
-                    if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or is_ptrmap_page(usable, page_size, current_ov) {
+                    if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or pagecodec.is_pointer_map_page(usable, page_size, current_ov) {
                       return Err(failure.DbError.Corrupt(page: page, message: f"schema overflow page {current_ov} is not a valid page"))
                     }
                     let ov_key = f"{current_ov}"
                     if free_pages.get(ov_key) is Ok(_) { complete = false; break }
                     if entries.get(ov_key) is Ok(_) { complete = false; break }
-                    let ov_kind = if first_ov { PTRMAP_OVERFLOW1 } else { PTRMAP_OVERFLOW2 }
+                    let ov_kind = if first_ov { pagecodec.PTRMAP_OVERFLOW1 } else { pagecodec.PTRMAP_OVERFLOW2 }
                     let ov_parent = if first_ov { page } else { previous_ov }
                     entries[ov_key] = PtrEntry(kind: ov_kind, parent: ov_parent)
                     let ov_image = source.read_page(snapshot, current_ov)?
@@ -268,12 +248,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
                 var ov_steps = 0
                 while current_ov != 0 {
                   ov_steps += 1
-                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or is_ptrmap_page(usable, page_size, current_ov) {
+                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or pagecodec.is_pointer_map_page(usable, page_size, current_ov) {
                     return Err(failure.DbError.Corrupt(page: page, message: f"overflow page {current_ov} is not a valid page"))
                   }
                   let ov_key = f"{current_ov}"
                   if free_pages.get(ov_key) is Ok(_) or entries.get(ov_key) is Ok(_) { break }
-                  let ov_kind = if first_ov { PTRMAP_OVERFLOW1 } else { PTRMAP_OVERFLOW2 }
+                  let ov_kind = if first_ov { pagecodec.PTRMAP_OVERFLOW1 } else { pagecodec.PTRMAP_OVERFLOW2 }
                   let ov_parent = if first_ov { page } else { previous_ov }
                   entries[ov_key] = PtrEntry(kind: ov_kind, parent: ov_parent)
                   let ov_image = source.read_page(snapshot, current_ov)?
@@ -299,12 +279,12 @@ proc collect_root(snapshot: page.Snapshot, root: Int, free_pages: Map[Bool], usa
                 var ov_steps = 0
                 while current_ov != 0 {
                   ov_steps += 1
-                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or is_ptrmap_page(usable, page_size, current_ov) {
+                  if ov_steps > snapshot.page_count + 1 or current_ov < 2 or current_ov > snapshot.page_count or pagecodec.is_lock_byte_page(current_ov, page_size) or pagecodec.is_pointer_map_page(usable, page_size, current_ov) {
                     return Err(failure.DbError.Corrupt(page: page, message: f"overflow page {current_ov} is not a valid page"))
                   }
                   let ov_key = f"{current_ov}"
                   if free_pages.get(ov_key) is Ok(_) or entries.get(ov_key) is Ok(_) { break }
-                  let ov_kind = if first_ov { PTRMAP_OVERFLOW1 } else { PTRMAP_OVERFLOW2 }
+                  let ov_kind = if first_ov { pagecodec.PTRMAP_OVERFLOW1 } else { pagecodec.PTRMAP_OVERFLOW2 }
                   let ov_parent = if first_ov { page } else { previous_ov }
                   entries[ov_key] = PtrEntry(kind: ov_kind, parent: ov_parent)
                   let ov_image = source.read_page(snapshot, current_ov)?
@@ -331,7 +311,7 @@ proc analyze_header(snapshot: page.Snapshot, db_header: header.DbHeader) -> Resu
   let free = collect_freelist(snapshot, db_header, usable, page_size)?
   var entries: Map[PtrEntry] = {}
   for {key: k, value: ignored} in free.pages {
-    entries[k] = PtrEntry(kind: PTRMAP_FREEPAGE, parent: 0)
+    entries[k] = PtrEntry(kind: pagecodec.PTRMAP_FREEPAGE, parent: 0)
   }
   let schema = collect_root(snapshot, 1, free.pages, usable, true)?
   for {key: k, value: item} in schema.entries {
@@ -348,7 +328,7 @@ proc analyze_header(snapshot: page.Snapshot, db_header: header.DbHeader) -> Resu
   for root in schema.roots {
     let root_key = f"{root}"
     if free.pages.get(root_key) is Ok(_) { continue }
-    if root < 2 or root > count or pagecodec.is_lock_byte_page(root, page_size) or is_ptrmap_page(usable, page_size, root) {
+    if root < 2 or root > count or pagecodec.is_lock_byte_page(root, page_size) or pagecodec.is_pointer_map_page(usable, page_size, root) {
       return Err(failure.DbError.Corrupt(page: 1, message: f"schema root page {root} is not a valid b-tree page"))
     }
     let tree = collect_root(snapshot, root, free.pages, usable, false)?
@@ -357,15 +337,15 @@ proc analyze_header(snapshot: page.Snapshot, db_header: header.DbHeader) -> Resu
     }
   }
   for number in range(2, count + 1) {
-    if is_ptrmap_page(usable, page_size, number) or pagecodec.is_lock_byte_page(number, page_size) { continue }
+    if pagecodec.is_pointer_map_page(usable, page_size, number) or pagecodec.is_lock_byte_page(number, page_size) { continue }
     let key = f"{number}"
     if entries.get(key) is Err(_) {
-      entries[key] = PtrEntry(kind: PTRMAP_FREEPAGE, parent: 0)
+      entries[key] = PtrEntry(kind: pagecodec.PTRMAP_FREEPAGE, parent: 0)
     }
   }
   var ptrmap_pages: List[Int] = []
   for number in range(2, count + 1) {
-    if is_ptrmap_page(usable, page_size, number) {
+    if pagecodec.is_pointer_map_page(usable, page_size, number) {
       ptrmap_pages += [number]
     }
   }
@@ -374,7 +354,7 @@ proc analyze_header(snapshot: page.Snapshot, db_header: header.DbHeader) -> Resu
     var octets = zero_list(page_size)
     for number in range(2, count + 1) {
       if number == ptr or pagecodec.is_lock_byte_page(number, page_size) { continue }
-      if ptrmap_page_for(usable, page_size, number) != ptr { continue }
+      if pagecodec.pointer_map_page(usable, page_size, number) != ptr { continue }
       let key = f"{number}"
       match entries.get(key) {
         Ok(item) => {
@@ -509,7 +489,7 @@ export proc pointer_map_pages(snapshot: page.Snapshot) -> Result[List[Int], fail
   let page_size = snapshot.format.page_size
   var out: List[Int] = []
   for number in range(2, snapshot.page_count + 1) {
-    if is_ptrmap_page(usable, page_size, number) {
+    if pagecodec.is_pointer_map_page(usable, page_size, number) {
       out += [number]
     }
   }
@@ -535,7 +515,7 @@ export proc put_page(snapshot: page.Snapshot, number: Int, data: Bytes, limits: 
   if pagecodec.is_lock_byte_page(number, page_size) {
     return Err(failure.DbError.Misuse(message: f"page {number} is the lock-byte page"))
   }
-  if auto and is_ptrmap_page(usable_size, page_size, number) {
+  if auto and pagecodec.is_pointer_map_page(usable_size, page_size, number) {
     return Err(failure.DbError.Misuse(message: f"page {number} is a pointer-map page"))
   }
   if data.len() != page_size {
@@ -604,7 +584,7 @@ export proc allocate(snapshot: page.Snapshot, limits: transaction.Limits = defau
       var scanning = true
       while scanning {
         if grown == lock { grown += 1 }
-        if is_ptrmap_page(usable_size, page_size, grown) {
+        if pagecodec.is_pointer_map_page(usable_size, page_size, grown) {
           map_pages += [grown]
           grown += 1
         } else {
@@ -635,7 +615,7 @@ export proc allocate(snapshot: page.Snapshot, limits: transaction.Limits = defau
     return Ok(page.Allocated(snapshot: candidate, page: grown))
   }
   let trunk_number = current.freelist_trunk
-  if trunk_number < 2 or trunk_number > snapshot.page_count or pagecodec.is_lock_byte_page(trunk_number, page_size) or (auto and is_ptrmap_page(usable_size, page_size, trunk_number)) {
+  if trunk_number < 2 or trunk_number > snapshot.page_count or pagecodec.is_lock_byte_page(trunk_number, page_size) or (auto and pagecodec.is_pointer_map_page(usable_size, page_size, trunk_number)) {
     return Err(failure.DbError.Corrupt(page: 1, message: f"freelist trunk {trunk_number} is not an allocatable page"))
   }
   let trunk_image = source.read_page(snapshot, trunk_number)?
@@ -655,7 +635,7 @@ export proc allocate(snapshot: page.Snapshot, limits: transaction.Limits = defau
     return Ok(page.Allocated(snapshot: candidate, page: trunk_number))
   }
   let allocated = trunk.leaves[0]
-  if allocated < 2 or allocated > snapshot.page_count or pagecodec.is_lock_byte_page(allocated, page_size) or (auto and is_ptrmap_page(usable_size, page_size, allocated)) {
+  if allocated < 2 or allocated > snapshot.page_count or pagecodec.is_lock_byte_page(allocated, page_size) or (auto and pagecodec.is_pointer_map_page(usable_size, page_size, allocated)) {
     return Err(failure.DbError.Corrupt(page: trunk_number, message: f"freelist leaf {allocated} is not an allocatable page"))
   }
   let remaining = pagecodec.FreelistTrunk(next_trunk: trunk.next_trunk, leaves: trunk.leaves[1..])
@@ -687,7 +667,7 @@ export proc free(snapshot: page.Snapshot, number: Int, limits: transaction.Limit
   if pagecodec.is_lock_byte_page(number, page_size) {
     return Err(failure.DbError.Misuse(message: f"page {number} is the lock-byte page"))
   }
-  if auto and is_ptrmap_page(usable_size, page_size, number) {
+  if auto and pagecodec.is_pointer_map_page(usable_size, page_size, number) {
     return Err(failure.DbError.Misuse(message: f"page {number} is a pointer-map page"))
   }
   let n_free = current.freelist_pages
@@ -696,7 +676,7 @@ export proc free(snapshot: page.Snapshot, number: Int, limits: transaction.Limit
   }
   if n_free != 0 {
     let trunk_number = current.freelist_trunk
-    if trunk_number < 2 or trunk_number > snapshot.page_count or pagecodec.is_lock_byte_page(trunk_number, page_size) or (auto and is_ptrmap_page(usable_size, page_size, trunk_number)) {
+    if trunk_number < 2 or trunk_number > snapshot.page_count or pagecodec.is_lock_byte_page(trunk_number, page_size) or (auto and pagecodec.is_pointer_map_page(usable_size, page_size, trunk_number)) {
       return Err(failure.DbError.Corrupt(page: 1, message: f"freelist trunk {trunk_number} is not an allocatable page"))
     }
     let trunk_image = source.read_page(snapshot, trunk_number)?
@@ -797,14 +777,14 @@ export proc set_auto_vacuum(snapshot: page.Snapshot, mode: Int, limits: transact
 
 pure final_db_size(usable: Int, page_size: Int, n_orig: Int, n_free: Int) -> Int {
   let n_entry = usable / 5
-  let ptr_page = ptrmap_page_for(usable, page_size, n_orig)
+  let ptr_page = pagecodec.pointer_map_page(usable, page_size, n_orig)
   let n_ptr = (n_free - n_orig + ptr_page + n_entry) / n_entry
   var n_fin = n_orig - n_free - n_ptr
   let lock = 1073741824 / page_size + 1
   if n_orig > lock and n_fin < lock {
     n_fin -= 1
   }
-  while n_fin > 1 and (is_ptrmap_page(usable, page_size, n_fin) or n_fin == lock) {
+  while n_fin > 1 and (pagecodec.is_pointer_map_page(usable, page_size, n_fin) or n_fin == lock) {
     n_fin -= 1
   }
   n_fin
@@ -1025,9 +1005,9 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
       return Err(failure.DbError.Corrupt(page: 1, message: "incremental vacuum has no page to release"))
     }
     let last = n_orig
-    if is_ptrmap_page(usable, page_size, last) or pagecodec.is_lock_byte_page(last, page_size) {
+    if pagecodec.is_pointer_map_page(usable, page_size, last) or pagecodec.is_lock_byte_page(last, page_size) {
       var next_count = last - 1
-      while next_count >= 1 and (is_ptrmap_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
+      while next_count >= 1 and (pagecodec.is_pointer_map_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
         next_count -= 1
       }
       if next_count < 1 {
@@ -1044,16 +1024,16 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
       Ok(found) => found,
       Err(_) => { return Err(failure.DbError.Corrupt(page: last, message: "last page has no pointer-map entry")) },
     }
-    if entry.kind == PTRMAP_ROOTPAGE {
+    if entry.kind == pagecodec.PTRMAP_ROOTPAGE {
       return Err(failure.DbError.Corrupt(page: last, message: "incremental vacuum encountered a root page at the end of the database"))
     }
-    if entry.kind == PTRMAP_FREEPAGE {
+    if entry.kind == pagecodec.PTRMAP_FREEPAGE {
       let removed = remove_free_page(work, db_header, last, usable, page_size)?
       overlay = removed.overlay
       db_header.freelist_trunk = removed.trunk
       db_header.freelist_pages = removed.pages
       var next_count = last - 1
-      while next_count >= 1 and (is_ptrmap_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
+      while next_count >= 1 and (pagecodec.is_pointer_map_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
         next_count -= 1
       }
       if next_count < 1 {
@@ -1070,7 +1050,7 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
     while scan <= n_fin {
       let scan_key = f"{scan}"
       match analysis.entries.get(scan_key) {
-        Ok(item) => if item.kind == PTRMAP_FREEPAGE {
+        Ok(item) => if item.kind == pagecodec.PTRMAP_FREEPAGE {
           if free_target < 0 { free_target = scan }
         },
         Err(_) => {}
@@ -1089,17 +1069,17 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
     db_header.freelist_pages = removed.pages
     overlay[f"{i_free}"] = last_image
     let work2 = with_overlay(snapshot, overlay, page_count)
-    if entry.kind == PTRMAP_BTREE {
+    if entry.kind == pagecodec.PTRMAP_BTREE {
       overlay = rewrite_child_parent(work2, overlay, entry.parent, last, i_free)?
-    } else if entry.kind == PTRMAP_OVERFLOW1 {
+    } else if entry.kind == pagecodec.PTRMAP_OVERFLOW1 {
       overlay = rewrite_overflow_parent(work2, overlay, entry.parent, last, i_free, false)?
-    } else if entry.kind == PTRMAP_OVERFLOW2 {
+    } else if entry.kind == pagecodec.PTRMAP_OVERFLOW2 {
       overlay = rewrite_overflow_parent(work2, overlay, entry.parent, last, i_free, true)?
     } else {
       return Err(failure.DbError.Corrupt(page: last, message: f"last page has unknown pointer-map type {entry.kind}"))
     }
     var next_count = last - 1
-    while next_count >= 1 and (is_ptrmap_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
+    while next_count >= 1 and (pagecodec.is_pointer_map_page(usable, page_size, next_count) or pagecodec.is_lock_byte_page(next_count, page_size)) {
       next_count -= 1
     }
     if next_count < 1 {
@@ -1125,6 +1105,25 @@ export proc incremental_vacuum(snapshot: page.Snapshot, max_steps: Int = 2147483
   let candidate = with_overlay(snapshot, overlay, page_count)
   let refreshed = refresh_auto(snapshot, candidate, limits)?
   Ok(VacuumResult(snapshot: refreshed, steps: steps))
+}
+
+## Applies SQLite's FULL auto-vacuum commit step: a full auto-vacuum database (largest root page set and incremental flag clear) with free pages moves its live trailing pages into the free slots, empties the freelist and shrinks to the final page count. Other databases are returned unchanged.
+export proc auto_vacuum_commit(snapshot: page.Snapshot, limits: transaction.Limits = default_limits()) -> Result[page.Snapshot, failure.DbError] {
+  let loaded = load_writable(snapshot)?
+  let current = loaded.header
+  if current.largest_root_page == 0 or current.incremental_vacuum != 0 {
+    return Ok(snapshot)
+  }
+  let page_size = snapshot.format.page_size
+  let usable = snapshot.format.usable_size
+  if pagecodec.is_pointer_map_page(usable, page_size, snapshot.page_count) or pagecodec.is_lock_byte_page(snapshot.page_count, page_size) {
+    return Err(failure.DbError.Corrupt(page: snapshot.page_count, message: "auto-vacuum database ends on a pointer-map or lock-byte page"))
+  }
+  if current.freelist_pages == 0 {
+    return Ok(snapshot)
+  }
+  let vacuumed = incremental_vacuum(snapshot, 2147483647, limits)?
+  Ok(vacuumed.snapshot)
 }
 
 proc load_writable(snapshot: page.Snapshot) -> Result[Loaded, failure.DbError] {
