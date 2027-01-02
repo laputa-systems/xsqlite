@@ -41,6 +41,17 @@ export type OverflowPage = {next_page: Int, data: Bytes}
 ## One freelist trunk page: the next trunk link and the leaf page numbers it carries.
 export type FreelistTrunk = {next_trunk: Int, leaves: List[Int]}
 
+## Pointer-map entry kind for the root page of a table or index.
+export const PTRMAP_ROOTPAGE = 1
+## Pointer-map entry kind for a page on the freelist.
+export const PTRMAP_FREEPAGE = 2
+## Pointer-map entry kind for the first overflow page of a cell.
+export const PTRMAP_OVERFLOW1 = 3
+## Pointer-map entry kind for any later overflow page of a cell.
+export const PTRMAP_OVERFLOW2 = 4
+## Pointer-map entry kind for a b-tree child page.
+export const PTRMAP_BTREE = 5
+
 # SQLite allocates at least this many bytes for every cell, so shorter cells are padded.
 const MIN_CELL_SIZE = 4
 
@@ -66,6 +77,22 @@ export pure is_lock_byte_page(page_number: Int, page_size: Int) -> Bool {
     Ok(lock) => page_number == lock
     Err(_) => false
   }
+}
+
+## Returns the pointer-map page number holding the entry for page_number in an auto-vacuum database: 0 for page 1, and the page after the lock-byte page when the pointer map would land on it.
+export pure pointer_map_page(usable_size: Int, page_size: Int, page_number: Int) -> Int {
+  if page_number < 2 { return 0 }
+  let per_map = usable_size / 5 + 1
+  let index = (page_number - 2) / per_map
+  var candidate = index * per_map + 2
+  let lock = 1073741824 / page_size + 1
+  if candidate == lock { candidate += 1 }
+  candidate
+}
+
+## Reports whether page_number is a pointer-map page of an auto-vacuum database with this usable and page size.
+export pure is_pointer_map_page(usable_size: Int, page_size: Int, page_number: Int) -> Bool {
+  page_number >= 2 and pointer_map_page(usable_size, page_size, page_number) == page_number
 }
 
 ## Returns the local table-leaf payload length for an untrusted payload size.

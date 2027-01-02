@@ -1,4 +1,4 @@
-##! Read-only database integrity walk. integrity_check, quick_check and foreign_key_check read every b-tree page, overflow page and freelist page at most once, validate cell bounds, key order, NOT NULL, CHECK, UNIQUE and index entries against table rows, and report "ok" or a list of problems. Unsupported objects and unsupported CHECK expressions fail closed with Unsupported.
+##! Read-only database integrity walk. integrity_check, quick_check and foreign_key_check read every b-tree page, overflow page and freelist page at most once, validate cell bounds, key order, NOT NULL, CHECK, UNIQUE and index entries against table rows, check pointer-map entries and the header largest root page in auto-vacuum databases, and report "ok" or a list of problems. Unsupported objects and unsupported CHECK expressions fail closed with Unsupported.
 
 use src.catalog.catalog
 use src.contracts.ast
@@ -103,7 +103,7 @@ proc claim_page(state: Map[Str], page_number: Int, page_count: Int) -> Result[Ma
   }
 }
 
-proc claim_overflow(state: Map[Str], snapshot: page.Snapshot, page_count: Int, first: Int?) -> Result[Map[Str], Error] {
+proc claim_overflow(state: Map[Str], snapshot: page.Snapshot, page_count: Int, auto: Bool, first: Int?) -> Result[Map[Str], Error] {
   var current = first ?? 0
   var current_state = state
   var steps = 0
@@ -115,9 +115,35 @@ proc claim_overflow(state: Map[Str], snapshot: page.Snapshot, page_count: Int, f
     current_state = claim_page(current_state, current, page_count)?
     let image = source.read_page(snapshot, current)?
     let overflow = pagecodec.decode_overflow_page(image, current, snapshot.format.usable_size)?
+    if overflow.next_page != 0 {
+      current_state = check_ptrmap(current_state, snapshot, auto, overflow.next_page, pagecodec.PTRMAP_OVERFLOW2, current)?
+    }
     current = overflow.next_page
   }
   Ok(current_state)
+}
+
+proc check_ptrmap(state: Map[Str], snapshot: page.Snapshot, auto: Bool, child: Int, expected_type: Int, expected_parent: Int) -> Result[Map[Str], Error] {
+  if !auto { return Ok(state) }
+  let usable = snapshot.format.usable_size
+  let map_page = pagecodec.pointer_map_page(usable, snapshot.format.page_size, child)
+  let offset = 5 * (child - map_page - 1)
+  if map_page < 2 or map_page > snapshot.page_count or offset < 0 or offset + 5 > usable {
+    return Ok(with_problem(state, f"Failed to read ptrmap key={child}"))
+  }
+  let image = match source.read_page(snapshot, map_page) {
+    Ok(value) => value,
+    Err(_) => { return Ok(with_problem(state, f"Failed to read ptrmap key={child}")) },
+  }
+  let kind = image.byte_at(offset) ?? 0
+  let parent = raw_u32(image, offset + 1)
+  if kind < pagecodec.PTRMAP_ROOTPAGE or kind > pagecodec.PTRMAP_BTREE {
+    return Ok(with_problem(state, f"Failed to read ptrmap key={child}"))
+  }
+  if kind != expected_type or parent != expected_parent {
+    return Ok(with_problem(state, f"Bad ptr map entry key={child} expected=({expected_type},{expected_parent}) got=({kind},{parent})"))
+  }
+  Ok(state)
 }
 
 pure table_root_bounds() -> TableBounds {
@@ -128,7 +154,7 @@ pure index_root_bounds() -> IndexBounds {
   IndexBounds(has_lo: false, lo: [], has_hi: false, hi: [])
 }
 
-proc walk_table(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, page_number: Int, bounds: TableBounds, depth: Int) -> Result[Map[Str], Error] {
+proc walk_table(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, auto: Bool, page_number: Int, bounds: TableBounds, depth: Int) -> Result[Map[Str], Error] {
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: page_number, message: f"table tree depth {depth} exceeds {tree.max_depth()}"))
   }
@@ -152,7 +178,10 @@ proc walk_table(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
               return Err(failure.DbError.Corrupt(page: page_number, message: f"rowid {c.rowid} is above parent upper bound {bounds.hi}"))
             }
             let _ = payload.assemble_payload(snapshot, page_number, c.payload_size, c.local_payload, c.overflow_page, max_payload)?
-            current_state = claim_overflow(current_state, snapshot, page_count, c.overflow_page)?
+            if c.overflow_page != null {
+              current_state = check_ptrmap(current_state, snapshot, auto, c.overflow_page ?? 0, pagecodec.PTRMAP_OVERFLOW1, page_number)?
+            }
+            current_state = claim_overflow(current_state, snapshot, page_count, auto, c.overflow_page)?
             prev = c.rowid
             has_prev = true
           }
@@ -188,7 +217,8 @@ proc walk_table(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
                 else => { return Err(failure.DbError.Corrupt(page: page_number, message: "unexpected cell on a table interior page")) }
               }
             }
-            current_state = walk_table(current_state, snapshot, page_count, max_payload, c.left_child, TableBounds(has_lo: cb_has_lo, lo: cb_lo, has_hi: true, hi: c.key), depth + 1)?
+            current_state = check_ptrmap(current_state, snapshot, auto, c.left_child, pagecodec.PTRMAP_BTREE, page_number)?
+            current_state = walk_table(current_state, snapshot, page_count, max_payload, auto, c.left_child, TableBounds(has_lo: cb_has_lo, lo: cb_lo, has_hi: true, hi: c.key), depth + 1)?
             prev = c.key
             has_prev = true
           }
@@ -210,7 +240,8 @@ proc walk_table(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
           else => {}
         }
       }
-      walk_table(current_state, snapshot, page_count, max_payload, right, TableBounds(has_lo: rb_has_lo, lo: rb_lo, has_hi: bounds.has_hi, hi: bounds.hi), depth + 1)
+      current_state = check_ptrmap(current_state, snapshot, auto, right, pagecodec.PTRMAP_BTREE, page_number)?
+      walk_table(current_state, snapshot, page_count, max_payload, auto, right, TableBounds(has_lo: rb_has_lo, lo: rb_lo, has_hi: bounds.has_hi, hi: bounds.hi), depth + 1)
     }
     else => Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not a table b-tree page"))
   }
@@ -264,7 +295,7 @@ proc validate_index_sequence(records: List[List[value.Value]], keys: List[orderi
   Ok(())
 }
 
-proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, keys: List[ordering.KeyPart], page_number: Int, bounds: IndexBounds, ordered: Bool, depth: Int) -> Result[Map[Str], Error] {
+proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, auto: Bool, keys: List[ordering.KeyPart], page_number: Int, bounds: IndexBounds, ordered: Bool, depth: Int) -> Result[Map[Str], Error] {
   if depth > tree.max_depth() {
     return Err(failure.DbError.Corrupt(page: page_number, message: f"index tree depth {depth} exceeds {tree.max_depth()}"))
   }
@@ -280,7 +311,10 @@ proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
             if ordered {
               records += [index_record(snapshot, page_number, c.payload_size, c.local_payload, c.overflow_page, max_payload, keys)?]
             }
-            current_state = claim_overflow(current_state, snapshot, page_count, c.overflow_page)?
+            if c.overflow_page != null {
+              current_state = check_ptrmap(current_state, snapshot, auto, c.overflow_page ?? 0, pagecodec.PTRMAP_OVERFLOW1, page_number)?
+            }
+            current_state = claim_overflow(current_state, snapshot, page_count, auto, c.overflow_page)?
           }
           else => { return Err(failure.DbError.Corrupt(page: page_number, message: "unexpected cell on an index leaf page")) }
         }
@@ -298,7 +332,10 @@ proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
             if ordered {
               records += [index_record(snapshot, page_number, c.payload_size, c.local_payload, c.overflow_page, max_payload, keys)?]
             }
-            current_state = claim_overflow(current_state, snapshot, page_count, c.overflow_page)?
+            if c.overflow_page != null {
+              current_state = check_ptrmap(current_state, snapshot, auto, c.overflow_page ?? 0, pagecodec.PTRMAP_OVERFLOW1, page_number)?
+            }
+            current_state = claim_overflow(current_state, snapshot, page_count, auto, c.overflow_page)?
           }
           else => { return Err(failure.DbError.Corrupt(page: page_number, message: "unexpected cell on an index interior page")) }
         }
@@ -328,7 +365,8 @@ proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
               cb_hi = records[i]
               child_bounds = IndexBounds(has_lo: cb_has_lo, lo: cb_lo, has_hi: cb_has_hi, hi: cb_hi)
             }
-            current_state = walk_index(current_state, snapshot, page_count, max_payload, keys, c.left_child, child_bounds, ordered, depth + 1)?
+            current_state = check_ptrmap(current_state, snapshot, auto, c.left_child, pagecodec.PTRMAP_BTREE, page_number)?
+            current_state = walk_index(current_state, snapshot, page_count, max_payload, auto, keys, c.left_child, child_bounds, ordered, depth + 1)?
           }
           else => { return Err(failure.DbError.Corrupt(page: page_number, message: "unexpected cell on an index interior page")) }
         }
@@ -343,14 +381,15 @@ proc walk_index(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_p
         }
         right_bounds = IndexBounds(has_lo: rb_has_lo, lo: rb_lo, has_hi: bounds.has_hi, hi: bounds.hi)
       }
-      current_state = walk_index(current_state, snapshot, page_count, max_payload, keys, right, right_bounds, ordered, depth + 1)?
+      current_state = check_ptrmap(current_state, snapshot, auto, right, pagecodec.PTRMAP_BTREE, page_number)?
+      current_state = walk_index(current_state, snapshot, page_count, max_payload, auto, keys, right, right_bounds, ordered, depth + 1)?
       Ok(current_state)
     }
     else => Err(failure.DbError.Corrupt(page: page_number, message: f"page {page_number} is not an index b-tree page"))
   }
 }
 
-proc check_freelist(state: Map[Str], snapshot: page.Snapshot, freelist_trunk: Int, freelist_pages: Int, page_count: Int) -> Result[Map[Str], Error] {
+proc check_freelist(state: Map[Str], snapshot: page.Snapshot, freelist_trunk: Int, freelist_pages: Int, page_count: Int, auto: Bool) -> Result[Map[Str], Error] {
   if freelist_pages == 0 and freelist_trunk == 0 {
     return Ok(state)
   }
@@ -362,6 +401,7 @@ proc check_freelist(state: Map[Str], snapshot: page.Snapshot, freelist_trunk: In
       return Err(failure.DbError.Corrupt(page: trunk, message: f"Freelist: invalid page number {trunk}"))
     }
     current_state = claim_page(current_state, trunk, page_count)?
+    current_state = check_ptrmap(current_state, snapshot, auto, trunk, pagecodec.PTRMAP_FREEPAGE, 0)?
     counted += 1
     let image = source.read_page(snapshot, trunk)?
     let decoded = pagecodec.decode_freelist_trunk(image, trunk, snapshot.format.usable_size)?
@@ -370,6 +410,7 @@ proc check_freelist(state: Map[Str], snapshot: page.Snapshot, freelist_trunk: In
         return Err(failure.DbError.Corrupt(page: leaf, message: f"Freelist: invalid page number {leaf}"))
       }
       current_state = claim_page(current_state, leaf, page_count)?
+      current_state = check_ptrmap(current_state, snapshot, auto, leaf, pagecodec.PTRMAP_FREEPAGE, 0)?
       counted += 1
     }
     trunk = decoded.next_trunk
@@ -651,29 +692,38 @@ proc find_scoped_target(tables: List[schema.Table], snapshot: page.Snapshot, max
   Err(failure.DbError.Sql(message: "no such table: " + name))
 }
 
-proc walk_table_tree(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, quick: Bool, resolved: schema.Table) -> Result[Map[Str], Error] {
+proc walk_table_tree(state: Map[Str], snapshot: page.Snapshot, page_count: Int, max_payload: Int, quick: Bool, auto: Bool, check_roots: Bool, resolved: schema.Table) -> Result[Map[Str], Error] {
   var current = state
   if resolved.body.without_rowid {
     var primary_root = false
     for target in resolved.indexes {
       if target.automatic and target.root_page == resolved.root_page {
         primary_root = true
+        if check_roots {
+          current = check_ptrmap(current, snapshot, auto, resolved.root_page, pagecodec.PTRMAP_ROOTPAGE, 0)?
+        }
         let key_parts = catalog.index_key_parts(resolved, target)?
-        current = walk_index(current, snapshot, page_count, max_payload, key_parts, resolved.root_page, index_root_bounds(), !quick, 1)?
+        current = walk_index(current, snapshot, page_count, max_payload, auto, key_parts, resolved.root_page, index_root_bounds(), !quick, 1)?
       }
     }
     if !primary_root {
       return Err(failure.DbError.Corrupt(page: resolved.root_page, message: f"table {resolved.name} has no primary key index"))
     }
   } else {
-    current = walk_table(current, snapshot, page_count, max_payload, resolved.root_page, table_root_bounds(), 1)?
+    if check_roots {
+      current = check_ptrmap(current, snapshot, auto, resolved.root_page, pagecodec.PTRMAP_ROOTPAGE, 0)?
+    }
+    current = walk_table(current, snapshot, page_count, max_payload, auto, resolved.root_page, table_root_bounds(), 1)?
   }
   for target in resolved.indexes {
     if target.automatic and target.root_page == resolved.root_page {
       continue
     }
+    if check_roots {
+      current = check_ptrmap(current, snapshot, auto, target.root_page, pagecodec.PTRMAP_ROOTPAGE, 0)?
+    }
     let key_parts = catalog.index_key_parts(resolved, target)?
-    current = walk_index(current, snapshot, page_count, max_payload, key_parts, target.root_page, index_root_bounds(), !quick, 1)?
+    current = walk_index(current, snapshot, page_count, max_payload, auto, key_parts, target.root_page, index_root_bounds(), !quick, 1)?
   }
   Ok(current)
 }
@@ -715,23 +765,51 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool,
   let page1 = source.read_page(snapshot, 1)?
   let freelist_trunk = raw_u32(page1, 32)
   let freelist_pages = raw_u32(page1, 36)
+  let largest_root = raw_u32(page1, 52)
+  let incremental_flag = raw_u32(page1, 64)
+  let auto = largest_root != 0
   if target == null {
-    state = walk_table(state, snapshot, page_count, max_payload, 1, table_root_bounds(), 1)?
-    for resolved in tables {
-      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, resolved)?
+    state = walk_table(state, snapshot, page_count, max_payload, auto, 1, table_root_bounds(), 1)?
+    if auto {
+      var mx = 1
+      for resolved in tables {
+        if !resolved.body.without_rowid and resolved.root_page > mx {
+          mx = resolved.root_page
+        }
+        for index_target in resolved.indexes {
+          if index_target.root_page > mx {
+            mx = index_target.root_page
+          }
+        }
+      }
+      if mx != largest_root {
+        state = with_problem(state, f"max rootpage ({mx}) disagrees with header ({largest_root})")
+      }
+    } else if incremental_flag != 0 {
+      state = with_problem(state, "incremental_vacuum enabled with a max rootpage of zero")
     }
-    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count)?
+    for resolved in tables {
+      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, auto, true, resolved)?
+    }
+    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count, auto)?
+    let usable = snapshot.format.usable_size
+    let page_size = snapshot.format.page_size
     var unused = 0
     for number in range(1, page_count + 1) {
       let key = f"v{number}"
-      match state.get(key) {
-        Ok(_) => {}
-        Err(_) => {
-          unused += 1
-          if unused <= 100 {
-            state = with_problem(state, f"Page {number} is never used")
-          }
+      let visited = match state.get(key) {
+        Ok(_) => true,
+        Err(_) => false,
+      }
+      let is_map = auto and pagecodec.is_pointer_map_page(usable, page_size, number)
+      if !visited and !is_map {
+        unused += 1
+        if unused <= 100 {
+          state = with_problem(state, f"Page {number} is never used")
         }
+      }
+      if visited and is_map {
+        state = with_problem(state, f"Page {number}: pointer map referenced")
       }
     }
     for resolved in tables {
@@ -741,8 +819,8 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool,
   }
   let wanted = target ?? ""
   if is_schema_table_name(wanted) {
-    state = walk_table(state, snapshot, page_count, max_payload, 1, table_root_bounds(), 1)?
-    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count)?
+    state = walk_table(state, snapshot, page_count, max_payload, auto, 1, table_root_bounds(), 1)?
+    state = check_freelist(state, snapshot, freelist_trunk, freelist_pages, page_count, auto)?
     return Ok(capped_lines(state, max_errors))
   }
   match find_scoped_target(tables, snapshot, schema_max, wanted)? {
@@ -751,7 +829,7 @@ proc run_check(snapshot: page.Snapshot, limits: transaction.Limits, quick: Bool,
       return Ok(ok)
     },
     ScopedTable(resolved) => {
-      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, resolved)?
+      state = walk_table_tree(state, snapshot, page_count, max_payload, quick, auto, false, resolved)?
       state = check_table_content(state, snapshot, resolved, quick, max_payload, limits)?
       return Ok(capped_lines(state, max_errors))
     },

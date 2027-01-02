@@ -8,12 +8,14 @@ use src.contracts.page as cpage
 use src.contracts.transaction
 use src.contracts.value
 use src.storage.codec.page as pagecodec
+use src.storage.integrity
 use src.storage.space
 use src.storage.tree.source
 use src.sql.parser
 
 type FreeCount = {trunks: Int, leaves: Int}
 type RunStats = {operations: Int, checks: Int, trunks: Int, leaves: Int}
+type EngineInt = {database: file.Database, value: Int}
 
 pure lim(dirty_pages: Int) -> transaction.Limits {
   transaction.Limits(value_bytes: 0, sql_bytes: 0, expression_depth: 0, compound_terms: 0, columns: 0, parameters: 0, trigger_depth: 0, dirty_pages: dirty_pages, sort_rows: 0)
@@ -575,6 +577,274 @@ proc check_engine_auto_vacuum(dir: Path) -> Result[Int] {
   Ok(3)
 }
 
+pure vacuum_limits() -> transaction.Limits {
+  transaction.Limits(value_bytes: 1000000, sql_bytes: 1048576, expression_depth: 1000, compound_terms: 1000, columns: 4096, parameters: 2048, trigger_depth: 20, dirty_pages: 100000, sort_rows: 1000)
+}
+
+proc sqlite_int(path: Path, sql: Str) -> Result[Int] {
+  let db = sqlite.open(path)?
+  let rows = db.query(sql)?
+  db.close()
+  Ok(int_cell(rows.rows[0][0]))
+}
+
+proc byte_u32(data: Bytes, at: Int) -> Int {
+  ((data.byte_at(at) ?? 0) * 16777216) + ((data.byte_at(at + 1) ?? 0) * 65536) + ((data.byte_at(at + 2) ?? 0) * 256) + (data.byte_at(at + 3) ?? 0)
+}
+
+proc patched_u32(raw: Bytes, offset: Int, value: Int) -> Result[Bytes] {
+  var octets: List[Int] = []
+  for i in range(raw.len()) {
+    if i >= offset and i < offset + 4 {
+      let shift = (offset + 3 - i) * 8
+      octets += [value.word_shr(shift).word_and(255)]
+    } else {
+      octets += [raw.byte_at(i) ?? 0]
+    }
+  }
+  bytes.from_ints(octets)
+}
+
+proc native_integrity_ok(path: Path) -> Result[Bool] {
+  let snapshot = source.open_quiescent(path)?
+  let lines = integrity.integrity_check(snapshot, vacuum_limits(), null, 100)?
+  if lines.len() != 1 { return Ok(false) }
+  Ok(lines[0] == "ok")
+}
+
+proc check_full_auto_vacuum_commit(dir: Path) -> Result[Int] {
+  var checks = 0
+  let base = dir / "full_commit_base.db"
+  let _ = build_auto_table(base, "INCREMENTAL", 60)?
+  {
+    let db = sqlite.open(base)?
+    let _ = db.execute("DELETE FROM big WHERE id >= 10")?
+    db.close()
+  }
+  let base_snapshot = source.open_quiescent(base)?
+  let base_header = space.read_header(base_snapshot)?
+  assert base_header.freelist_pages >= 80, f"the full-commit base database has {base_header.freelist_pages} free pages"
+  let base_ptrs = space.pointer_map_pages(base_snapshot)?
+  assert base_ptrs.len() == 2, f"the full-commit base database spans {base_ptrs.len()} pointer-map pages"
+  let raw = base.read_bytes()?
+  let crafted_bytes = patched(raw, 67, 0)?
+  let crafted_path = dir / "full_commit_crafted.db"
+  crafted_path.write(crafted_bytes)?
+  let crafted_snapshot = source.open_quiescent(crafted_path)?
+  let crafted_header = space.read_header(crafted_snapshot)?
+  assert crafted_header.largest_root_page == base_header.largest_root_page, "clearing the incremental flag keeps the largest root page"
+  assert crafted_header.incremental_vacuum == 0 and base_header.incremental_vacuum == 1, "the crafted database is FULL and the base is INCREMENTAL"
+  let sqlite_path = dir / "full_commit_sqlite.db"
+  sqlite_path.write(crafted_bytes)?
+  let before_pages = sqlite_int(sqlite_path, "PRAGMA page_count")?
+  let before_free = sqlite_int(sqlite_path, "PRAGMA freelist_count")?
+  assert before_pages == crafted_snapshot.page_count, "SQLite reads the crafted FULL database page count"
+  assert before_free == crafted_header.freelist_pages and before_free >= 80, "SQLite reads the crafted FULL freelist"
+  {
+    let db = sqlite.open(sqlite_path)?
+    let _ = db.execute("PRAGMA user_version = 7")?
+    db.close()
+  }
+  let sqlite_pages = sqlite_int(sqlite_path, "PRAGMA page_count")?
+  let sqlite_free = sqlite_int(sqlite_path, "PRAGMA freelist_count")?
+  assert sqlite_free == 0 and sqlite_pages < before_pages, f"SQLite shrinks a FULL database on commit to {sqlite_pages} pages"
+  let sqlite_lines = integrity_lines(sqlite_path)?
+  assert freelist_clean(sqlite_lines), f"SQLite's FULL commit shrink passes integrity_check: {joined(sqlite_lines)}"
+  let sqlite_after = source.open_quiescent(sqlite_path)?
+  let sqlite_after_header = space.read_header(sqlite_after)?
+  let opened = space.open(crafted_snapshot)?
+  let vacuumed = space.auto_vacuum_commit(opened, vacuum_limits())?
+  assert vacuumed.page_count == sqlite_pages, f"FULL commit shrink page count {vacuumed.page_count} matches SQLite's {sqlite_pages}"
+  let out_header = space.read_header(vacuumed)?
+  assert out_header.page_count == sqlite_pages and out_header.freelist_pages == 0 and out_header.freelist_trunk == 0, "our FULL commit shrink empties the freelist and records the new page count"
+  assert out_header.largest_root_page == sqlite_after_header.largest_root_page, f"largest root page {out_header.largest_root_page} matches SQLite's {sqlite_after_header.largest_root_page}"
+  checks += 4
+  let out = dir / "full_commit_ours.db"
+  let _ = check_snapshot(vacuumed, out)?
+  assert native_integrity_ok(out)?, "our integrity_check accepts the FULL commit shrink output"
+  assert native_integrity_ok(sqlite_path)?, "our integrity_check accepts SQLite's FULL commit shrink output"
+  let sqlite_count = sqlite_int(sqlite_path, "SELECT count(*) FROM big")?
+  let our_count = sqlite_int(out, "SELECT count(*) FROM big")?
+  let sqlite_sum = sqlite_int(sqlite_path, "SELECT sum(id) FROM big")?
+  let our_sum = sqlite_int(out, "SELECT sum(id) FROM big")?
+  assert sqlite_count == 10 and our_count == sqlite_count, f"FULL commit shrink keeps {sqlite_count} rows, ours has {our_count}"
+  assert sqlite_sum == 45 and our_sum == sqlite_sum, f"FULL commit shrink keeps row sum {sqlite_sum}, ours has {our_sum}"
+  checks += 3
+  let incremental_unchanged = space.auto_vacuum_commit(base_snapshot, vacuum_limits())?
+  assert incremental_unchanged.page_count == base_snapshot.page_count, "the FULL commit step keeps an INCREMENTAL database page count"
+  assert incremental_unchanged.overlay == base_snapshot.overlay, "the FULL commit step leaves an INCREMENTAL database overlay unchanged"
+  let plain = space.new_database(512)?
+  let grown = space.allocate(plain, lim(100))?
+  let freed = space.free(grown.snapshot, grown.page, lim(100))?
+  let plain_unchanged = space.auto_vacuum_commit(freed, vacuum_limits())?
+  assert plain_unchanged.page_count == freed.page_count, "the FULL commit step keeps a plain database page count"
+  assert plain_unchanged.overlay == freed.overlay, "the FULL commit step leaves a plain database overlay unchanged"
+  checks += 2
+  let truncated_raw = crafted_bytes[..105 * 512]
+  let fixed_pages = patched_u32(truncated_raw, 28, 105)?
+  let change_counter = byte_u32(fixed_pages, 24)
+  let truncated_bytes = patched_u32(fixed_pages, 92, change_counter)?
+  let truncated_path = dir / "full_commit_truncated.db"
+  truncated_path.write(truncated_bytes)?
+  let truncated_snapshot = source.open_quiescent(truncated_path)?
+  let refused = match space.auto_vacuum_commit(space.open(truncated_snapshot)?, vacuum_limits()) {
+    Err(failure.DbError.Corrupt {page, ..}) => page == 105,
+    else => false,
+  }
+  assert refused, "a FULL commit with the last page a pointer-map page is Corrupt naming that page"
+  let trunc_db = sqlite.open(truncated_path)?
+  let trunc_outcome = trunc_db.execute("PRAGMA user_version = 7")
+  let _ = trunc_db.close()
+  assert trunc_outcome is Err(_), "SQLite refuses a write commit when the last page is a pointer-map page"
+  checks += 1
+  Ok(checks)
+}
+
+proc engine_int(db: file.Database, sql: Str) -> Result[EngineInt] {
+  let maybe = parser.parse_next(sql, engine_limits())?
+  if maybe == null { fail "empty engine statement" }
+  let parsed = maybe ?? ast.Parsed(statement: ast.Commit, text: "", parameter_names: [], tail: "")
+  let call = file.step(db, parsed, [])
+  let ready = call.result?
+  var value = -1
+  if ready.rows.len() > 0 and ready.rows[0].len() > 0 {
+    match ready.rows[0][0] {
+      value.SqlInt(number) => { value = number },
+      else => {},
+    }
+  }
+  Ok(EngineInt(database: call.database, value: value))
+}
+
+proc check_engine_int(db_in: file.Database, sql: Str, expected: Int, label: Str) -> Result[file.Database] {
+  let call = engine_int(db_in, sql)?
+  assert call.value == expected, f"{label}: engine {sql} is {call.value}, expected {expected}"
+  Ok(call.database)
+}
+
+proc check_sqlite_int(sdb, sql: Str, expected: Int, label: Str) -> Result[Unit] {
+  let rows = sdb.query(sql)?
+  let value = int_cell(rows.rows[0][0])
+  assert value == expected, f"{label}: SQLite {sql} is {value}, expected {expected}"
+  Ok(())
+}
+
+proc check_sqlite_rows(sdb, expected_count: Int, expected_sum: Int, label: Str) -> Result[Unit] {
+  let count_rows = sdb.query("SELECT count(*) FROM big")?
+  let sum_rows = sdb.query("SELECT sum(id) FROM big")?
+  let count = int_cell(count_rows.rows[0][0])
+  let total = int_cell(sum_rows.rows[0][0])
+  assert count == expected_count, f"{label}: SQLite row count is {count}, expected {expected_count}"
+  assert total == expected_sum, f"{label}: SQLite row sum is {total}, expected {expected_sum}"
+  Ok(())
+}
+
+proc check_engine_rows(db_in: file.Database, expected_count: Int, expected_sum: Int, label: Str) -> Result[file.Database] {
+  let count_call = engine_int(db_in, "SELECT count(*) FROM big")?
+  assert count_call.value == expected_count, f"{label}: engine row count is {count_call.value}, expected {expected_count}"
+  let sum_call = engine_int(count_call.database, "SELECT sum(id) FROM big")?
+  assert sum_call.value == expected_sum, f"{label}: engine row sum is {sum_call.value}, expected {expected_sum}"
+  Ok(sum_call.database)
+}
+
+proc check_engine_full_auto_vacuum(dir: Path) -> Result[Int] {
+  var checks = 0
+  let epath = dir / "engine_full.db"
+  let spath = dir / "sqlite_full.db"
+  let _ = epath.remove()
+  let _ = spath.remove()
+  var db = file.open(epath, conn.OpenCreate, engine_limits())?
+  db = engine_step(db, "PRAGMA auto_vacuum = FULL", [])?
+  let sdb = sqlite.open(spath)?
+  let _ = sdb.execute("PRAGMA auto_vacuum = FULL")?
+  db = engine_step(db, "CREATE TABLE big(id INTEGER PRIMARY KEY, tag TEXT, b BLOB)", [])?
+  let _ = sdb.execute("CREATE TABLE big(id INTEGER PRIMARY KEY, tag TEXT, b BLOB)")?
+  db = engine_step(db, "CREATE INDEX big_tag ON big(tag)", [])?
+  let _ = sdb.execute("CREATE INDEX big_tag ON big(tag)")?
+  for i in range(12) {
+    db = engine_step(db, f"INSERT INTO big VALUES({i}, 'tag{i}', zeroblob(6000))", [])?
+    let _ = sdb.execute(f"INSERT INTO big VALUES({i}, 'tag{i}', zeroblob(6000))")?
+  }
+  let peak = space.read_header(db.connection.snapshot)?
+  let sqlite_peak = int_cell(sdb.query("PRAGMA page_count")?.rows[0][0])
+  assert peak.freelist_pages == 0 and peak.largest_root_page > 0 and peak.incremental_vacuum == 0, f"engine FULL inserts leave freelist {peak.freelist_pages}, largest root {peak.largest_root_page}"
+  db = check_engine_int(db, "PRAGMA auto_vacuum", 1, "after inserts")?
+  db = check_engine_int(db, "PRAGMA page_count", peak.page_count, "after inserts")?
+  let _ = check_sqlite_int(sdb, "PRAGMA freelist_count", 0, "after inserts")?
+  let _ = check_sqlite_int(sdb, "PRAGMA auto_vacuum", 1, "after inserts")?
+  let _ = check_engine_rows(db, 12, 66, "after inserts")?
+  let _ = check_sqlite_rows(sdb, 12, 66, "after inserts")?
+  checks += 5
+  db = engine_step(db, "DELETE FROM big WHERE id >= 5", [])?
+  let _ = sdb.execute("DELETE FROM big WHERE id >= 5")?
+  let after_delete = space.read_header(db.connection.snapshot)?
+  let sqlite_after_delete = int_cell(sdb.query("PRAGMA page_count")?.rows[0][0])
+  assert after_delete.freelist_pages == 0, f"FULL autocommit delete leaves freelist {after_delete.freelist_pages}"
+  assert after_delete.page_count < peak.page_count, f"FULL autocommit delete shrinks {peak.page_count} pages to {after_delete.page_count}"
+  assert sqlite_after_delete < sqlite_peak, "SQLite FULL autocommit delete shrinks the database"
+  let _ = check_sqlite_int(sdb, "PRAGMA freelist_count", 0, "after autocommit delete")?
+  let _ = check_engine_int(db, "PRAGMA page_count", after_delete.page_count, "after autocommit delete")?
+  let _ = check_engine_rows(db, 5, 10, "after autocommit delete")?
+  let _ = check_sqlite_rows(sdb, 5, 10, "after autocommit delete")?
+  checks += 5
+  let before_txn_engine = after_delete.page_count
+  let before_txn_sqlite = sqlite_after_delete
+  db = engine_step(db, "BEGIN", [])?
+  let _ = sdb.execute("BEGIN")?
+  db = engine_step(db, "DELETE FROM big WHERE id >= 2", [])?
+  let _ = sdb.execute("DELETE FROM big WHERE id >= 2")?
+  let mid = space.read_header(db.connection.snapshot)?
+  assert mid.freelist_pages > 0, f"the engine keeps {mid.freelist_pages} free pages until COMMIT"
+  assert mid.page_count == before_txn_engine, f"the engine keeps page count {mid.page_count} until COMMIT"
+  let _ = check_engine_int(db, "PRAGMA page_count", before_txn_engine, "inside the transaction")?
+  let sqlite_mid_free = int_cell(sdb.query("PRAGMA freelist_count")?.rows[0][0])
+  let sqlite_mid_pages = int_cell(sdb.query("PRAGMA page_count")?.rows[0][0])
+  assert sqlite_mid_free > 0 and sqlite_mid_pages == before_txn_sqlite, f"SQLite keeps {sqlite_mid_free} free pages and {sqlite_mid_pages} pages inside the transaction"
+  checks += 3
+  db = engine_step(db, "COMMIT", [])?
+  let _ = sdb.execute("COMMIT")?
+  let after_commit = space.read_header(db.connection.snapshot)?
+  let sqlite_after_commit = int_cell(sdb.query("PRAGMA page_count")?.rows[0][0])
+  assert after_commit.freelist_pages == 0, f"FULL commit leaves freelist {after_commit.freelist_pages}"
+  assert after_commit.page_count < before_txn_engine, f"FULL commit shrinks {before_txn_engine} pages to {after_commit.page_count}"
+  assert sqlite_after_commit < before_txn_sqlite, "SQLite FULL commit shrinks the database"
+  let _ = check_sqlite_int(sdb, "PRAGMA freelist_count", 0, "after commit")?
+  let _ = check_engine_int(db, "PRAGMA page_count", after_commit.page_count, "after commit")?
+  let _ = check_engine_rows(db, 2, 1, "after commit")?
+  let _ = check_sqlite_rows(sdb, 2, 1, "after commit")?
+  checks += 5
+  db = engine_step(db, "DROP INDEX big_tag", [])?
+  let _ = sdb.execute("DROP INDEX big_tag")?
+  let after_index = space.read_header(db.connection.snapshot)?
+  assert after_index.freelist_pages == 0, f"FULL commit after dropping the index leaves freelist {after_index.freelist_pages}"
+  let _ = check_sqlite_int(sdb, "PRAGMA freelist_count", 0, "after dropping the index")?
+  let _ = check_engine_rows(db, 2, 1, "after dropping the index")?
+  checks += 2
+  db = engine_step(db, "DROP TABLE big", [])?
+  let _ = sdb.execute("DROP TABLE big")?
+  let after_drop = space.read_header(db.connection.snapshot)?
+  let sqlite_drop_pages = int_cell(sdb.query("PRAGMA page_count")?.rows[0][0])
+  assert after_drop.freelist_pages == 0, f"FULL commit after dropping every table leaves freelist {after_drop.freelist_pages}"
+  assert after_drop.page_count == 1 and sqlite_drop_pages == 1, f"FULL commit after dropping every table shrinks to one page: engine {after_drop.page_count}, SQLite {sqlite_drop_pages}"
+  assert after_drop.largest_root_page == 1 and after_drop.incremental_vacuum == 0, f"an empty FULL database keeps largest root page 1 and the FULL flag: {after_drop.largest_root_page}/{after_drop.incremental_vacuum}"
+  let _ = check_sqlite_int(sdb, "PRAGMA page_count", 1, "after dropping every table")?
+  let _ = check_sqlite_int(sdb, "PRAGMA auto_vacuum", 1, "after dropping every table")?
+  let _ = check_engine_int(db, "PRAGMA page_count", 1, "after dropping every table")?
+  let _ = check_engine_int(db, "PRAGMA auto_vacuum", 1, "after dropping every table")?
+  checks += 6
+  let _ = sdb.close()?
+  let _ = file.close(db)?
+  let lines = integrity_lines(epath)?
+  assert freelist_clean(lines), f"SQLite accepts the engine's FULL auto-vacuum database: {joined(lines)}"
+  assert native_integrity_ok(epath)?, "our integrity_check accepts the engine's FULL auto-vacuum database"
+  let closed_pages = source.open_quiescent(epath)?
+  let final_header = space.read_header(closed_pages)?
+  assert final_header.page_count == 1 and final_header.freelist_pages == 0, "the closed engine database is one page with no freelist"
+  assert sqlite_int(epath, "PRAGMA page_count")? == 1, "SQLite reads the closed engine database as one page"
+  checks += 4
+  Ok(checks)
+}
+
 proc check_limits_and_errors(dir: Path) -> Result[Int] {
   var checks = 0
   let bad_size = match space.new_database(1000) {
@@ -692,6 +962,8 @@ proc main() {
   let auto_files = check_auto_vacuum_files(dir)?
   let vacuum = check_incremental_vacuum(dir)?
   let engine_auto = check_engine_auto_vacuum(dir)?
+  let full_commit = check_full_auto_vacuum_commit(dir)?
+  let engine_full = check_engine_full_auto_vacuum(dir)?
   let bounds = check_limits_and_errors(dir)?
 
   var random_operations = 0
@@ -708,6 +980,6 @@ proc main() {
   assert random_operations == 6000, f"expected 6000 random operations, ran {random_operations}"
   assert random_checks == 60, f"expected 60 integrity checks, ran {random_checks}"
   assert negative == 1, "the negative control detects a wrong freelist count"
-  print f"reference empty_databases={empties} auto_empty={auto_empty} auto_files={auto_files} vacuum_steps={vacuum.operations} engine_auto={engine_auto} random_operations={random_operations} integrity_checks={random_checks + multi.checks + takeover.checks + long.checks + vacuum.checks} multi_trunk={multi.trunks} sqlite_takeover_trunks={takeover.trunks} boundary_checks={bounds} negative_controls={negative} disagreements=0"
+  print f"reference empty_databases={empties} auto_empty={auto_empty} auto_files={auto_files} vacuum_steps={vacuum.operations} engine_auto={engine_auto} full_commit={full_commit} engine_full={engine_full} random_operations={random_operations} integrity_checks={random_checks + multi.checks + takeover.checks + long.checks + vacuum.checks} multi_trunk={multi.trunks} sqlite_takeover_trunks={takeover.trunks} boundary_checks={bounds} negative_controls={negative} disagreements=0"
   print "reference ok"
 }

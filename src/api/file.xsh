@@ -823,7 +823,11 @@ proc commit_wal_snapshot(database: Database, connection: conn.Connection, base: 
       Ok(_) => {}
     }
   }
-  let snapshot = connection.snapshot
+  var snapshot = connection.snapshot
+  match space.auto_vacuum_commit(snapshot, connection.limits) {
+    Ok(next) => { snapshot = next },
+    Err(error) => { return CommitOutcome(database: db, result: Err(error)) },
+  }
   var delta: Map[Bytes] = {}
   for {key: key, value: image} in snapshot.overlay {
     let number = match key.parse_int_decimal() {
@@ -915,7 +919,11 @@ proc commit_snapshot(database: Database, connection: conn.Connection, base: cpag
     Err(error) => { return CommitOutcome(database: db, result: Err(error)) },
     Ok(_) => {}
   }
-  let snapshot = connection.snapshot
+  var snapshot = connection.snapshot
+  match space.auto_vacuum_commit(snapshot, connection.limits) {
+    Ok(next) => { snapshot = next },
+    Err(error) => { return CommitOutcome(database: db, result: Err(error)) },
+  }
   var current = db
   if connection.journal == transaction.NoJournal {
     let call = journal.commit_no_journal(ops, db.state, snapshot, connection.limits, connection.sync, pragma.durability_of(connection))
