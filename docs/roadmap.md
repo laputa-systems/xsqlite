@@ -8,6 +8,23 @@ has 12 host timeouts. See [qualification](qualification.md) for the measurements
 receipt keys and procedures. Historical implementation results remain available
 in Git at `3e1c0c8e8bac0175817bd4cc8f048344056bf769`.
 
+Recorded implementation results (not exact-head qualification):
+
+- The frozen inventory covers 392 features, with 255 required features mapped
+  to tests and zero scope blockers; `conformance/freeze.xsh` checks the mapping.
+- SQL execution covers SELECT, DML, DDL, transactions, FTS5, JSON and other
+  admitted semantics. The SQLite-oracle references and packs record the
+  comparisons; `conformance/native.tsv` is a historical ratchet, not C6 proof.
+- File connections implement rollback-journal and WAL reads, commits and
+  checkpoints. `tests/api/wal_file_reference.xsh` records cross-tool cases;
+  the fault campaigns distinguish process death from device persistence.
+- Four public consumer scripts completed strict replay with 280 comparisons;
+  `dev/replay/run.xsh --strict` rejects unsupported or missing work.
+- The last frozen-engine run recorded 22/22 packs per host and all 622 corpus
+  rows per host, including the verified empty oracle file; 12 timed-out rows
+  keep C6 closed. The receipt keys and all host results are in
+  [qualification](qualification.md).
+
 Open outcomes, dependencies and holds are in [typed tickets](../work/tickets/).
 The frozen-engine owner decision is [XSQL-5](../work/tickets/XSQL-5.json);
 qualification is [XSQL-1](../work/tickets/XSQL-1.json). Production use remains

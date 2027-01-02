@@ -41,3 +41,4 @@ qualify-gate:
 	$(XSH) dev/qualify/gate.xsh
 check-ledger:
 	@$(LEDGER) -v mode=check conformance/units.tsv
+	@sh tests/scope.sh
