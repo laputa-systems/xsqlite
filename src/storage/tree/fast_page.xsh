@@ -1,18 +1,22 @@
 ##! Lazy b-tree page access and leaf page encoders for the hot point-read and insert paths.
-##! read parses the page header, right child and cell pointer offsets without materializing
-##! cells; the cell accessors decode one cell on demand with the checks and Corrupt messages
-##! of storage.codec.page.decode; the update encoders write a canonical leaf page image with
-##! one fresh cell in place of or inserted into the decoded page so an insert does not build
-##! typed cells or re-encode through the generic page image path.
+##! read parses the page header and right child without materializing cells and exposes cell
+##! pointers through cell_offset, which reads the pointer array directly on trusted internal
+##! pages and uses the validated offset list on external pages; the cell accessors decode one
+##! cell on demand with the checks and Corrupt messages of storage.codec.page.decode. The
+##! update encoders write a leaf page image that appends the fresh cell below the content area
+##! and records a replaced or removed cell as a freeblock, so an insert or delete does not
+##! build typed cells, move existing cell bytes or re-encode through the generic page image
+##! path; page 1 and irregular pages fall back to the canonical rebuild.
 ##! Trust boundary: a page with an in-memory overlay image was written by xsqlite in this
-##! session and is trusted internal state, so read skips full page validation and the cell
-##! accessors keep only their local checks. A page without an overlay image is read from the
-##! database file and is untrusted external input: read runs storage.codec.page.decode over
-##! the whole image before returning the lazy page, so its header, cell pointer array, cell
-##! geometry, freeblocks and fragments are validated before the fast path trusts them; tree
-##! readers and writers additionally validate every cell record and the page key or rowid
-##! order and parent bounds for external pages. Region overlap, cross-page structure and
-##! pages no access path visits remain the domain of the structure walks and integrity_check.
+##! session and is trusted internal state, so read skips full page validation and cell
+##! pointer bounds and the cell accessors keep only their local checks. A page without an
+##! overlay image is read from the database file and is untrusted external input: read runs
+##! storage.codec.page.decode over the whole image before returning the lazy page, so its
+##! header, cell pointer array, cell geometry, freeblocks and fragments are validated before
+##! the fast path trusts them; tree readers and writers additionally validate every cell
+##! record and the page key or rowid order and parent bounds for external pages. Region
+##! overlap, cross-page structure and pages no access path visits remain the domain of the
+##! structure walks and integrity_check.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -30,10 +34,20 @@ export type RawPage = {
   content_start: Int,
   first_free: Int,
   fragments: Int,
+  ncell: Int,
+  ptr_start: Int,
   offsets: List[Int],
   offsets_sorted: Bool,
+  has_offsets: Bool,
   right_child: Int?,
   internal: Bool,
+}
+
+## Returns the byte offset of cell index in raw: the prebuilt list for external pages, the validated pointer array for trusted internal pages.
+export pure cell_offset(raw: RawPage, index: Int) -> Int {
+  if raw.has_offsets { return raw.offsets[index] }
+  let at = raw.ptr_start + index * 2
+  (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
 }
 
 type Chunk = {length: Int, pieces: List[Bytes]}
@@ -184,14 +198,14 @@ export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failur
   if !internal {
     let _ = pagecodec.decode(image, number, usable_size)?
   }
-  if !page_size_is_valid(page_size) {
+  if page_size != 512 and page_size != 1024 and page_size != 2048 and page_size != 4096 and page_size != 8192 and page_size != 16384 and page_size != 32768 and page_size != 65536 {
     return Err(failure.DbError.Corrupt(page: number, message: f"invalid page size {page_size}"))
   }
   if usable_size < 480 or usable_size > page_size or page_size - usable_size > 255 {
     return Err(failure.DbError.Corrupt(page: number, message: f"invalid usable size {usable_size} for page size {page_size}"))
   }
   let lock = 1073741824 / page_size + 1
-  let hdr = pagecodec.header_offset(number)
+  let hdr = if number == 1 { 100 } else { 0 }
   if hdr + 8 > usable_size {
     return Err(failure.DbError.Corrupt(page: number, message: "b-tree header exceeds usable size"))
   }
@@ -236,7 +250,15 @@ export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failur
   var right_child: Int? = null
   if interior {
     let raw_right = read_u32(image, hdr + 8)
-    validate_reference(raw_right, number, lock, "interior right child")?
+    if raw_right == 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "interior right child page number is zero"))
+    }
+    if raw_right == number {
+      return Err(failure.DbError.Corrupt(page: number, message: "interior right child points to the page itself"))
+    }
+    if raw_right == lock {
+      return Err(failure.DbError.Corrupt(page: number, message: "interior right child is the lock-byte page"))
+    }
     right_child = raw_right
   }
   var free_cur = first_free
@@ -274,23 +296,25 @@ export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failur
   }
   var offsets: List[Int] = []
   var offsets_sorted = true
-  var prev_offset = 0
-  for i in range(ncell) {
-    let at = ptr_start + i * 2
-    let cell_offset = (image.byte_at(at) ?? 0) * 256 + (image.byte_at(at + 1) ?? 0)
-    if cell_offset < content_start or cell_offset >= usable_size {
-      return Err(failure.DbError.Corrupt(page: number, message: f"cell {i} offset {cell_offset} is outside the cell content area"))
+  if !internal {
+    var prev_offset = 0
+    for i in range(ncell) {
+      let at = ptr_start + i * 2
+      let cell_offset = (image.byte_at(at) ?? 0) * 256 + (image.byte_at(at + 1) ?? 0)
+      if cell_offset < content_start or cell_offset >= usable_size {
+        return Err(failure.DbError.Corrupt(page: number, message: f"cell {i} offset {cell_offset} is outside the cell content area"))
+      }
+      if i > 0 and cell_offset <= prev_offset { offsets_sorted = false }
+      prev_offset = cell_offset
+      offsets += [cell_offset]
     }
-    if i > 0 and cell_offset <= prev_offset { offsets_sorted = false }
-    prev_offset = cell_offset
-    offsets += [cell_offset]
   }
-  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, offsets: offsets, offsets_sorted: offsets_sorted, right_child: right_child, internal: internal))
+  Ok(RawPage(kind: kind, image: image, page_number: number, usable_size: usable_size, lock: lock, content_start: content_start, first_free: first_free, fragments: fragments, ncell: ncell, ptr_start: ptr_start, offsets: offsets, offsets_sorted: offsets_sorted, has_offsets: !internal, right_child: right_child, internal: internal))
 }
 
 ## Decodes one index leaf cell from a parsed page.
 export proc index_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.IndexLeafCell, failure.DbError] {
-  let off = raw.offsets[index]
+  let off = cell_offset(raw, index)
   if off < 0 or off >= raw.usable_size {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
@@ -327,7 +351,7 @@ export proc index_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.IndexL
 
 ## Decodes one index interior cell from a parsed page.
 export proc index_interior_cell(raw: RawPage, index: Int) -> Result[pagecodec.IndexInteriorCell, failure.DbError] {
-  let off = raw.offsets[index]
+  let off = cell_offset(raw, index)
   if off > raw.usable_size - 4 {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "index interior cell header exceeds the page"))
   }
@@ -369,8 +393,8 @@ export proc index_interior_cell(raw: RawPage, index: Int) -> Result[pagecodec.In
 }
 
 ## Decodes one table leaf cell from a parsed page.
-export proc table_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableLeafCell, failure.DbError] {
-  let off = raw.offsets[index]
+export proc table_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableLeafCell, failure.DbError> {
+  let off = cell_offset(raw, index)
   let usable = raw.usable_size
   if off < 0 or off >= usable {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
@@ -429,7 +453,7 @@ export proc table_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableL
 
 ## Decodes only the rowid of one table leaf cell, without its payload slice.
 export proc table_leaf_rowid(raw: RawPage, index: Int) -> Result[Int, failure.DbError] {
-  let off = raw.offsets[index]
+  let off = cell_offset(raw, index)
   if off < 0 or off >= raw.usable_size {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
@@ -459,7 +483,7 @@ export proc table_leaf_rowid(raw: RawPage, index: Int) -> Result[Int, failure.Db
 
 ## Decodes one table interior cell from a parsed page.
 export proc table_interior_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableInteriorCell, failure.DbError] {
-  let off = raw.offsets[index]
+  let off = cell_offset(raw, index)
   if off > raw.usable_size - 4 {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "table interior cell header exceeds the page"))
   }
@@ -570,7 +594,7 @@ proc rebuild_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, 
   }
   let lock = 1073741824 / page_size + 1
   let hdr = pagecodec.header_offset(page_number)
-  let old_count = raw.offsets.len()
+  let old_count = raw.ncell
   let ncell = if replacing { old_count } else { old_count + 1 }
   var chunks: List[Chunk] = []
   for out_i in range(ncell) {
@@ -602,7 +626,7 @@ proc rebuild_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, 
       chunks += [Chunk(length: raw_len, pieces: pieces)]
     } else {
       let old_i = if replacing or out_i < position { out_i } else { out_i - 1 }
-      let off = raw.offsets[old_i]
+      let off = cell_offset(raw, old_i)
       if off < 0 or off >= raw.usable_size {
         return Err(failure.DbError.Corrupt(page: page_number, message: "varint offset is outside the page"))
       }
@@ -660,7 +684,7 @@ proc rebuild_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, 
   }
   let lock = 1073741824 / page_size + 1
   let hdr = pagecodec.header_offset(page_number)
-  let old_count = raw.offsets.len()
+  let old_count = raw.ncell
   let ncell = if replacing { old_count } else { old_count + 1 }
   var chunks: List[Chunk] = []
   for out_i in range(ncell) {
@@ -693,7 +717,7 @@ proc rebuild_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, 
       chunks += [Chunk(length: raw_len, pieces: pieces)]
     } else {
       let old_i = if replacing or out_i < position { out_i } else { out_i - 1 }
-      let off = raw.offsets[old_i]
+      let off = cell_offset(raw, old_i)
       if off < 0 or off >= raw.usable_size {
         return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
       }
@@ -757,249 +781,292 @@ proc rebuild_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, 
   assemble_leaf_image(header_prefix, page_number, page_size, usable_size, hdr, 13, ncell, chunks)
 }
 
-proc splice_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int, replacing: Bool, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
-  if page_number == 1 or header_prefix != null { return Ok(null) }
-  let lock = 1073741824 / page_size + 1
-  if page_number == lock { return Ok(null) }
-  let old_count = raw.offsets.len()
-  if raw.first_free != 0 or raw.fragments != 0 { return Ok(null) }
-  if replacing and (position < 0 or position >= old_count) { return Ok(null) }
-  if !replacing and (position < 0 or position > old_count) { return Ok(null) }
-  if fresh_payload_size < 0 { return Ok(null) }
+type PageEdit = {at: Int, bytes: Bytes}
+type FreeAdd = {first_free: Int, edits: List[PageEdit]}
+
+pure be_u16(value: Int) -> Bytes {
+  match bytes.from_ints([value.word_shr(8).word_and(255), value.word_and(255)]) {
+    Ok(buffer) => buffer,
+    Err(_) => b"",
+  }
+}
+
+pure read_u16(data: Bytes, at: Int) -> Int {
+  (data.byte_at(at) ?? 0) * 256 + (data.byte_at(at + 1) ?? 0)
+}
+
+pure freeblock_bytes(next: Int, size: Int) -> Bytes {
+  match bytes.from_ints([next.word_shr(8).word_and(255), next.word_and(255), size.word_shr(8).word_and(255), size.word_and(255)]) {
+    Ok(buffer) => buffer,
+    Err(_) => b"",
+  }
+}
+
+pure leaf_header(kind_byte: Int, first_free: Int, ncell: Int, content_start: Int, fragments: Int) -> Result[Bytes, failure.DbError] {
+  let content_raw = if content_start == 65536 { 0 } else { content_start }
+  match bytes.from_ints([kind_byte, first_free.word_shr(8).word_and(255), first_free.word_and(255), ncell.word_shr(8).word_and(255), ncell.word_and(255), content_raw.word_shr(8).word_and(255), content_raw.word_and(255), fragments]) {
+    Ok(buffer) => Ok(buffer),
+    Err(error) => Err(failure.DbError.Misuse(message: error.message)),
+  }
+}
+
+pure sorted_edits(edits_in: List[PageEdit]) -> List[PageEdit] {
+  var out: List[PageEdit] = []
+  for item in edits_in {
+    var placed = false
+    var next: List[PageEdit] = []
+    for existing in out {
+      if !placed and item.at < existing.at {
+        next += [item]
+        placed = true
+      }
+      next += [existing]
+    }
+    if !placed { next += [item] }
+    out = next
+  }
+  out
+}
+
+pure apply_edits(image: Bytes, start: Int, end: Int, edits_in: List[PageEdit]) -> List[Bytes] {
+  var pieces: List[Bytes] = []
+  var cursor = start
+  for item in sorted_edits(edits_in) {
+    let edit_end = item.at + item.bytes.len()
+    if item.at < cursor or edit_end > end { continue }
+    if item.at > cursor { pieces += [image[cursor..item.at]] }
+    pieces += [item.bytes]
+    cursor = edit_end
+  }
+  if cursor < end { pieces += [image[cursor..end]] }
+  pieces
+}
+
+proc add_freeblock(image: Bytes, usable_size: Int, first_free: Int, hole_off: Int, hole_size: Int) -> Result[FreeAdd?, failure.DbError] {
+  let none: FreeAdd? = null
+  if hole_size < 4 or hole_size > 65535 or hole_off < 0 or hole_off > usable_size - hole_size { return Ok(none) }
+  var edits: List[PageEdit] = []
+  var first = first_free
+  var prev = 0
+  var prev_size = 0
+  var cur = first_free
+  var steps = 0
+  loop {
+    if cur == 0 {
+      if prev != 0 and prev + prev_size == hole_off {
+        if prev_size + hole_size > 65535 { return Ok(none) }
+        edits += [PageEdit(at: prev + 2, bytes: be_u16(prev_size + hole_size))]
+        let merged: FreeAdd? = FreeAdd(first_free: first, edits: edits)
+        return Ok(merged)
+      }
+      if prev == 0 {
+        first = hole_off
+      } else {
+        edits += [PageEdit(at: prev, bytes: be_u16(hole_off))]
+      }
+      edits += [PageEdit(at: hole_off, bytes: freeblock_bytes(0, hole_size))]
+      let out: FreeAdd? = FreeAdd(first_free: first, edits: edits)
+      return Ok(out)
+    }
+    steps += 1
+    if steps > 16384 { return Ok(none) }
+    if cur < 4 or cur > usable_size - 4 { return Ok(none) }
+    let next = read_u16(image, cur)
+    let size = read_u16(image, cur + 2)
+    if size < 4 or size > usable_size - cur { return Ok(none) }
+    if hole_off < cur {
+      if hole_off + hole_size > cur { return Ok(none) }
+      let before_merges = prev != 0 and prev + prev_size == hole_off
+      let after_merges = hole_off + hole_size == cur
+      if before_merges and after_merges {
+        if prev_size + hole_size + size > 65535 { return Ok(none) }
+        edits += [PageEdit(at: prev, bytes: freeblock_bytes(next, prev_size + hole_size + size))]
+        let both: FreeAdd? = FreeAdd(first_free: first, edits: edits)
+        return Ok(both)
+      }
+      if before_merges {
+        if prev_size + hole_size > 65535 { return Ok(none) }
+        edits += [PageEdit(at: prev + 2, bytes: be_u16(prev_size + hole_size))]
+        let grew: FreeAdd? = FreeAdd(first_free: first, edits: edits)
+        return Ok(grew)
+      }
+      if prev == 0 {
+        first = hole_off
+      } else {
+        edits += [PageEdit(at: prev, bytes: be_u16(hole_off))]
+      }
+      if after_merges {
+        if hole_size + size > 65535 { return Ok(none) }
+        edits += [PageEdit(at: hole_off, bytes: freeblock_bytes(next, hole_size + size))]
+      } else {
+        edits += [PageEdit(at: hole_off, bytes: freeblock_bytes(cur, hole_size))]
+      }
+      let out: FreeAdd? = FreeAdd(first_free: first, edits: edits)
+      return Ok(out)
+    }
+    if cur + size > hole_off { return Ok(none) }
+    if next != 0 and (next <= cur or next > usable_size - 4) { return Ok(none) }
+    prev = cur
+    prev_size = size
+    cur = next
+  }
+  Ok(none)
+}
+
+proc index_cell_span(raw: RawPage, off: Int) -> Result[Int, failure.DbError] {
+  if off < 0 or off >= raw.usable_size { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page")) }
+  let b0 = raw.image.byte_at(off) ?? 0
+  var payload_size = 0
+  var vlen = 1
+  if b0 < 128 {
+    payload_size = b0
+  } else {
+    let decoded = decode_varint(raw.image, off, raw.usable_size, raw.page_number)?
+    payload_size = decoded.value
+    vlen = decoded.next - off
+  }
+  if payload_size < 0 { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "negative payload size in index leaf cell")) }
+  let local = index_local_len(raw.usable_size, payload_size)
+  var raw_len = vlen + local
+  if local < payload_size { raw_len += 4 }
+  if raw_len < 4 { raw_len = 4 }
+  Ok(raw_len)
+}
+
+proc table_cell_span(raw: RawPage, off: Int) -> Result[Int, failure.DbError] {
+  if off < 0 or off >= raw.usable_size { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page")) }
+  let b0 = raw.image.byte_at(off) ?? 0
+  var payload_size = 0
+  var at = 0
+  if b0 < 128 {
+    payload_size = b0
+    at = off + 1
+  } else {
+    let decoded = decode_varint(raw.image, off, raw.usable_size, raw.page_number)?
+    payload_size = decoded.value
+    at = decoded.next
+  }
+  if payload_size < 0 { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "negative payload size in table leaf cell")) }
+  if at < 0 or at >= raw.usable_size { return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page")) }
+  let r0 = raw.image.byte_at(at) ?? 0
+  var rowid_len = 0
+  if r0 < 128 {
+    rowid_len = 1
+  } else if at + 1 < raw.usable_size and (raw.image.byte_at(at + 1) ?? 0) < 128 {
+    rowid_len = 2
+  } else {
+    let decoded_rowid = decode_varint(raw.image, at, raw.usable_size, raw.page_number)?
+    rowid_len = decoded_rowid.next - at
+  }
+  let local = if payload_size > raw.usable_size - 35 { table_local_len(raw.usable_size, payload_size) } else { payload_size }
+  var payload_vlen = 1
+  if b0 >= 128 {
+    let again = decode_varint(raw.image, off, raw.usable_size, raw.page_number)?
+    payload_vlen = again.next - off
+  }
+  var raw_len = payload_vlen + rowid_len + local
+  if local < payload_size { raw_len += 4 }
+  if raw_len < 4 { raw_len = 4 }
+  Ok(raw_len)
+}
+
+proc index_leaf_fresh(fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?, page_number: Int, lock: Int) -> Result[Bytes?, failure.DbError] {
+  let none: Bytes? = null
+  if fresh_payload_size < 0 { return Ok(none) }
   let vp = varint_bytes(fresh_payload_size)
   var fresh_len = vp.len() + fresh_local.len()
-  var fresh_pieces: List[Bytes] = [vp, fresh_local]
+  var pieces: List[Bytes] = [vp, fresh_local]
   if fresh_local.len() < fresh_payload_size or fresh_overflow != null {
     if fresh_local.len() < fresh_payload_size {
-      if fresh_overflow == null { return Ok(null) }
+      if fresh_overflow == null { return Ok(none) }
       let page_ref = fresh_overflow ?? 0
       check_encode_reference(page_ref, page_number, lock, "index leaf overflow")?
-      fresh_pieces += [be_u32(page_ref)]
+      pieces += [be_u32(page_ref)]
       fresh_len += 4
     } else {
-      return Ok(null)
+      return Ok(none)
     }
   }
-  let fresh_pad = if fresh_len < 4 { 4 - fresh_len } else { 0 }
-  if fresh_pad > 0 {
-    fresh_pieces += [zero_pad(fresh_pad)]
-    fresh_len = 4
-  }
-  if old_count > 0 {
-    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
-  } else if raw.content_start != usable_size {
-    return Ok(null)
-  }
-  let anchor = if position < old_count { raw.offsets[position] } else { usable_size }
-  var old_len = 0
-  if replacing {
-    if position + 1 < old_count {
-      old_len = raw.offsets[position + 1] - raw.offsets[position]
-    } else {
-      old_len = usable_size - raw.offsets[position]
-    }
-    if old_len < 4 { return Ok(null) }
-  }
-  let delta = old_len - fresh_len
-  if replacing and delta == 0 {
-    let old_ptr_end = 8 + 2 * old_count
-    let old_gap = raw.content_start - old_ptr_end
-    let old_content_raw = if raw.content_start == 65536 { 0 } else { raw.content_start }
-    let exact_header = match bytes.from_ints([10, 0, 0, old_count.word_shr(8).word_and(255), old_count.word_and(255), old_content_raw.word_shr(8).word_and(255), old_content_raw.word_and(255), 0]) {
-      Ok(buffer) => buffer,
-      Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-    }
-    var pieces: List[Bytes] = [exact_header]
-    if old_ptr_end > 8 { pieces += [raw.image[8..old_ptr_end]] }
-    if old_gap > 0 {
-      match bytes.zero(old_gap) {
-        Ok(data) => { pieces += [data] },
-        Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-      }
-    }
-    if anchor > raw.content_start { pieces += [raw.image[raw.content_start..anchor]] }
-    for piece in fresh_pieces { pieces += [piece] }
-    if anchor + old_len < usable_size { pieces += [raw.image[anchor + old_len..usable_size]] }
-    let reserved = page_size - usable_size
-    if reserved > 0 {
-      match bytes.zero(reserved) {
-        Ok(data) => { pieces += [data] },
-        Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-      }
-    }
-    return Ok(bytes.concat(pieces))
-  }
-  let ncell = old_count + (if replacing { 0 } else { 1 })
-  let ptr_end = 8 + ncell * 2
-  let total_old = usable_size - raw.content_start
-  let new_total = total_old - old_len + fresh_len
-  let new_cs = usable_size - new_total
-  if ptr_end > usable_size or new_cs < ptr_end { return Ok(null) }
-  let content_raw = if new_cs == 65536 { 0 } else { new_cs }
-  let header_bytes = match bytes.from_ints([10, 0, 0, ncell.word_shr(8).word_and(255), ncell.word_and(255), content_raw.word_shr(8).word_and(255), content_raw.word_and(255), 0]) {
-    Ok(buffer) => buffer,
-    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-  }
-  var pieces: List[Bytes] = [header_bytes]
-  if position > 0 {
-    var prefix: List[Int] = []
-    var k = 0
-    while k < position {
-      let ptr = raw.offsets[k] + delta
-      if ptr < 0 or ptr > 65535 { return Ok(null) }
-      prefix += [ptr.word_shr(8).word_and(255), ptr.word_and(255)]
-      k += 1
-    }
-    let prefix_bytes = match bytes.from_ints(prefix) {
-      Ok(buffer) => buffer,
-      Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-    }
-    pieces += [prefix_bytes]
-  }
-  let fresh_ptr = anchor + delta
-  if fresh_ptr < 0 or fresh_ptr > 65535 { return Ok(null) }
-  let fresh_ptr_bytes = match bytes.from_ints([fresh_ptr.word_shr(8).word_and(255), fresh_ptr.word_and(255)]) {
-    Ok(buffer) => buffer,
-    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-  }
-  pieces += [fresh_ptr_bytes]
-  let old_ptr_start = if replacing { 8 + 2 * (position + 1) } else { 8 + 2 * position }
-  let old_ptr_end = 8 + 2 * old_count
-  if old_ptr_end > old_ptr_start {
-    pieces += [raw.image[old_ptr_start..old_ptr_end]]
-  }
-  let gap = new_cs - ptr_end
-  if gap > 0 {
-    match bytes.zero(gap) {
-      Ok(data) => { pieces += [data] },
-      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-    }
-  }
-  if anchor > raw.content_start { pieces += [raw.image[raw.content_start..anchor]] }
-  for piece in fresh_pieces { pieces += [piece] }
-  let after_start = if replacing { anchor + old_len } else { anchor }
-  if after_start < usable_size { pieces += [raw.image[after_start..usable_size]] }
-  let reserved = page_size - usable_size
-  if reserved > 0 {
-    match bytes.zero(reserved) {
-      Ok(data) => { pieces += [data] },
-      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-    }
+  if fresh_len < 4 {
+    pieces += [zero_pad(4 - fresh_len)]
   }
   Ok(bytes.concat(pieces))
 }
 
-proc splice_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int, replacing: Bool, fresh_rowid: Int, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
-  if page_number == 1 or header_prefix != null { return Ok(null) }
-  let lock = 1073741824 / page_size + 1
-  if page_number == lock { return Ok(null) }
-  let old_count = raw.offsets.len()
-  if raw.first_free != 0 or raw.fragments != 0 { return Ok(null) }
-  if replacing and (position < 0 or position >= old_count) { return Ok(null) }
-  if !replacing and (position < 0 or position > old_count) { return Ok(null) }
-  if fresh_payload_size < 0 { return Ok(null) }
+proc table_leaf_fresh(rowid: Int, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?, page_number: Int, lock: Int) -> Result[Bytes?, failure.DbError] {
+  let none: Bytes? = null
+  if fresh_payload_size < 0 { return Ok(none) }
   let vpayload = varint_bytes(fresh_payload_size)
-  let vrowid = varint_bytes(fresh_rowid)
+  let vrowid = varint_bytes(rowid)
   var fresh_len = vpayload.len() + vrowid.len() + fresh_local.len()
-  var fresh_pieces: List[Bytes] = [vpayload, vrowid, fresh_local]
+  var pieces: List[Bytes] = [vpayload, vrowid, fresh_local]
   if fresh_local.len() < fresh_payload_size or fresh_overflow != null {
     if fresh_local.len() < fresh_payload_size {
-      if fresh_overflow == null { return Ok(null) }
+      if fresh_overflow == null { return Ok(none) }
       let page_ref = fresh_overflow ?? 0
       check_encode_reference(page_ref, page_number, lock, "table leaf overflow")?
-      fresh_pieces += [be_u32(page_ref)]
+      pieces += [be_u32(page_ref)]
       fresh_len += 4
     } else {
-      return Ok(null)
+      return Ok(none)
     }
   }
-  let fresh_pad = if fresh_len < 4 { 4 - fresh_len } else { 0 }
-  if fresh_pad > 0 {
-    fresh_pieces += [zero_pad(fresh_pad)]
-    fresh_len = 4
+  if fresh_len < 4 {
+    pieces += [zero_pad(4 - fresh_len)]
   }
-  if old_count > 0 {
-    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
-  } else if raw.content_start != usable_size {
-    return Ok(null)
-  }
-  let anchor = if position < old_count { raw.offsets[position] } else { usable_size }
-  var old_len = 0
+  Ok(bytes.concat(pieces))
+}
+
+proc fast_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, position: Int, replacing: Bool, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
+  let none: Bytes? = null
+  let lock = 1073741824 / page_size + 1
+  if page_number == lock { return Ok(none) }
+  let old_count = raw.ncell
+  if replacing and (position < 0 or position >= old_count) { return Ok(none) }
+  if !replacing and (position < 0 or position > old_count) { return Ok(none) }
+  let fresh_opt = index_leaf_fresh(fresh_payload_size, fresh_local, fresh_overflow, page_number, lock)?
+  if fresh_opt == null { return Ok(none) }
+  let fresh_bytes = fresh_opt ?? b""
+  let fresh_len = fresh_bytes.len()
+  var edits: List[PageEdit] = []
+  var first_free = raw.first_free
   if replacing {
-    if position + 1 < old_count {
-      old_len = raw.offsets[position + 1] - raw.offsets[position]
-    } else {
-      old_len = usable_size - raw.offsets[position]
-    }
-    if old_len < 4 { return Ok(null) }
-  }
-  let delta = old_len - fresh_len
-  if replacing and delta == 0 {
-    let old_ptr_end = 8 + 2 * old_count
-    let old_gap = raw.content_start - old_ptr_end
-    let old_content_raw = if raw.content_start == 65536 { 0 } else { raw.content_start }
-    let exact_header = match bytes.from_ints([13, 0, 0, old_count.word_shr(8).word_and(255), old_count.word_and(255), old_content_raw.word_shr(8).word_and(255), old_content_raw.word_and(255), 0]) {
-      Ok(buffer) => buffer,
-      Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-    }
-    var pieces: List[Bytes] = [exact_header]
-    if old_ptr_end > 8 { pieces += [raw.image[8..old_ptr_end]] }
-    if old_gap > 0 {
-      match bytes.zero(old_gap) {
-        Ok(data) => { pieces += [data] },
-        Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+    let old_off = cell_offset(raw, position)
+    let old_len = index_cell_span(raw, old_off)?
+    if old_len < 4 or old_off < 0 or old_off + old_len > usable_size { return Ok(none) }
+    if old_len == fresh_len {
+      var pieces: List[Bytes] = []
+      if old_off > 0 { pieces += [raw.image[..old_off]] }
+      pieces += [fresh_bytes]
+      if old_off + old_len < usable_size { pieces += [raw.image[old_off + old_len..usable_size]] }
+      let reserved = page_size - usable_size
+      if reserved > 0 {
+        match bytes.zero(reserved) {
+          Ok(data) => { pieces += [data] },
+          Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+        }
       }
+      return Ok(bytes.concat(pieces))
     }
-    if anchor > raw.content_start { pieces += [raw.image[raw.content_start..anchor]] }
-    for piece in fresh_pieces { pieces += [piece] }
-    if anchor + old_len < usable_size { pieces += [raw.image[anchor + old_len..usable_size]] }
-    let reserved = page_size - usable_size
-    if reserved > 0 {
-      match bytes.zero(reserved) {
-        Ok(data) => { pieces += [data] },
-        Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-      }
-    }
-    return Ok(bytes.concat(pieces))
+    let added = add_freeblock(raw.image, usable_size, raw.first_free, old_off, old_len)?
+    if added == null { return Ok(none) }
+    let info = added ?? FreeAdd(first_free: raw.first_free, edits: [])
+    first_free = info.first_free
+    edits = info.edits
   }
-  let ncell = old_count + (if replacing { 0 } else { 1 })
+  let old_cs = raw.content_start
+  let new_cs = old_cs - fresh_len
+  let ncell = if replacing { old_count } else { old_count + 1 }
   let ptr_end = 8 + ncell * 2
-  let total_old = usable_size - raw.content_start
-  let new_total = total_old - old_len + fresh_len
-  let new_cs = usable_size - new_total
-  if ptr_end > usable_size or new_cs < ptr_end { return Ok(null) }
-  let content_raw = if new_cs == 65536 { 0 } else { new_cs }
-  let header_bytes = match bytes.from_ints([13, 0, 0, ncell.word_shr(8).word_and(255), ncell.word_and(255), content_raw.word_shr(8).word_and(255), content_raw.word_and(255), 0]) {
-    Ok(buffer) => buffer,
-    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-  }
+  if new_cs < ptr_end or new_cs < 0 { return Ok(none) }
+  let header_bytes = leaf_header(10, first_free, ncell, new_cs, raw.fragments)?
   var pieces: List[Bytes] = [header_bytes]
-  if position > 0 {
-    var prefix: List[Int] = []
-    var k = 0
-    while k < position {
-      let ptr = raw.offsets[k] + delta
-      if ptr < 0 or ptr > 65535 { return Ok(null) }
-      prefix += [ptr.word_shr(8).word_and(255), ptr.word_and(255)]
-      k += 1
-    }
-    let prefix_bytes = match bytes.from_ints(prefix) {
-      Ok(buffer) => buffer,
-      Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-    }
-    pieces += [prefix_bytes]
-  }
-  let fresh_ptr = anchor + delta
-  if fresh_ptr < 0 or fresh_ptr > 65535 { return Ok(null) }
-  let fresh_ptr_bytes = match bytes.from_ints([fresh_ptr.word_shr(8).word_and(255), fresh_ptr.word_and(255)]) {
-    Ok(buffer) => buffer,
-    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-  }
-  pieces += [fresh_ptr_bytes]
-  let old_ptr_start = if replacing { 8 + 2 * (position + 1) } else { 8 + 2 * position }
-  let old_ptr_end = 8 + 2 * old_count
-  if old_ptr_end > old_ptr_start {
-    pieces += [raw.image[old_ptr_start..old_ptr_end]]
+  if position > 0 { pieces += [raw.image[8..8 + position * 2]] }
+  pieces += [be_u16(new_cs)]
+  if replacing {
+    if position + 1 < old_count { pieces += [raw.image[8 + (position + 1) * 2 .. 8 + old_count * 2]] }
+  } else if position < old_count {
+    pieces += [raw.image[8 + position * 2 .. 8 + old_count * 2]]
   }
   let gap = new_cs - ptr_end
   if gap > 0 {
@@ -1008,10 +1075,10 @@ proc splice_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, u
       Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
     }
   }
-  if anchor > raw.content_start { pieces += [raw.image[raw.content_start..anchor]] }
-  for piece in fresh_pieces { pieces += [piece] }
-  let after_start = if replacing { anchor + old_len } else { anchor }
-  if after_start < usable_size { pieces += [raw.image[after_start..usable_size]] }
+  pieces += [fresh_bytes]
+  if old_cs < usable_size {
+    for piece in apply_edits(raw.image, old_cs, usable_size, edits) { pieces += [piece] }
+  }
   let reserved = page_size - usable_size
   if reserved > 0 {
     match bytes.zero(reserved) {
@@ -1022,100 +1089,146 @@ proc splice_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, u
   Ok(bytes.concat(pieces))
 }
 
-## Encodes an index leaf page with fresh inserted at position, replacing the cell at position when replacing is true. A canonical existing page is updated by splicing the new cell chunk into the old image; otherwise the page is rebuilt from cells. Returns null when the pointer array or cells do not fit.
+proc fast_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, position: Int, replacing: Bool, rowid: Int, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
+  let none: Bytes? = null
+  let lock = 1073741824 / page_size + 1
+  if page_number == lock { return Ok(none) }
+  let old_count = raw.ncell
+  if replacing and (position < 0 or position >= old_count) { return Ok(none) }
+  if !replacing and (position < 0 or position > old_count) { return Ok(none) }
+  let fresh_opt = table_leaf_fresh(rowid, fresh_payload_size, fresh_local, fresh_overflow, page_number, lock)?
+  if fresh_opt == null { return Ok(none) }
+  let fresh_bytes = fresh_opt ?? b""
+  let fresh_len = fresh_bytes.len()
+  var edits: List[PageEdit] = []
+  var first_free = raw.first_free
+  if replacing {
+    let old_off = cell_offset(raw, position)
+    let old_len = table_cell_span(raw, old_off)?
+    if old_len < 4 or old_off < 0 or old_off + old_len > usable_size { return Ok(none) }
+    if old_len == fresh_len {
+      var pieces: List[Bytes] = []
+      if old_off > 0 { pieces += [raw.image[..old_off]] }
+      pieces += [fresh_bytes]
+      if old_off + old_len < usable_size { pieces += [raw.image[old_off + old_len..usable_size]] }
+      let reserved = page_size - usable_size
+      if reserved > 0 {
+        match bytes.zero(reserved) {
+          Ok(data) => { pieces += [data] },
+          Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+        }
+      }
+      return Ok(bytes.concat(pieces))
+    }
+    let added = add_freeblock(raw.image, usable_size, raw.first_free, old_off, old_len)?
+    if added == null { return Ok(none) }
+    let info = added ?? FreeAdd(first_free: raw.first_free, edits: [])
+    first_free = info.first_free
+    edits = info.edits
+  }
+  let old_cs = raw.content_start
+  let new_cs = old_cs - fresh_len
+  let ncell = if replacing { old_count } else { old_count + 1 }
+  let ptr_end = 8 + ncell * 2
+  if new_cs < ptr_end or new_cs < 0 { return Ok(none) }
+  let header_bytes = leaf_header(13, first_free, ncell, new_cs, raw.fragments)?
+  var pieces: List[Bytes] = [header_bytes]
+  if position > 0 { pieces += [raw.image[8..8 + position * 2]] }
+  pieces += [be_u16(new_cs)]
+  if replacing {
+    if position + 1 < old_count { pieces += [raw.image[8 + (position + 1) * 2 .. 8 + old_count * 2]] }
+  } else if position < old_count {
+    pieces += [raw.image[8 + position * 2 .. 8 + old_count * 2]]
+  }
+  let gap = new_cs - ptr_end
+  if gap > 0 {
+    match bytes.zero(gap) {
+      Ok(data) => { pieces += [data] },
+      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+    }
+  }
+  pieces += [fresh_bytes]
+  if old_cs < usable_size {
+    for piece in apply_edits(raw.image, old_cs, usable_size, edits) { pieces += [piece] }
+  }
+  let reserved = page_size - usable_size
+  if reserved > 0 {
+    match bytes.zero(reserved) {
+      Ok(data) => { pieces += [data] },
+      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+    }
+  }
+  Ok(bytes.concat(pieces))
+}
+
+proc fast_leaf_removed(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, position: Int, kind_byte: Int) -> Result[Bytes?, failure.DbError] {
+  let none: Bytes? = null
+  let lock = 1073741824 / page_size + 1
+  if page_number == lock { return Ok(none) }
+  let old_count = raw.ncell
+  if position < 0 or position >= old_count { return Ok(none) }
+  let old_off = cell_offset(raw, position)
+  let old_len = if kind_byte == 10 { index_cell_span(raw, old_off)? } else { table_cell_span(raw, old_off)? }
+  if old_len < 4 or old_off < raw.content_start or old_off + old_len > usable_size { return Ok(none) }
+  let added = add_freeblock(raw.image, usable_size, raw.first_free, old_off, old_len)?
+  if added == null { return Ok(none) }
+  let info = added ?? FreeAdd(first_free: raw.first_free, edits: [])
+  let ncell = old_count - 1
+  let ptr_end = 8 + ncell * 2
+  let cs = raw.content_start
+  if cs < ptr_end { return Ok(none) }
+  let header_bytes = leaf_header(kind_byte, info.first_free, ncell, cs, raw.fragments)?
+  var pieces: List[Bytes] = [header_bytes]
+  if position > 0 { pieces += [raw.image[8..8 + position * 2]] }
+  if position + 1 < old_count { pieces += [raw.image[8 + (position + 1) * 2 .. 8 + old_count * 2]] }
+  let gap = cs - ptr_end
+  if gap > 0 {
+    match bytes.zero(gap) {
+      Ok(data) => { pieces += [data] },
+      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+    }
+  }
+  if cs < usable_size {
+    for piece in apply_edits(raw.image, cs, usable_size, info.edits) { pieces += [piece] }
+  }
+  let reserved = page_size - usable_size
+  if reserved > 0 {
+    match bytes.zero(reserved) {
+      Ok(data) => { pieces += [data] },
+      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
+    }
+  }
+  Ok(bytes.concat(pieces))
+}
+
+## Encodes an index leaf page with fresh inserted at position, replacing the cell at position when replacing is true. Internal pages outside page 1 append the fresh cell below the content area and record a replaced cell as a freeblock; page 1 and pages without room fall back to the canonical rebuild. Returns null when the pointer array or cells do not fit.
 export proc encode_index_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int, replacing: Bool, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
-  let spliced = splice_index_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_payload_size, fresh_local, fresh_overflow)?
-  if spliced != null { return Ok(spliced) }
+  if page_number == 1 or header_prefix != null {
+    return rebuild_index_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_payload_size, fresh_local, fresh_overflow)
+  }
+  let fast = fast_index_leaf_updated(raw, page_number, page_size, usable_size, position, replacing, fresh_payload_size, fresh_local, fresh_overflow)?
+  if fast != null { return Ok(fast) }
   rebuild_index_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_payload_size, fresh_local, fresh_overflow)
 }
 
-## Encodes a table leaf page with fresh inserted at position, replacing the cell at position when replacing is true. A canonical existing page is updated by splicing the new cell chunk into the old image; otherwise the page is rebuilt from cells. Returns null when the pointer array or cells do not fit.
+## Encodes a table leaf page with fresh inserted at position, replacing the cell at position when replacing is true. Internal pages outside page 1 append the fresh cell below the content area and record a replaced cell as a freeblock; page 1 and pages without room fall back to the canonical rebuild. Returns null when the pointer array or cells do not fit.
 export proc encode_table_leaf_updated(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int, replacing: Bool, fresh_rowid: Int, fresh_payload_size: Int, fresh_local: Bytes, fresh_overflow: Int?) -> Result[Bytes?, failure.DbError] {
-  let spliced = splice_table_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_rowid, fresh_payload_size, fresh_local, fresh_overflow)?
-  if spliced != null { return Ok(spliced) }
+  if page_number == 1 or header_prefix != null {
+    return rebuild_table_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_rowid, fresh_payload_size, fresh_local, fresh_overflow)
+  }
+  let fast = fast_table_leaf_updated(raw, page_number, page_size, usable_size, position, replacing, fresh_rowid, fresh_payload_size, fresh_local, fresh_overflow)?
+  if fast != null { return Ok(fast) }
   rebuild_table_leaf_updated(raw, page_number, page_size, usable_size, header_prefix, position, replacing, fresh_rowid, fresh_payload_size, fresh_local, fresh_overflow)
 }
 
-proc splice_remove_leaf(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int, kind_byte: Int) -> Result[Bytes?, failure.DbError] {
-  if page_number == 1 or header_prefix != null { return Ok(null) }
-  let lock = 1073741824 / page_size + 1
-  if page_number == lock { return Ok(null) }
-  let old_count = raw.offsets.len()
-  if raw.first_free != 0 or raw.fragments != 0 { return Ok(null) }
-  if position < 0 or position >= old_count { return Ok(null) }
-  if old_count > 0 {
-    if raw.offsets[0] != raw.content_start or !raw.offsets_sorted { return Ok(null) }
-  } else {
-    return Ok(null)
-  }
-  let anchor = raw.offsets[position]
-  var old_len = 0
-  if position + 1 < old_count {
-    old_len = raw.offsets[position + 1] - anchor
-  } else {
-    old_len = usable_size - anchor
-  }
-  if old_len < 4 { return Ok(null) }
-  let ncell = old_count - 1
-  let ptr_end = 8 + ncell * 2
-  let new_cs = raw.content_start + old_len
-  if ptr_end > usable_size or new_cs < ptr_end or new_cs > usable_size { return Ok(null) }
-  let content_raw = if new_cs == 65536 { 0 } else { new_cs }
-  let header_bytes = match bytes.from_ints([kind_byte, 0, 0, ncell.word_shr(8).word_and(255), ncell.word_and(255), content_raw.word_shr(8).word_and(255), content_raw.word_and(255), 0]) {
-    Ok(buffer) => buffer,
-    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-  }
-  var pieces: List[Bytes] = [header_bytes]
-  if position > 0 {
-    var prefix: List[Int] = []
-    var k = 0
-    while k < position {
-      let ptr = raw.offsets[k] + old_len
-      if ptr < 0 or ptr > 65535 { return Ok(null) }
-      prefix += [ptr.word_shr(8).word_and(255), ptr.word_and(255)]
-      k += 1
-    }
-    let prefix_bytes = match bytes.from_ints(prefix) {
-      Ok(buffer) => buffer,
-      Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) },
-    }
-    pieces += [prefix_bytes]
-  }
-  let old_ptr_start = 8 + 2 * (position + 1)
-  let old_ptr_end = 8 + 2 * old_count
-  if old_ptr_end > old_ptr_start {
-    pieces += [raw.image[old_ptr_start..old_ptr_end]]
-  }
-  let gap = new_cs - ptr_end
-  if gap > 0 {
-    match bytes.zero(gap) {
-      Ok(data) => { pieces += [data] },
-      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-    }
-  }
-  if anchor > raw.content_start {
-    pieces += [raw.image[raw.content_start..anchor]]
-  }
-  let after_start = if position + 1 < old_count { raw.offsets[position + 1] } else { usable_size }
-  if after_start < usable_size {
-    pieces += [raw.image[after_start..usable_size]]
-  }
-  let reserved = page_size - usable_size
-  if reserved > 0 {
-    match bytes.zero(reserved) {
-      Ok(data) => { pieces += [data] },
-      Err(_) => { return Err(failure.DbError.Misuse(message: "zero fill failed")) },
-    }
-  }
-  Ok(bytes.concat(pieces))
-}
-
-## Encodes an index leaf page with the cell at position removed; returns null when the page is not in canonical packed layout so the caller rebuilds it from cells.
+## Encodes an index leaf page with the cell at position removed, recording the freed bytes as a freeblock; page 1 and irregular pages fall back to the canonical rebuild. Returns null when the page cannot be encoded.
 export proc encode_index_leaf_removed(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int) -> Result[Bytes?, failure.DbError] {
-  splice_remove_leaf(raw, page_number, page_size, usable_size, header_prefix, position, 10)
+  if page_number == 1 or header_prefix != null { return Ok(null) }
+  fast_leaf_removed(raw, page_number, page_size, usable_size, position, 10)
 }
 
-## Encodes a table leaf page with the cell at position removed; returns null when the page is not in canonical packed layout so the caller rebuilds it from cells.
+## Encodes a table leaf page with the cell at position removed, recording the freed bytes as a freeblock; page 1 and irregular pages fall back to the canonical rebuild. Returns null when the page cannot be encoded.
 export proc encode_table_leaf_removed(raw: RawPage, page_number: Int, page_size: Int, usable_size: Int, header_prefix: Bytes?, position: Int) -> Result[Bytes?, failure.DbError] {
-  splice_remove_leaf(raw, page_number, page_size, usable_size, header_prefix, position, 13)
+  if page_number == 1 or header_prefix != null { return Ok(null) }
+  fast_leaf_removed(raw, page_number, page_size, usable_size, position, 13)
 }

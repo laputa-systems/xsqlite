@@ -232,13 +232,13 @@ proc external_index_records(snapshot: page.Snapshot, number: Int, raw: fast_page
   var records: List[List[value.Value]] = []
   match raw.kind {
     pagecodec.LeafIndex => {
-      for i in range(raw.offsets.len()) {
+      for i in range(raw.ncell) {
         let cell = fast_page.index_leaf_cell(raw, i)?
         records += [decode_cell_record(snapshot, number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?]
       }
     },
     pagecodec.InteriorIndex => {
-      for i in range(raw.offsets.len()) {
+      for i in range(raw.ncell) {
         let cell = fast_page.index_interior_cell(raw, i)?
         records += [decode_cell_record(snapshot, number, cell.payload_size, cell.local_payload, cell.overflow_page, max_payload)?]
       }
@@ -270,7 +270,7 @@ proc interior_bounds_at(snapshot: page.Snapshot, number: Int, raw: fast_page.Raw
     let in_hand: List[List[value.Value]] = records ?? []
     return Ok(child_bounds_from_records(bounds, in_hand, child_index))
   }
-  let count = raw.offsets.len()
+  let count = raw.ncell
   var has_lo = bounds.has_lo
   var lo = bounds.lo
   var has_hi = bounds.has_hi
@@ -308,7 +308,7 @@ proc descend_forward_target(snapshot: page.Snapshot, root: Int, keys: List[order
     }
     remaining -= 1
     let raw = fast_page.read(snapshot, current)?
-    let count = raw.offsets.len()
+    let count = raw.ncell
     var validated: List[List[value.Value]]? = null
     if !raw.internal {
       validated = external_index_records(snapshot, current, raw, keys, current_bounds, max_payload)?
@@ -398,7 +398,7 @@ proc descend_leftmost_fast(snapshot: page.Snapshot, root: Int, bounds: KeyBounds
         return Ok(FastDescent(stack: stack, remaining: remaining))
       },
       pagecodec.InteriorIndex => {
-        let count = raw.offsets.len()
+        let count = raw.ncell
         let right = raw.right_child ?? 0
         var child = right
         if count > 0 {
@@ -451,7 +451,7 @@ export stream seek_scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.
     let top = stack[stack.len() - 1]
     match top.raw.kind {
       pagecodec.LeafIndex => {
-        let count = top.raw.offsets.len()
+        let count = top.raw.ncell
         var cell_index = top.next
         while cell_index < count {
           var record: List[value.Value] = []
@@ -471,7 +471,7 @@ export stream seek_scan(snapshot: page.Snapshot, root: Int, keys: List[ordering.
         stack = stack[..stack.len() - 1]
       },
       pagecodec.InteriorIndex => {
-        let count = top.raw.offsets.len()
+        let count = top.raw.ncell
         let phase = top.next
         if phase > 2 * count {
           stack = stack[..stack.len() - 1]
@@ -603,7 +603,7 @@ export proc seek(snapshot: page.Snapshot, root: Int, keys: List[ordering.KeyPart
       return Err(failure.DbError.Corrupt(page: current, message: f"index tree depth {depth} exceeds {tree.max_depth()}"))
     }
     let raw = fast_page.read(snapshot, current)?
-    let count = raw.offsets.len()
+    let count = raw.ncell
     var validated: List[List[value.Value]]? = null
     if !raw.internal {
       validated = external_index_records(snapshot, current, raw, keys, current_bounds, max_payload)?

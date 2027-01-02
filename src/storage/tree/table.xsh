@@ -115,7 +115,7 @@ pure check_scan_rowid(forward: Bool, has_prev: Bool, prev: Int, rowid: Int, boun
 }
 
 proc validate_raw_interior(raw: fast_page.RawPage, page_number: Int, bounds: Bounds) -> Result[Unit, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var has_prev = false
   var prev = 0
   var i = 0
@@ -143,7 +143,7 @@ proc validate_raw_interior(raw: fast_page.RawPage, page_number: Int, bounds: Bou
 }
 
 proc child_bounds(frame: Frame, child_index: Int) -> Result[Bounds, failure.DbError] {
-  let n = frame.data.offsets.len()
+  let n = frame.data.ncell
   var has_lo = frame.bounds.has_lo
   var lo = frame.bounds.lo
   var has_hi = frame.bounds.has_hi
@@ -162,7 +162,7 @@ proc child_bounds(frame: Frame, child_index: Int) -> Result[Bounds, failure.DbEr
 }
 
 proc child_page(frame: Frame, child_index: Int) -> Result[Int, failure.DbError] {
-  let n = frame.data.offsets.len()
+  let n = frame.data.ncell
   if child_index < n {
     let cell = fast_page.table_interior_cell(frame.data, child_index)?
     Ok(cell.left_child)
@@ -177,7 +177,7 @@ proc child_page(frame: Frame, child_index: Int) -> Result[Int, failure.DbError] 
 }
 
 proc choose_child(frame: Frame, direction: tree.Direction, has_start: Bool, start_value: Int) -> Result[Int, failure.DbError] {
-  let n = frame.data.offsets.len()
+  let n = frame.data.ncell
   if !has_start {
     match direction {
       tree.Forward => { return Ok(0) }
@@ -196,7 +196,7 @@ proc choose_child(frame: Frame, direction: tree.Direction, has_start: Bool, star
 }
 
 proc initial_cell(raw: fast_page.RawPage, page_number: Int, direction: tree.Direction, has_start: Bool, start_value: Int) -> Result[Int, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   if is_forward(direction) {
     if !has_start {
       return Ok(0)
@@ -317,7 +317,7 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
       else => false,
     }
     if leaf {
-      let count = top.data.offsets.len()
+      let count = top.data.ncell
       let page_number = top.page_number
       let raw_page = top.data
       let bounds = top.bounds
@@ -328,7 +328,7 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
         let usable = raw_page.usable_size
         let image = raw_page.image
         while cell_index < count {
-          let off = raw_page.offsets[cell_index]
+          let off = fast_page.cell_offset(raw_page, cell_index)
           var rowid = 0
           var record = b""
           var fast_ok = false
@@ -383,7 +383,7 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
         let usable = raw_page.usable_size
         let image = raw_page.image
         while cell_index >= 0 {
-          let off = raw_page.offsets[cell_index]
+          let off = fast_page.cell_offset(raw_page, cell_index)
           var rowid = 0
           var record = b""
           var fast_ok = false
@@ -437,7 +437,7 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
       }
       stack = stack[..stack.len() - 1]
     } else {
-      let count = top.data.offsets.len()
+      let count = top.data.ncell
       var has_child = false
       var child_index = 0
       if forward {
@@ -484,7 +484,7 @@ export proc seek(snapshot: page.Snapshot, root: Int, rowid: Int, max_payload: In
       return Err(failure.DbError.Corrupt(page: current, message: f"table tree depth {depth} exceeds {tree.max_depth()}"))
     }
     let raw = fast_page.read(snapshot, current)?
-    let count = raw.offsets.len()
+    let count = raw.ncell
     if !raw.internal {
       validate_external_table_page(snapshot, current, raw, bounds, max_payload)?
     }
