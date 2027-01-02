@@ -104,7 +104,7 @@ proc check_table_local(number: Int, before: Int?, after: Int?) -> Result[Unit, f
 }
 
 proc validate_external_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage) -> Result[Unit, failure.DbError] {
-  let count = raw.offsets.len()
+  let count = raw.ncell
   match raw.kind {
     pagecodec.LeafTable => {
       var prev = 0
@@ -158,7 +158,7 @@ proc insert_into(snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes
 }
 
 proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var lo = 0
   var hi = n
   while lo < hi {
@@ -228,7 +228,7 @@ proc check_table_interior_local(number: Int, before: Int?, after: Int?) -> Resul
 }
 
 proc insert_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, record: Bytes, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))
@@ -369,7 +369,7 @@ proc delete_from(snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool
 }
 
 proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, is_root: Bool, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var lo = 0
   var hi = n
   while lo < hi {
@@ -441,7 +441,7 @@ proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: I
 
 proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.TableInteriorCell], failure.DbError] {
   var out: List[pagecodec.TableInteriorCell] = []
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var i = 0
   while i < n {
     out += [fast_page.table_interior_cell(raw, i)?]
@@ -451,7 +451,7 @@ proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.TableIn
 }
 
 proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, rowid: Int, depth: Int, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior table page has no right child"))

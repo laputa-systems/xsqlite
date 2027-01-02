@@ -1,4 +1,4 @@
-##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Writers validate the path they touch: page kinds, depth over 20, cell pointer bounds, decoded record length and overflow links, local key order around the insertion or removal point and the leaf bounds it crosses, all Corrupt naming the page; a page read from the database file (not an in-memory overlay page) is validated over its whole image, all its records, key order and parent bounds before mutation; the structure walks validate every page. Overflow chains are allocated and freed with the entry that owns them.
+##! Index B-tree writer for ordinary indexes and WITHOUT ROWID tables. Entries stored in interior pages are real entries: insert compares keys with ordering.compare_index over the caller's KeyPart list including DESC and collations, delete of an interior entry replaces it with the predecessor from its left subtree, and split, borrow and merge move entries between pages and the parent interior page. The root page number never changes; splitting the root moves its content into a new child and writes an interior page at the root, and collapsing the root moves its only child's content into the root. Writers validate the path they touch: page kinds, depth over 20, cell pointer bounds, decoded record length and overflow links, local key order around the insertion or removal point and the leaf bounds it crosses, all Corrupt naming the page; a page read from the database file (not an in-memory overlay page) is validated over its whole image, all its records, key order and parent bounds before mutation; the structure walks validate every page. Key comparisons for up to three key parts read the key prefix directly from the page image while validating the whole record layout, and fall back to full record decoding for other shapes or values it cannot read. Overflow chains are allocated and freed with the entry that owns them.
 
 use src.contracts.failure
 use src.contracts.page as page
@@ -247,6 +247,470 @@ proc decode_cell_prefix(snapshot: page.Snapshot, page_number: Int, payload_ref: 
     Err(failure.DbError.Corrupt {message, ..}) => Err(failure.DbError.Corrupt(page: page_number, message: message))
     Err(other) => Err(other)
   }
+}
+
+pure int_order(left: Int, right: Int) -> Int {
+  if left < right { -1 } else if left > right { 1 } else { 0 }
+}
+
+type KeyValues = {first: value.Value, second: value.Value, third: value.Value, count: Int}
+
+pure serial_width(serial: Int) -> Int {
+  if serial == 0 { return 0 }
+  if serial == 1 { return 1 }
+  if serial == 2 { return 2 }
+  if serial == 3 { return 3 }
+  if serial == 4 { return 4 }
+  if serial == 5 { return 6 }
+  if serial == 6 { return 8 }
+  if serial == 7 { return 8 }
+  if serial == 8 or serial == 9 { return 0 }
+  if serial >= 12 {
+    if serial % 2 == 0 { return (serial - 12) / 2 }
+    return (serial - 13) / 2
+  }
+  -1
+}
+
+pure decode_key_small(raw: fast_page.RawPage, serial: Int, at: Int, limit: Int) -> value.Value? {
+  if serial == 0 { let out: value.Value? = value.SqlNull; return out }
+  if serial == 8 { let out: value.Value? = value.SqlInt(0); return out }
+  if serial == 9 { let out: value.Value? = value.SqlInt(1); return out }
+  if serial == 7 {
+    if at + 8 > limit { return null }
+    let parsed = match bytes.unpack_float(raw.image, at, "binary64", "big") {
+      Ok(number) => number,
+      Err(_) => { return null },
+    }
+    if parsed != parsed { return null }
+    let out: value.Value? = value.SqlReal(parsed)
+    return out
+  }
+  if serial < 1 or serial > 6 { return null }
+  let width = if serial == 5 { 6 } else if serial == 6 { 8 } else { serial }
+  if at + width > limit { return null }
+  let hi = raw.image.byte_at(at) ?? 0
+  var v = 0
+  if width == 1 {
+    v = hi
+    if v >= 128 { v -= 256 }
+  } else if width == 2 {
+    let lo = raw.image.byte_at(at + 1) ?? 0
+    v = hi * 256 + lo
+    if hi >= 128 { v -= 65536 }
+  } else if width == 3 {
+    let b1 = raw.image.byte_at(at + 1) ?? 0
+    let b2 = raw.image.byte_at(at + 2) ?? 0
+    v = hi * 65536 + b1 * 256 + b2
+    if hi >= 128 { v -= 16777216 }
+  } else if width == 4 {
+    let b1 = raw.image.byte_at(at + 1) ?? 0
+    let b2 = raw.image.byte_at(at + 2) ?? 0
+    let b3 = raw.image.byte_at(at + 3) ?? 0
+    v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
+    if hi >= 128 { v -= 4294967296 }
+  } else if width == 6 {
+    let b1 = raw.image.byte_at(at + 1) ?? 0
+    let b2 = raw.image.byte_at(at + 2) ?? 0
+    let b3 = raw.image.byte_at(at + 3) ?? 0
+    let b4 = raw.image.byte_at(at + 4) ?? 0
+    let b5 = raw.image.byte_at(at + 5) ?? 0
+    v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
+    v = v * 65536 + b4 * 256 + b5
+    if hi >= 128 { v -= 281474976710656 }
+  } else {
+    match bytes.unpack_signed(raw.image, at, 8, "big") {
+      Ok(number) => { v = number },
+      Err(_) => { return null },
+    }
+  }
+  let out: value.Value? = value.SqlInt(v)
+  out
+}
+
+pure read_entry_values(raw: fast_page.RawPage, body_start: Int, total: Int, want: Int) -> KeyValues? {
+  let none: KeyValues? = null
+  if total < 2 or want < 1 or want > 3 { return none }
+  let header = raw.image.byte_at(body_start) ?? 0
+  if header < 2 or header >= 128 or header > total or body_start + header > raw.usable_size { return none }
+  let header_end = body_start + header
+  let limit = body_start + total
+  if limit > raw.usable_size { return none }
+  var cursor = body_start + 1
+  var body_at = header_end
+  var first: value.Value = value.SqlNull
+  var second: value.Value = value.SqlNull
+  var third: value.Value = value.SqlNull
+  var column = 0
+  while cursor < header_end {
+    let serial = raw.image.byte_at(cursor) ?? 255
+    if serial >= 128 { return none }
+    let width = serial_width(serial)
+    if width < 0 or body_at + width > limit { return none }
+    if column < want {
+      let decoded = decode_key_small(raw, serial, body_at, limit)
+      if decoded == null { return none }
+      if column == 0 { first = decoded ?? value.SqlNull } else if column == 1 { second = decoded ?? value.SqlNull } else { third = decoded ?? value.SqlNull }
+    }
+    body_at += width
+    cursor += 1
+    column += 1
+  }
+  if body_at != limit { return none }
+  if column < want { return none }
+  let out: KeyValues? = KeyValues(first: first, second: second, third: third, count: want)
+  out
+}
+
+pure entry_want(keys: List[ordering.KeyPart]) -> Int? {
+  let n = keys.len()
+  if n == 1 { let out: Int? = 1; out } else if n == 2 { let out: Int? = 2; out } else if n == 3 { let out: Int? = 3; out } else { null }
+}
+
+pure leaf_entry(raw: fast_page.RawPage, index: Int, want: Int) -> KeyValues? {
+  let off = fast_page.cell_offset(raw, index)
+  if off < 0 or off >= raw.usable_size { return null }
+  let b0 = raw.image.byte_at(off) ?? 0
+  if b0 >= 128 { return null }
+  read_entry_values(raw, off + 1, b0, want)
+}
+
+pure interior_entry(raw: fast_page.RawPage, index: Int, want: Int) -> KeyValues? {
+  let off = fast_page.cell_offset(raw, index)
+  if off < 0 or off > raw.usable_size - 4 { return null }
+  let at = off + 4
+  if at >= raw.usable_size { return null }
+  let b0 = raw.image.byte_at(at) ?? 0
+  if b0 >= 128 { return null }
+  read_entry_values(raw, at + 1, b0, want)
+}
+
+pure part_order(part: ordering.KeyPart, a: value.Value, b: value.Value) -> Int? {
+  var order = 0
+  match a {
+    value.SqlNull => match b {
+      value.SqlNull => { order = 0 },
+      else => { order = -1 },
+    },
+    value.SqlInt(ai) => match b {
+      value.SqlInt(bi) => { order = int_order(ai, bi) },
+      value.SqlReal(_) => { order = ordering.compare_values(a, b, part.collation) },
+      else => { return null },
+    },
+    value.SqlReal(ar) => match b {
+      value.SqlReal(br) => { order = if ar < br { -1 } else if ar > br { 1 } else { 0 } },
+      value.SqlInt(_) => { order = ordering.compare_values(a, b, part.collation) },
+      else => { return null },
+    },
+    else => { return null },
+  }
+  let out: Int? = if part.descending { 0 - order } else { order }
+  out
+}
+
+pure fast_values_order(left: List[value.Value], right: List[value.Value], keys: List[ordering.KeyPart]) -> Int? {
+  if left.len() < keys.len() or right.len() < keys.len() { return null }
+  if keys.len() < 1 or keys.len() > 3 { return null }
+  let o0 = part_order(keys[0], left[0], right[0])
+  if o0 == null { return null }
+  if (o0 ?? 0) != 0 { return o0 }
+  if keys.len() == 1 { return 0 }
+  let o1 = part_order(keys[1], left[1], right[1])
+  if o1 == null { return null }
+  if (o1 ?? 0) != 0 { return o1 }
+  if keys.len() == 2 { return 0 }
+  part_order(keys[2], left[2], right[2])
+}
+
+pure fast_entries_order(left: KeyValues, right: KeyValues, keys: List[ordering.KeyPart]) -> Int? {
+  if left.count < keys.len() or right.count < keys.len() { return null }
+  let o0 = part_order(keys[0], left.first, right.first)
+  if o0 == null { return null }
+  if (o0 ?? 0) != 0 { return o0 }
+  if keys.len() == 1 { return 0 }
+  let o1 = part_order(keys[1], left.second, right.second)
+  if o1 == null { return null }
+  if (o1 ?? 0) != 0 { return o1 }
+  if keys.len() == 2 { return 0 }
+  part_order(keys[2], left.third, right.third)
+}
+
+pure image_cmp_value(image: Bytes, at: Int, serial: Int, other: value.Value, collation: value.Collation) -> Int? {
+  if serial == 0 {
+    let out: Int? = match other {
+      value.SqlNull => 0,
+      else => -1,
+    }
+    return out
+  }
+  if serial == 8 or serial == 9 {
+    let stored = if serial == 9 { 1 } else { 0 }
+    let out: Int? = match other {
+      value.SqlInt(w) => int_order(stored, w),
+      value.SqlReal(_) => ordering.compare_values(value.SqlInt(stored), other, collation),
+      else => null,
+    }
+    return out
+  }
+  if serial == 7 {
+    let parsed = match bytes.unpack_float(image, at, "binary64", "big") {
+      Ok(number) => number,
+      Err(_) => { return null },
+    }
+    if parsed != parsed { return null }
+    let out: Int? = match other {
+      value.SqlReal(w) => if parsed < w { -1 } else if parsed > w { 1 } else { 0 },
+      value.SqlInt(_) => ordering.compare_values(value.SqlReal(parsed), other, collation),
+      else => null,
+    }
+    return out
+  }
+  if serial < 1 or serial > 6 { return null }
+  let width = if serial == 5 { 6 } else if serial == 6 { 8 } else { serial }
+  let hi = image.byte_at(at) ?? 0
+  var v = 0
+  if width == 1 {
+    v = hi
+    if v >= 128 { v -= 256 }
+  } else if width == 2 {
+    let lo = image.byte_at(at + 1) ?? 0
+    v = hi * 256 + lo
+    if hi >= 128 { v -= 65536 }
+  } else if width == 3 {
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
+    v = hi * 65536 + b1 * 256 + b2
+    if hi >= 128 { v -= 16777216 }
+  } else if width == 4 {
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
+    let b3 = image.byte_at(at + 3) ?? 0
+    v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
+    if hi >= 128 { v -= 4294967296 }
+  } else if width == 6 {
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
+    let b3 = image.byte_at(at + 3) ?? 0
+    let b4 = image.byte_at(at + 4) ?? 0
+    let b5 = image.byte_at(at + 5) ?? 0
+    v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
+    v = v * 65536 + b4 * 256 + b5
+    if hi >= 128 { v -= 281474976710656 }
+  } else {
+    match bytes.unpack_signed(image, at, 8, "big") {
+      Ok(number) => { v = number },
+      Err(_) => { return null },
+    }
+  }
+  let out: Int? = match other {
+    value.SqlInt(w) => int_order(v, w),
+    value.SqlReal(_) => ordering.compare_values(value.SqlInt(v), other, collation),
+    else => null,
+  }
+  out
+}
+
+pure entry_fast_cmp(image: Bytes, payload_at: Int, usable_size: Int, keys: List[ordering.KeyPart], values: List[value.Value]) -> Int? {
+  let n = keys.len()
+  if n < 1 or n > 3 or values.len() < n { return null }
+  if payload_at < 0 or payload_at >= usable_size { return null }
+  let total = image.byte_at(payload_at) ?? 255
+  if total >= 128 or total < 2 { return null }
+  let bs = payload_at + 1
+  if bs + total > usable_size { return null }
+  let header = image.byte_at(bs) ?? 0
+  if header < 2 or header >= 128 or header > total { return null }
+  let he = bs + header
+  let lim = bs + total
+  var cur = bs + 1
+  var bat = he
+  var ord = 0
+  var col = 0
+  while cur < he {
+    let serial = image.byte_at(cur) ?? 255
+    var width = 0
+    if serial == 1 { width = 1 } else if serial == 2 { width = 2 } else if serial == 3 { width = 3 } else if serial == 4 { width = 4 } else if serial == 5 { width = 6 } else if serial == 6 or serial == 7 { width = 8 } else if serial == 0 or serial == 8 or serial == 9 { width = 0 } else { return null }
+    if bat + width > lim { return null }
+    if col < n and ord == 0 {
+      let cmp = image_cmp_value(image, bat, serial, values[col], keys[col].collation)
+      if cmp == null { return null }
+      let o = cmp ?? 0
+      if o != 0 { ord = if keys[col].descending { 0 - o } else { o } }
+    }
+    bat += width
+    cur += 1
+    col += 1
+  }
+  if bat != lim or col < n { return null }
+  ord
+}
+
+pure fast_leaf_order(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], values: List[value.Value]) -> Int? {
+  if keys.len() < 1 or keys.len() > 3 { return null }
+  let off = fast_page.cell_offset(raw, index)
+  entry_fast_cmp(raw.image, off, raw.usable_size, keys, values)
+}
+
+pure fast_interior_order(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], values: List[value.Value]) -> Int? {
+  if keys.len() < 1 or keys.len() > 3 { return null }
+  let off = fast_page.cell_offset(raw, index)
+  if off < 0 or off > raw.usable_size - 5 { return null }
+  entry_fast_cmp(raw.image, off + 4, raw.usable_size, keys, values)
+}
+
+pure leaf_values_vs(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], other: List[value.Value]) -> Int? {
+  if keys.len() < 1 or keys.len() > 3 { return null }
+  let off = fast_page.cell_offset(raw, index)
+  entry_fast_cmp(raw.image, off, raw.usable_size, keys, other)
+}
+
+pure interior_values_vs(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], other: List[value.Value]) -> Int? {
+  if keys.len() < 1 or keys.len() > 3 { return null }
+  let off = fast_page.cell_offset(raw, index)
+  if off < 0 or off > raw.usable_size - 5 { return null }
+  entry_fast_cmp(raw.image, off + 4, raw.usable_size, keys, other)
+}
+
+pure leaf_pair_fast(raw: fast_page.RawPage, first: Int, second: Int, keys: List[ordering.KeyPart]) -> Int? {
+  let want = entry_want(keys)
+  if want == null { return null }
+  let left = leaf_entry(raw, first, want)
+  if left == null { return null }
+  let right = leaf_entry(raw, second, want)
+  if right == null { return null }
+  fast_entries_order(left, right, keys)
+}
+
+pure interior_pair_fast(raw: fast_page.RawPage, first: Int, second: Int, keys: List[ordering.KeyPart]) -> Int? {
+  let want = entry_want(keys)
+  if want == null { return null }
+  let left = interior_entry(raw, first, want)
+  if left == null { return null }
+  let right = interior_entry(raw, second, want)
+  if right == null { return null }
+  fast_entries_order(left, right, keys)
+}
+
+proc leaf_first_vs(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], bound_values: List[value.Value]) -> Result[Int, failure.DbError] {
+  let fast = leaf_values_vs(raw, index, keys, bound_values)
+  if fast != null { return Ok(fast ?? 0) }
+  let record = leaf_record_at(snapshot, number, raw, index, keys)?
+  compare_records(record, bound_values, keys, number)
+}
+
+proc leaf_pair_order(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, first: Int, second: Int, keys: List[ordering.KeyPart]) -> Result[Int, failure.DbError] {
+  let fast = leaf_pair_fast(raw, first, second, keys)
+  if fast != null { return Ok(fast ?? 0) }
+  let left = leaf_record_at(snapshot, number, raw, first, keys)?
+  let right = leaf_record_at(snapshot, number, raw, second, keys)?
+  compare_records(left, right, keys, number)
+}
+
+proc interior_first_vs(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], bound_values: List[value.Value]) -> Result[Int, failure.DbError] {
+  let fast = interior_values_vs(raw, index, keys, bound_values)
+  if fast != null { return Ok(fast ?? 0) }
+  let record = interior_record_at(snapshot, number, raw, index, keys)?
+  compare_records(record, bound_values, keys, number)
+}
+
+proc interior_pair_order(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, first: Int, second: Int, keys: List[ordering.KeyPart]) -> Result[Int, failure.DbError] {
+  let fast = interior_pair_fast(raw, first, second, keys)
+  if fast != null { return Ok(fast ?? 0) }
+  let left = interior_record_at(snapshot, number, raw, first, keys)?
+  let right = interior_record_at(snapshot, number, raw, second, keys)?
+  compare_records(left, right, keys, number)
+}
+
+proc compare_values_bounds(number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds) -> Result[Unit, failure.DbError] {
+  if bounds.has_lo {
+    let order = fast_values_order(values, bounds.lo, keys)
+    var effective = 0
+    if order != null { effective = order ?? 0 } else { effective = compare_records(values, bounds.lo, keys, number)? }
+    if effective <= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
+    }
+  }
+  if bounds.has_hi {
+    let order = fast_values_order(values, bounds.hi, keys)
+    var effective = 0
+    if order != null { effective = order ?? 0 } else { effective = compare_records(values, bounds.hi, keys, number)? }
+    if effective >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
+    }
+  }
+  Ok(())
+}
+
+proc check_leaf_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, keys: List[ordering.KeyPart], bounds: KeyBounds, n: Int, position: Int) -> Result[Unit, failure.DbError] {
+  if n == 0 and (bounds.has_lo or bounds.has_hi) {
+    return Err(failure.DbError.Corrupt(page: number, message: "empty index leaf is not the root"))
+  }
+  if n > 0 {
+    if bounds.has_lo {
+      let order = leaf_first_vs(snapshot, number, raw, 0, keys, bounds.lo)?
+      if order <= 0 {
+        return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
+      }
+    }
+    if bounds.has_hi {
+      let order = leaf_first_vs(snapshot, number, raw, n - 1, keys, bounds.hi)?
+      if order >= 0 {
+        return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
+      }
+    }
+  }
+  if n > 1 {
+    var before_index = 0
+    var after_index = 1
+    if position > 0 and position < n {
+      before_index = position - 1
+      after_index = position
+    } else if position >= n {
+      before_index = n - 2
+      after_index = n - 1
+    }
+    let order = leaf_pair_order(snapshot, number, raw, before_index, after_index, keys)?
+    if order >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are not strictly increasing"))
+    }
+  }
+  Ok(())
+}
+
+proc check_interior_page(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, keys: List[ordering.KeyPart], bounds: KeyBounds, n: Int, j: Int) -> Result[Unit, failure.DbError] {
+  if n == 0 and (bounds.has_lo or bounds.has_hi) {
+    return Err(failure.DbError.Corrupt(page: number, message: "empty index leaf is not the root"))
+  }
+  if n > 0 {
+    if bounds.has_lo {
+      let order = interior_first_vs(snapshot, number, raw, 0, keys, bounds.lo)?
+      if order <= 0 {
+        return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
+      }
+    }
+    if bounds.has_hi {
+      let order = interior_first_vs(snapshot, number, raw, n - 1, keys, bounds.hi)?
+      if order >= 0 {
+        return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
+      }
+    }
+  }
+  if n > 1 {
+    var before_index = 0
+    var after_index = 1
+    if j > 0 and j < n {
+      before_index = j - 1
+      after_index = j
+    } else if j >= n {
+      before_index = n - 2
+      after_index = n - 1
+    }
+    let order = interior_pair_order(snapshot, number, raw, before_index, after_index, keys)?
+    if order >= 0 {
+      return Err(failure.DbError.Corrupt(page: number, message: "index keys are not strictly increasing"))
+    }
+  }
+  Ok(())
 }
 
 proc compare_records(left: List[value.Value], right: List[value.Value], keys: List[ordering.KeyPart], page_number: Int) -> Result[Int, failure.DbError] {
@@ -631,7 +1095,7 @@ proc insert_into(snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPa
 }
 
 proc leaf_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart]) -> Result[List[value.Value], failure.DbError] {
-  let off = raw.offsets[index]
+  let off = fast_page.cell_offset(raw, index)
   if off < 0 or off >= raw.usable_size {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
@@ -674,96 +1138,35 @@ proc interior_record_at(snapshot: page.Snapshot, number: Int, raw: fast_page.Raw
   decode_cell_prefix(snapshot, number, interior_payload(cell), keys)
 }
 
-proc check_existing_local(number: Int, keys: List[ordering.KeyPart], bounds: KeyBounds, count: Int, first: List[value.Value]?, last: List[value.Value]?, before: List[value.Value]?, after: List[value.Value]?) -> Result[Unit, failure.DbError] {
-  if count == 0 and (bounds.has_lo or bounds.has_hi) {
-    return Err(failure.DbError.Corrupt(page: number, message: "empty index leaf is not the root"))
-  }
-  let first_opt = first
-  if first_opt != null and bounds.has_lo {
-    let first_record = first_opt ?? []
-    let order = compare_records(first_record, bounds.lo, keys, number)?
-    if order <= 0 {
-      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
-    }
-  }
-  let last_opt = last
-  if last_opt != null and bounds.has_hi {
-    let last_record = last_opt ?? []
-    let order = compare_records(last_record, bounds.hi, keys, number)?
-    if order >= 0 {
-      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
-    }
-  }
-  let before_opt = before
-  let after_opt = after
-  if before_opt != null and after_opt != null {
-    let left_record = before_opt ?? []
-    let right_record = after_opt ?? []
-    let order = compare_records(left_record, right_record, keys, number)?
-    if order >= 0 {
-      return Err(failure.DbError.Corrupt(page: number, message: "index keys are not strictly increasing"))
-    }
-  }
-  Ok(())
-}
-
-proc check_page_local(number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, count: Int, first: List[value.Value]?, last: List[value.Value]?, before: List[value.Value]?, after: List[value.Value]?) -> Result[Unit, failure.DbError] {
-  if bounds.has_lo {
-    let order = compare_records(values, bounds.lo, keys, number)?
-    if order <= 0 {
-      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or below the parent lower bound"))
-    }
-  }
-  if bounds.has_hi {
-    let order = compare_records(values, bounds.hi, keys, number)?
-    if order >= 0 {
-      return Err(failure.DbError.Corrupt(page: number, message: "index keys are at or above the parent upper bound"))
-    }
-  }
-  check_existing_local(number, keys, bounds, count, first, last, before, after)
-}
-
 proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var lo = 0
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let record = leaf_record_at(snapshot, number, raw, mid, keys)?
-    let order = compare_records(record, values, keys, number)?
+    let fast = fast_leaf_order(raw, mid, keys, values)
+    var order = 0
+    if fast != null {
+      order = fast ?? 0
+    } else {
+      let record = leaf_record_at(snapshot, number, raw, mid, keys)?
+      order = compare_records(record, values, keys, number)?
+    }
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let position = lo
   var equal = false
-  var position_record: List[value.Value] = []
   if position < n {
-    let found_record = leaf_record_at(snapshot, number, raw, position, keys)?
-    position_record = found_record
-    equal = compare_records(found_record, values, keys, number)? == 0
-  }
-  var first_record: List[value.Value]? = null
-  if bounds.has_lo and n > 0 {
-    if position == 0 and position < n { first_record = position_record } else { first_record = leaf_record_at(snapshot, number, raw, 0, keys)? }
-  }
-  var last_record: List[value.Value]? = null
-  if bounds.has_hi and n > 0 {
-    if position == n - 1 and position < n { last_record = position_record } else { last_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
-  }
-  var before_record: List[value.Value]? = null
-  var after_record: List[value.Value]? = null
-  if n > 1 {
-    if position > 0 and position < n {
-      before_record = leaf_record_at(snapshot, number, raw, position - 1, keys)?
-      after_record = position_record
-    } else if position >= n {
-      before_record = leaf_record_at(snapshot, number, raw, n - 2, keys)?
-      if n - 1 == position { after_record = position_record } else { after_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+    let fast = fast_leaf_order(raw, position, keys, values)
+    if fast != null {
+      equal = (fast ?? 1) == 0
     } else {
-      before_record = position_record
-      after_record = leaf_record_at(snapshot, number, raw, 1, keys)?
+      let found_record = leaf_record_at(snapshot, number, raw, position, keys)?
+      equal = compare_records(found_record, values, keys, number)? == 0
     }
   }
-  check_page_local(number, keys, values, bounds, n, first_record, last_record, before_record, after_record)?
+  compare_values_bounds(number, keys, values, bounds)?
+  check_leaf_page(snapshot, number, raw, keys, bounds, n, position)?
   var current = snapshot
   if equal and position < n {
     let old_cell = fast_page.index_leaf_cell(raw, position)?
@@ -803,7 +1206,7 @@ proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, k
 }
 
 proc insert_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], bounds: KeyBounds, depth: Int, limits: transaction.Limits) -> Result[InsertDone, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
@@ -812,35 +1215,29 @@ proc insert_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: In
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let record = interior_record_at(snapshot, number, raw, mid, keys)?
-    let order = compare_records(record, values, keys, number)?
+    let fast = fast_interior_order(raw, mid, keys, values)
+    var order = 0
+    if fast != null {
+      order = fast ?? 0
+    } else {
+      let record = interior_record_at(snapshot, number, raw, mid, keys)?
+      order = compare_records(record, values, keys, number)?
+    }
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let j = lo
   var equal = false
   if j < n {
-    let found_record = interior_record_at(snapshot, number, raw, j, keys)?
-    equal = compare_records(found_record, values, keys, number)? == 0
+    let fast = fast_interior_order(raw, j, keys, values)
+    if fast != null {
+      equal = (fast ?? 1) == 0
+    } else {
+      let found_record = interior_record_at(snapshot, number, raw, j, keys)?
+      equal = compare_records(found_record, values, keys, number)? == 0
+    }
   }
-  var first_record: List[value.Value]? = null
-  var last_record: List[value.Value]? = null
-  if n > 0 {
-    first_record = interior_record_at(snapshot, number, raw, 0, keys)?
-    last_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
-  }
-  var before_record: List[value.Value]? = null
-  var after_record: List[value.Value]? = null
-  if j > 0 and j < n {
-    before_record = interior_record_at(snapshot, number, raw, j - 1, keys)?
-    after_record = interior_record_at(snapshot, number, raw, j, keys)?
-  } else if j >= n and n > 1 {
-    before_record = interior_record_at(snapshot, number, raw, n - 2, keys)?
-    after_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
-  } else if j == 0 and n > 1 {
-    before_record = interior_record_at(snapshot, number, raw, 0, keys)?
-    after_record = interior_record_at(snapshot, number, raw, 1, keys)?
-  }
-  check_page_local(number, keys, values, bounds, n, first_record, last_record, before_record, after_record)?
+  compare_values_bounds(number, keys, values, bounds)?
+  check_interior_page(snapshot, number, raw, keys, bounds, n, j)?
   if equal {
     let old_cell = fast_page.index_interior_cell(raw, j)?
     var current = snapshot
@@ -940,46 +1337,33 @@ pure split_step(snapshot: page.Snapshot, split_right: Int, promoted: Payload) ->
 }
 
 proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], is_root: Bool, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var lo = 0
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let record = leaf_record_at(snapshot, number, raw, mid, keys)?
-    let order = compare_records(record, values, keys, number)?
+    let fast = fast_leaf_order(raw, mid, keys, values)
+    var order = 0
+    if fast != null {
+      order = fast ?? 0
+    } else {
+      let record = leaf_record_at(snapshot, number, raw, mid, keys)?
+      order = compare_records(record, values, keys, number)?
+    }
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let position = lo
   var found = false
-  var position_record: List[value.Value] = []
   if position < n {
-    let record = leaf_record_at(snapshot, number, raw, position, keys)?
-    position_record = record
-    found = compare_records(record, values, keys, number)? == 0
-  }
-  var first_record: List[value.Value]? = null
-  if bounds.has_lo and n > 0 {
-    if position == 0 and position < n { first_record = position_record } else { first_record = leaf_record_at(snapshot, number, raw, 0, keys)? }
-  }
-  var last_record: List[value.Value]? = null
-  if bounds.has_hi and n > 0 {
-    if position == n - 1 and position < n { last_record = position_record } else { last_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
-  }
-  var before_record: List[value.Value]? = null
-  var after_record: List[value.Value]? = null
-  if n > 1 {
-    if position > 0 and position < n {
-      before_record = leaf_record_at(snapshot, number, raw, position - 1, keys)?
-      after_record = position_record
-    } else if position >= n {
-      before_record = leaf_record_at(snapshot, number, raw, n - 2, keys)?
-      if n - 1 == position { after_record = position_record } else { after_record = leaf_record_at(snapshot, number, raw, n - 1, keys)? }
+    let fast = fast_leaf_order(raw, position, keys, values)
+    if fast != null {
+      found = (fast ?? 1) == 0
     } else {
-      before_record = position_record
-      after_record = leaf_record_at(snapshot, number, raw, 1, keys)?
+      let record = leaf_record_at(snapshot, number, raw, position, keys)?
+      found = compare_records(record, values, keys, number)? == 0
     }
   }
-  check_existing_local(number, keys, bounds, n, first_record, last_record, before_record, after_record)?
+  check_leaf_page(snapshot, number, raw, keys, bounds, n, position)?
   if !found { return Ok(unchanged_step(snapshot)) }
   let old_cell = fast_page.index_leaf_cell(raw, position)?
   var current = snapshot
@@ -1018,7 +1402,7 @@ proc finish_fixed_parent(snapshot: page.Snapshot, number: Int, fix: ParentFix, l
 
 proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.IndexInteriorCell], failure.DbError] {
   var out: List[pagecodec.IndexInteriorCell] = []
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var i = 0
   while i < n {
     out += [fast_page.index_interior_cell(raw, i)?]
@@ -1029,7 +1413,7 @@ proc raw_interior_cells(raw: fast_page.RawPage) -> Result[List[pagecodec.IndexIn
 
 proc raw_interior_records(snapshot: page.Snapshot, number: Int, raw: fast_page.RawPage, keys: List[ordering.KeyPart]) -> Result[List[List[value.Value]], failure.DbError] {
   var records: List[List[value.Value]] = []
-  let n = raw.offsets.len()
+  let n = raw.ncell
   var i = 0
   while i < n {
     records += [interior_record_at(snapshot, number, raw, i, keys)?]
@@ -1039,7 +1423,7 @@ proc raw_interior_records(snapshot: page.Snapshot, number: Int, raw: fast_page.R
 }
 
 proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, keys: List[ordering.KeyPart], values: List[value.Value], depth: Int, bounds: KeyBounds, limits: transaction.Limits) -> Result[DeleteStep, failure.DbError] {
-  let n = raw.offsets.len()
+  let n = raw.ncell
   let right = raw.right_child ?? 0
   if right <= 0 {
     return Err(failure.DbError.Corrupt(page: number, message: "interior index page has no right child"))
@@ -1048,43 +1432,30 @@ proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: In
   var hi = n
   while lo < hi {
     let mid = (lo + hi) / 2
-    let record = interior_record_at(snapshot, number, raw, mid, keys)?
-    let order = compare_records(record, values, keys, number)?
+    let fast = fast_interior_order(raw, mid, keys, values)
+    var order = 0
+    if fast != null {
+      order = fast ?? 0
+    } else {
+      let record = interior_record_at(snapshot, number, raw, mid, keys)?
+      order = compare_records(record, values, keys, number)?
+    }
     if order < 0 { lo = mid + 1 } else { hi = mid }
   }
   let j = lo
   var equal = false
   var position_record: List[value.Value] = []
   if j < n {
-    let found = interior_record_at(snapshot, number, raw, j, keys)?
-    position_record = found
-    equal = compare_records(found, values, keys, number)? == 0
-  }
-  var first_record: List[value.Value]? = null
-  var last_record: List[value.Value]? = null
-  if n > 0 {
-    if bounds.has_lo {
-      if j == 0 and j < n { first_record = position_record } else { first_record = interior_record_at(snapshot, number, raw, 0, keys)? }
-    }
-    if bounds.has_hi {
-      if j == n - 1 and j < n { last_record = position_record } else { last_record = interior_record_at(snapshot, number, raw, n - 1, keys)? }
-    }
-  }
-  var before_record: List[value.Value]? = null
-  var after_record: List[value.Value]? = null
-  if n > 1 {
-    if j > 0 and j < n {
-      before_record = interior_record_at(snapshot, number, raw, j - 1, keys)?
-      after_record = position_record
-    } else if j >= n {
-      before_record = interior_record_at(snapshot, number, raw, n - 2, keys)?
-      after_record = interior_record_at(snapshot, number, raw, n - 1, keys)?
+    let fast = fast_interior_order(raw, j, keys, values)
+    if fast != null {
+      equal = (fast ?? 1) == 0
     } else {
-      before_record = position_record
-      after_record = interior_record_at(snapshot, number, raw, 1, keys)?
+      let found = interior_record_at(snapshot, number, raw, j, keys)?
+      position_record = found
+      equal = compare_records(found, values, keys, number)? == 0
     }
   }
-  check_existing_local(number, keys, bounds, n, first_record, last_record, before_record, after_record)?
+  check_interior_page(snapshot, number, raw, keys, bounds, n, j)?
   if equal {
     let cells = raw_interior_cells(raw)?
     let records = raw_interior_records(snapshot, number, raw, keys)?
@@ -1096,18 +1467,12 @@ proc delete_interior(raw: fast_page.RawPage, snapshot: page.Snapshot, number: In
   }
   var child_bounds = bounds
   if j > 0 {
-    var lower = position_record
-    if j >= n {
-      lower = interior_record_at(snapshot, number, raw, j - 1, keys)?
-    } else if before_record != null {
-      lower = before_record ?? position_record
-    } else {
-      lower = interior_record_at(snapshot, number, raw, j - 1, keys)?
-    }
+    let lower = interior_record_at(snapshot, number, raw, j - 1, keys)?
     child_bounds = KeyBounds(has_lo: true, lo: lower, has_hi: child_bounds.has_hi, hi: child_bounds.hi)
   }
   if j < n {
-    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: position_record)
+    let upper = if equal { position_record } else { interior_record_at(snapshot, number, raw, j, keys)? }
+    child_bounds = KeyBounds(has_lo: child_bounds.has_lo, lo: child_bounds.lo, has_hi: true, hi: upper)
   }
   let step = delete_from(snapshot, child, keys, values, false, depth + 1, child_bounds, limits)?
   match step.kind {
