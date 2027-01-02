@@ -1325,7 +1325,7 @@ proc scope_from_cursor(names: List[Str], metas: relation.Scope, source_name: Str
   relation.Scope(columns: columns)
 }
 
-proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, source: ast.Source?, parameters: List[value.Value], with_clause: ast.WithClause?, max_payload: Int) -> Result[SourcePlan, failure.DbError] {
+proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, source: ast.Source?, parameters: List[value.Value], with_clause: ast.WithClause?, max_payload: Int, load_rows: Bool = true) -> Result[SourcePlan, failure.DbError] {
   if source == null { return Ok(NoSourcePlan) }
   let snapshot = connection.snapshot
   var clauses: List[ast.WithClause] = []
@@ -1347,8 +1347,12 @@ proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, so
             let wrapper = cte_wrapper_select(ts.table.name, with_clause)
             let cursor = query.run_select_scoped(connection, wrapper, parameters, [], [])?
             let names = cursor.columns
-            let rows = collect_select_rows(cursor)?
             let scope = scope_from_cursor(names, metas, source_name)
+            if !load_rows {
+              let empty: List[List[value.Value]] = []
+              return Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: empty)))
+            }
+            let rows = collect_select_rows(cursor)?
             return Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: rows)))
           },
         }
@@ -1356,6 +1360,10 @@ proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, so
       let table = resolve_update_source_table(cat, ts.table)?
       let source_name = if ts.alias != null { ts.alias ?? table.name } else { table.name }
       let scope = table_scope(table, source_name)
+      if !load_rows {
+        let empty: List[List[value.Value]] = []
+        return Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: empty)))
+      }
       let scanned = collect_scan_rows(snapshot, table, max_payload)?
       var rows: List[List[value.Value]] = []
       for row in scanned {
@@ -1369,8 +1377,12 @@ proc resolve_update_source(connection: conn.Connection, cat: catalog.Catalog, so
       let wrapper = subquery_wrapper_select(ss.select, with_clause)
       let cursor = query.run_select_scoped(connection, wrapper, parameters, [], [])?
       let names = cursor.columns
-      let rows = collect_select_rows(cursor)?
       let scope = scope_from_cursor(names, metas, source_name)
+      if !load_rows {
+        let empty: List[List[value.Value]] = []
+        return Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: empty)))
+      }
+      let rows = collect_select_rows(cursor)?
       Ok(HasSourcePlan(TableSourcePlan(scope: scope, rows: rows)))
     },
     ast.FromFunction(_) => Err(failure.DbError.Unsupported(feature: "table-valued function", message: "table-valued functions are not supported")),
@@ -3007,6 +3019,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
     }
   }
   var action_changes = 0
+  var final_pragmas = connection.pragmas
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
     let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
@@ -3026,8 +3039,9 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
     }
     current = enforced.snapshot
     action_changes = enforced.action_changes
+    final_pragmas = pragma.note_deferred_violations(connection, enforced.deferred_created, enforced.deferred_resolved).pragmas
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: body_total + modified + action_changes, pragmas: connection.pragmas, attached: connection.attached)
+  let updated = conn.Connection(mode: connection.mode, snapshot: current, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: last_rowid, changes: modified, total_changes: body_total + modified + action_changes, pragmas: final_pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -3047,6 +3061,29 @@ proc filter_accepts(connection: conn.Connection, filter: ast.Expr?, scope: relat
   let rows = with_frame_rows([row], context)
   let item = evaluate_expr_value(connection, expr, scopes, rows, parameters, facts, limits, with_clause)?
   Ok(arithmetic.truth_of(item) == value.IsTrue)
+}
+
+type CompiledTouch = {columns: List[Int], rowid_modified: Bool}
+
+pure compiled_touch(table: schema.Table, compiled: List[CompiledAssignment]) -> CompiledTouch {
+  var columns: List[Int] = []
+  var rowid_modified = false
+  for assignment in compiled {
+    for target in assignment.targets {
+      match target {
+        AssignColumn(position) => {
+          if !contains_int(columns, position) { columns += [position] }
+        },
+        AssignRowid => {
+          rowid_modified = true
+          if table.rowid_alias != null and !contains_int(columns, table.rowid_alias ?? -1) {
+            columns += [table.rowid_alias ?? -1]
+          }
+        },
+      }
+    }
+  }
+  CompiledTouch(columns: columns, rowid_modified: rowid_modified)
 }
 
 proc run_update_core(connection: conn.Connection, update: ast.Update, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
@@ -3141,23 +3178,9 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
       }
     }
   }
-  var touch_columns: List[Int] = []
-  var touch_rowid_modified = false
-  for assignment in compiled {
-    for target in assignment.targets {
-      match target {
-        AssignColumn(position) => {
-          if !contains_int(touch_columns, position) { touch_columns += [position] }
-        },
-        AssignRowid => {
-          touch_rowid_modified = true
-          if table.rowid_alias != null and !contains_int(touch_columns, table.rowid_alias ?? -1) {
-            touch_columns += [table.rowid_alias ?? -1]
-          }
-        },
-      }
-    }
-  }
+  let touch_info = compiled_touch(table, compiled)
+  let touch_columns = touch_info.columns
+  let touch_rowid_modified = touch_info.rowid_modified
   let before_update = match trig.triggers_for(writable, cat, table.name, ast.Before, ast.OnUpdate(assigned_names), limits) {
     Ok(found) => found,
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
@@ -3326,6 +3349,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
   }
   var final_snapshot = if changed == 0 and !touched { connection.snapshot } else { current }
   var action_changes = 0
+  var final_pragmas = connection.pragmas
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
     let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
@@ -3341,8 +3365,9 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
     }
     final_snapshot = enforced.snapshot
     action_changes = enforced.action_changes
+    final_pragmas = pragma.note_deferred_violations(connection, enforced.deferred_created, enforced.deferred_resolved).pragmas
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas, attached: connection.attached)
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: final_pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -3514,6 +3539,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   }
   var final_snapshot = if changed == 0 and !touched { connection.snapshot } else { current }
   var action_changes = 0
+  var final_pragmas = connection.pragmas
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: matches.len() > 1)
     let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
@@ -3529,8 +3555,9 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     }
     final_snapshot = enforced.snapshot
     action_changes = enforced.action_changes
+    final_pragmas = pragma.note_deferred_violations(connection, enforced.deferred_created, enforced.deferred_resolved).pragmas
   }
-  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: connection.pragmas, attached: connection.attached)
+  let updated = conn.Connection(mode: connection.mode, snapshot: final_snapshot, schema: connection.schema, state: connection.state, journal: connection.journal, sync: connection.sync, limits: connection.limits, foreign_keys: connection.foreign_keys, savepoints: connection.savepoints, last_rowid: connection.last_rowid, changes: changed, total_changes: body_total + changed + action_changes, pragmas: final_pragmas, attached: connection.attached)
   let cursor = conn.Cursor(columns: return_names, rows: materialized_rows(return_rows))
   Ok(conn.Execution(connection: updated, cursor: cursor))
 }
@@ -3541,4 +3568,173 @@ export proc run_delete(connection: conn.Connection, deletion: ast.Delete, parame
     Ok(execution) => Ok(execution),
     Err(stop) => Err(DmlFailure.Failed(connection: stop.connection, cause: stop.cause)),
   }
+}
+
+## Runs the prepare-time validation of one INSERT without executing it, so a caller can tell a rejected statement from a runtime failure.
+export proc validate_insert(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value]) -> Result[Unit, failure.DbError] {
+  let context = trig.no_trigger_context()
+  if insert.with_clause != null {
+    match insert.source {
+      ast.InsertSelect(_) => {},
+      else => { return Err(failure.DbError.Unsupported(feature: "common table expression", message: "WITH is not supported on this insert")) },
+    }
+  }
+  match insert.source {
+    ast.InsertDefaults => {
+      if insert.upserts.len() > 0 {
+        return Err(failure.DbError.Sql(message: "near \"ON\": syntax error"))
+      }
+    },
+    else => {},
+  }
+  let limits = connection.limits
+  let writable = space.open(connection.snapshot)?
+  let cat = catalog.load_catalog(writable, limits)?
+  let schema_name = insert.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(insert.table.name)) {
+      Ok(view) => {
+        let _ = view
+        return Ok(())
+      },
+      Err(_) => {},
+    }
+  }
+  let table = resolve_target(cat, insert.table)?
+  validate_table_indexes(table, cat)?
+  if fts_sql.is_virtual(table) { return Ok(()) }
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, 0))
+    foreign_key.validate_touch(cat, touch)?
+  }
+  let _ = build_column_mapping(table, insert.columns)?
+  let check_scope = table_scope(table, table.name)
+  let target_name = if insert.alias != null { insert.alias ?? table.name } else { table.name }
+  let upsert_scope = table_scope(table, target_name)
+  let excluded_scope = table_scope(table, "excluded")
+  match insert.source {
+    ast.InsertDefaults => {
+      if insert.columns.len() > 0 {
+        return Err(failure.DbError.Sql(message: f"0 values for {insert.columns.len()} columns"))
+      }
+    },
+    ast.InsertSelect(source_select) => {
+      let select = ast.Select(with_clause: insert.with_clause, body: source_select.body, order_by: source_select.order_by, limit: source_select.limit, offset: source_select.offset)
+      let cursor = query.run_select(connection, select, parameters)?
+      let actual = cursor.columns.len()
+      let expected = if insert.columns.len() > 0 { insert.columns.len() } else { table.columns.len() }
+      if actual != expected {
+        if insert.columns.len() > 0 {
+          return Err(failure.DbError.Sql(message: f"{actual} values for {expected} columns"))
+        }
+        return Err(failure.DbError.Sql(message: f"table {table.name} has {expected} columns but {actual} values were supplied"))
+      }
+    },
+  }
+  let _ = compile_upserts(insert.upserts, table, upsert_scope, excluded_scope, context)?
+  if insert.returning.len() > 0 {
+    let _ = compile_returning(table, check_scope, insert.returning)?
+  }
+  Ok(())
+}
+
+## Runs the prepare-time validation of one UPDATE without executing it.
+export proc validate_update(connection: conn.Connection, update: ast.Update, parameters: List[value.Value]) -> Result[Unit, failure.DbError] {
+  let context = trig.no_trigger_context()
+  if update.with_clause != null {
+    let clause = update.with_clause ?? ast.WithClause(recursive: false, tables: [])
+    match cte.check_duplicate_names(clause.tables) {
+      Ok(_) => {},
+      Err(error) => { return Err(error) },
+    }
+  }
+  let limits = connection.limits
+  let writable = space.open(connection.snapshot)?
+  let cat = catalog.load_catalog(writable, limits)?
+  let schema_name = update.target.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(update.target.table.name)) {
+      Ok(view) => {
+        let _ = view
+        return Ok(())
+      },
+      Err(_) => {},
+    }
+  }
+  let table = resolve_update_target(cat, update.target.table, true)?
+  check_index_hint(update.target.hint)?
+  validate_table_indexes(table, cat)?
+  if fts_sql.is_virtual(table) { return Ok(()) }
+  let target_name = if update.target.alias != null { update.target.alias ?? table.name } else { table.name }
+  let target_scope = table_scope(table, target_name)
+  let returning_scope = table_scope(table, table.name)
+  let source_plan = match resolve_update_source(connection, cat, update.source, parameters, update.with_clause, max_payload(limits), false) {
+    Ok(plan) => plan,
+    Err(error) => { return Err(error) },
+  }
+  var source_scope = relation.Scope(columns: [])
+  match source_plan {
+    HasSourcePlan(plan) => { source_scope = plan.scope },
+    NoSourcePlan => {},
+  }
+  let combined_scope = relation.Scope(columns: target_scope.columns + source_scope.columns)
+  if update.filter != null {
+    let filter = update.filter ?? ast.Literal(value.SqlNull)
+    validate_expr_ctx(filter, [combined_scope], context)?
+  }
+  let compiled = compile_assignments(connection, table, target_scope, update.assignments, combined_scope, parameters, update.with_clause, context)?
+  if update.returning.len() > 0 {
+    let _ = compile_returning(table, returning_scope, update.returning)?
+  }
+  if connection.foreign_keys {
+    let touch_info = compiled_touch(table, compiled)
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_info.columns, rowid_modified: touch_info.rowid_modified, multiwrite: false)
+    foreign_key.validate_touch(cat, touch)?
+  }
+  Ok(())
+}
+
+## Runs the prepare-time validation of one DELETE without executing it.
+export proc validate_delete(connection: conn.Connection, deletion: ast.Delete, parameters: List[value.Value]) -> Result[Unit, failure.DbError] {
+  let context = trig.no_trigger_context()
+  let _ = parameters
+  if deletion.with_clause != null {
+    let clause = deletion.with_clause ?? ast.WithClause(recursive: false, tables: [])
+    match cte.check_duplicate_names(clause.tables) {
+      Ok(_) => {},
+      Err(error) => { return Err(error) },
+    }
+  }
+  let limits = connection.limits
+  let writable = space.open(connection.snapshot)?
+  let cat = catalog.load_catalog(writable, limits)?
+  let schema_name = deletion.target.table.schema
+  if schema_name == null or ident_eq(schema_name ?? "", "main") {
+    match cat.schema.views.get(ascii_fold(deletion.target.table.name)) {
+      Ok(view) => {
+        let _ = view
+        return Ok(())
+      },
+      Err(_) => {},
+    }
+  }
+  let table = resolve_update_target(cat, deletion.target.table, false)?
+  check_index_hint(deletion.target.hint)?
+  validate_table_indexes(table, cat)?
+  if fts_sql.is_virtual(table) { return Ok(()) }
+  let target_name = if deletion.target.alias != null { deletion.target.alias ?? table.name } else { table.name }
+  let target_scope = table_scope(table, target_name)
+  let returning_scope = table_scope(table, table.name)
+  if deletion.filter != null {
+    let filter = deletion.filter ?? ast.Literal(value.SqlNull)
+    validate_expr_ctx(filter, [target_scope], context)?
+  }
+  if deletion.returning.len() > 0 {
+    let _ = compile_returning(table, returning_scope, deletion.returning)?
+  }
+  if connection.foreign_keys {
+    let touch = foreign_key.StatementTouch(kind: foreign_key.TouchDelete, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: false)
+    foreign_key.validate_touch(cat, touch)?
+  }
+  Ok(())
 }

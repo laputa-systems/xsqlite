@@ -1359,7 +1359,8 @@ proc check_diff(before: cpage.Snapshot, after: cpage.Snapshot, cat: catalog.Cata
   Ok(())
 }
 
-proc validate_touch(cat: catalog.Catalog, touch: StatementTouch) -> Result[Unit, failure.DbError> {
+## Validates the foreign key definitions a statement touches at prepare time, reporting missing parent tables and foreign key mismatches before execution.
+export proc validate_touch(cat: catalog.Catalog, touch: StatementTouch) -> Result[Unit, failure.DbError> {
   let table = table_by_name(cat, touch.table)?
   match touch.kind {
     TouchInsert => {
@@ -1394,8 +1395,8 @@ proc validate_touch(cat: catalog.Catalog, touch: StatementTouch) -> Result[Unit,
   }
 }
 
-## The snapshot after foreign key enforcement and the number of rows changed by foreign key actions.
-export type Enforced = {snapshot: cpage.Snapshot, action_changes: Int}
+## The snapshot after foreign key enforcement, the number of rows changed by foreign key actions, and the deferred violations created and resolved by the statement.
+export type Enforced = {snapshot: cpage.Snapshot, action_changes: Int, deferred_created: Int, deferred_resolved: Int}
 
 ## A rejected statement, with deferred_commit true when the rejection came from the implicit commit of an autocommit statement's deferred constraints.
 export error FkEnforcementError = Rejected(cause: failure.DbError, deferred_commit: Bool)
@@ -1433,22 +1434,122 @@ export proc enforce_statement(before: cpage.Snapshot, after: cpage.Snapshot, cat
     Err(cause) => { return Err(FkEnforcementError.Rejected(cause: cause, deferred_commit: false)) },
     Ok(_) => {},
   }
-  if !explicit_transaction {
-    match check_diff(before, current, cat, limits, false, true, defer_all) {
-      Err(cause) => { return Err(FkEnforcementError.Rejected(cause: cause, deferred_commit: true)) },
-      Ok(_) => {},
-    }
-    match check_touched_updates(current, fkenv, changes, true) {
-      Err(cause) => { return Err(FkEnforcementError.Rejected(cause: cause, deferred_commit: true)) },
-      Ok(_) => {},
-    }
+  let delta = match deferred_delta(before, current, cat, limits, defer_all, changes) {
+    Ok(found) => found,
+    Err(cause) => { return Err(FkEnforcementError.Rejected(cause: cause, deferred_commit: false)) },
   }
-  Ok(Enforced(snapshot: current, action_changes: action_changes))
+  if !explicit_transaction and delta.created != 0 {
+    return Err(FkEnforcementError.Rejected(cause: foreign_key_failed(), deferred_commit: true))
+  }
+  Ok(Enforced(snapshot: current, action_changes: action_changes, deferred_created: delta.created, deferred_resolved: delta.resolved))
 }
 
-## Checks deferred foreign key constraints at transaction commit by reporting any violation present at the end snapshot that was not already present at the base snapshot. The connection owner must call this before committing while foreign keys are on, and pass the connection's defer_foreign_keys flag as defer_all.
-export proc check_commit(base: cpage.Snapshot, current: cpage.Snapshot, cat: catalog.Catalog, limits: transaction.Limits, defer_all: Bool) -> Result[Unit, failure.DbError> {
-  check_diff(base, current, cat, limits, false, true, defer_all)
+## Reports whether any deferred foreign key violation is pending, as SQLite checks its constraint counters at COMMIT and a transaction-ending RELEASE.
+export proc check_pending(pending: Int) -> Result[Unit, failure.DbError> {
+  if pending != 0 { return Err(foreign_key_failed()) }
+  Ok(())
+}
+
+## Violations created and resolved between two snapshots for deferred-active foreign keys, matching the pending constraint count SQLite tracks per statement.
+export type ViolationDelta = {created: Int, resolved: Int}
+
+proc violation_signatures(snapshot: cpage.Snapshot, child: schema.Table, fk: ResolvedFk, pk_positions: List[Int], cap: Int) -> Result[Map[Bool], failure.DbError> {
+  var out: Map[Bool] = {}
+  let rows = scan_table(snapshot, child, cap)?
+  let parent_rows = scan_table(snapshot, fk.parent, cap)?
+  for row in rows {
+    let raw = child_key_raw(row, fk)
+    if key_has_null(raw) { continue }
+    let normalized = normalize_child_key(raw, fk)
+    var found = false
+    for parent_row in parent_rows {
+      let pkey = raw_key_from_row(fk.parent, parent_row, fk.parent_positions)
+      if key_has_null(pkey) { continue }
+      if keys_match(normalized, pkey, fk.collations) {
+        found = true
+        break
+      }
+    }
+    if !found {
+      out[violation_signature(child, row, fk, pk_positions)] = true
+    }
+  }
+  Ok(out)
+}
+
+## Counts violations created and resolved by one statement for foreign keys whose checks are deferred by the schema or by PRAGMA defer_foreign_keys, including a violation a statement resolves then recreates with the same row signature; SQLite applies the resolve before the recreate and skips it when no violation is pending.
+export proc deferred_delta(before: cpage.Snapshot, after: cpage.Snapshot, cat: catalog.Catalog, limits: transaction.Limits, defer_all: Bool, changes: List[RowChange]) -> Result[ViolationDelta, failure.DbError] {
+  let cap = max_payload_of(limits)
+  var created = 0
+  var resolved = 0
+  for {key: ignored, value: child} in cat.schema.tables {
+    let fks = match resolve_child_fks(cat, child) {
+      Ok(found) => found,
+      Err(failure.DbError.Sql {..}) => { continue },
+      Err(error) => { return Err(error) },
+    }
+    if fks.len() == 0 { continue }
+    let pk_positions = identity_positions(child)?
+    for fk in fks {
+      if !(fk.deferred or defer_all) { continue }
+      let before_set = violation_signatures(before, child, fk, pk_positions, cap)?
+      let after_set = violation_signatures(after, child, fk, pk_positions, cap)?
+      for {key: signature, value: present} in after_set {
+        let _ = present
+        match before_set.get(signature) {
+          Ok(_) => {},
+          Err(_) => { created += 1 },
+        }
+      }
+      for {key: signature, value: present} in before_set {
+        let _ = present
+        match after_set.get(signature) {
+          Ok(_) => {},
+          Err(_) => { resolved += 1 },
+        }
+      }
+      var touched: Map[Bool] = {}
+      for change in changes {
+        if change.table != child.name { continue }
+        match change.kind {
+          TouchInsert => {
+            let signature = violation_signature(child, change.new_row, fk, pk_positions)
+            if pair_present(before_set, after_set, signature) { touched[signature] = true }
+          },
+          TouchDelete => {
+            let signature = violation_signature(child, change.old_row, fk, pk_positions)
+            if pair_present(before_set, after_set, signature) { touched[signature] = true }
+          },
+          TouchUpdate => {
+            if !change_is_update_fk_affected(change, fk, child) { continue }
+            let old_signature = violation_signature(child, change.old_row, fk, pk_positions)
+            let new_signature = violation_signature(child, change.new_row, fk, pk_positions)
+            if old_signature == new_signature and pair_present(before_set, after_set, old_signature) {
+              touched[old_signature] = true
+            }
+          },
+        }
+      }
+      for {key: signature, value: present} in touched {
+        let _ = signature
+        let _ = present
+        created += 1
+        resolved += 1
+      }
+    }
+  }
+  Ok(ViolationDelta(created: created, resolved: resolved))
+}
+
+pure pair_present(before_set: Map[Bool], after_set: Map[Bool], signature: Str) -> Bool {
+  match before_set.get(signature) {
+    Ok(_) => {},
+    Err(_) => { return false },
+  }
+  match after_set.get(signature) {
+    Ok(_) => true,
+    Err(_) => false,
+  }
 }
 
 ## A foreign key violation reported by PRAGMA foreign_key_check. WITHOUT ROWID rows report rowid 0.

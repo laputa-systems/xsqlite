@@ -35,7 +35,7 @@ const INFO_COLUMNS: List[Str] = ["cid", "name", "type", "notnull", "dflt_value",
 
 const XINFO_COLUMNS: List[Str] = ["cid", "name", "type", "notnull", "dflt_value", "pk", "hidden"]
 
-## Connection-local pragma settings that are not part of the database image. null optional values take the state derived from the connection or header.
+## Connection-local pragma settings and pending deferred foreign key counter state that are not part of the database image. null optional values take the state derived from the connection or header.
 export type Settings = {
   auto_vacuum: Int?,
   locked: Bool,
@@ -55,6 +55,8 @@ export type Settings = {
   temp_store: Int,
   sync_level: Int?,
   durability: conn.DurabilityProfile,
+  deferred_pending: Int,
+  deferred_savepoints: List[Int],
 }
 
 ## One connection and its pragma settings.
@@ -1156,6 +1158,8 @@ export pure defaults(durability: conn.DurabilityProfile = conn.Durable) -> Setti
     temp_store: 0,
     sync_level: null,
     durability: durability,
+    deferred_pending: 0,
+    deferred_savepoints: [],
   )
 }
 
@@ -1167,6 +1171,23 @@ export pure initial(connection: conn.Connection) -> State {
 ## Returns the durability profile carried in a connection's encoded pragma settings.
 export pure durability_of(connection: conn.Connection) -> conn.DurabilityProfile {
   decode(connection.pragmas).durability
+}
+
+pure encode_int_list(items: List[Int]) -> Str {
+  var parts: List[Str] = []
+  for item in items {
+    parts += [f"{item}"]
+  }
+  parts.join(",")
+}
+
+pure decode_int_list(text: Str) -> List[Int] {
+  if text == "" { return [] }
+  var out: List[Int] = []
+  for part in text.split(separator: ",") {
+    out += [part.parse_int() ?? 0]
+  }
+  out
 }
 
 ## Encodes settings as one text value so a connection record can carry them without a contract import cycle. Empty text decodes to defaults.
@@ -1191,6 +1212,8 @@ export pure encode(settings: Settings) -> Str {
     "tst=" + f"{settings.temp_store}",
     "sy=" + optional_int(settings.sync_level),
     "du=" + encode_durability(settings.durability),
+    "dp=" + f"{settings.deferred_pending}",
+    "dsp=" + encode_int_list(settings.deferred_savepoints),
   ]
   parts.join(";")
 }
@@ -1240,20 +1263,91 @@ export pure decode(text: Str) -> Settings {
       settings.sync_level = decode_optional(value)
     } else if key == "du" {
       settings.durability = decode_durability(value)
+    } else if key == "dp" {
+      settings.deferred_pending = value.parse_int() ?? settings.deferred_pending
+    } else if key == "dsp" {
+      settings.deferred_savepoints = decode_int_list(value)
     }
   }
   settings
 }
 
-## Returns the connection with the flags SQLite clears when a transaction ends or an autocommit statement reaches the database: defer_foreign_keys. recursive_triggers is a persistent connection setting and survives.
+## Returns the connection with the flags and pending deferred foreign key counters SQLite clears when a transaction ends or an autocommit statement reaches the database: defer_foreign_keys and pending violations. recursive_triggers is a persistent connection setting and survives.
 export pure reset_defer_foreign_keys(connection: conn.Connection) -> conn.Connection {
   if connection.pragmas == "" { return connection }
   let settings = decode(connection.pragmas)
-  if !settings.defer_foreign_keys { return connection }
+  if !settings.defer_foreign_keys and settings.deferred_pending == 0 and settings.deferred_savepoints.len() == 0 { return connection }
   var cleared = settings
   cleared.defer_foreign_keys = false
+  cleared.deferred_pending = 0
+  cleared.deferred_savepoints = []
   var next = connection
   next.pragmas = encode(cleared)
+  next
+}
+
+## Pending deferred foreign key violations counted for the transaction, as SQLite's constraint counters hold them.
+export pure deferred_pending(connection: conn.Connection) -> Int {
+  decode(connection.pragmas).deferred_pending
+}
+
+## Updates the pending deferred violation count after a statement, ignoring resolutions while none are pending as SQLite's foreign key counter guard does.
+export pure note_deferred_violations(connection: conn.Connection, created: Int, resolved: Int) -> conn.Connection {
+  if created == 0 and resolved == 0 { return connection }
+  var settings = decode(connection.pragmas)
+  var pending = settings.deferred_pending
+  if pending == 0 {
+    pending = created
+  } else {
+    pending = pending - resolved + created
+    if pending < 0 { pending = 0 }
+  }
+  settings.deferred_pending = pending
+  var next = connection
+  next.pragmas = encode(settings)
+  next
+}
+
+## Records the current pending count for a new savepoint frame.
+export pure push_deferred_savepoint(connection: conn.Connection) -> conn.Connection {
+  var settings = decode(connection.pragmas)
+  settings.deferred_savepoints = settings.deferred_savepoints + [settings.deferred_pending]
+  var next = connection
+  next.pragmas = encode(settings)
+  next
+}
+
+## Drops savepoint frame counters after frames are released down to keep frames remain.
+export pure trim_deferred_savepoints(connection: conn.Connection, keep: Int) -> conn.Connection {
+  var settings = decode(connection.pragmas)
+  if keep >= settings.deferred_savepoints.len() { return connection }
+  var kept: List[Int] = []
+  var index = 0
+  while index < keep and index < settings.deferred_savepoints.len() {
+    kept += [settings.deferred_savepoints[index]]
+    index += 1
+  }
+  settings.deferred_savepoints = kept
+  var next = connection
+  next.pragmas = encode(settings)
+  next
+}
+
+## Restores the pending count saved at the savepoint frame index and truncates later frame counters, as ROLLBACK TO does with SQLite's constraint counters.
+export pure restore_deferred_savepoint(connection: conn.Connection, index: Int) -> conn.Connection {
+  var settings = decode(connection.pragmas)
+  if index < 0 or index >= settings.deferred_savepoints.len() { return connection }
+  let restored = settings.deferred_savepoints[index]
+  var kept: List[Int] = []
+  var position = 0
+  while position <= index {
+    kept += [settings.deferred_savepoints[position]]
+    position += 1
+  }
+  settings.deferred_pending = restored
+  settings.deferred_savepoints = kept
+  var next = connection
+  next.pragmas = encode(settings)
   next
 }
 
@@ -1514,8 +1608,10 @@ export proc execute(state: State, pragma: ast.Pragma) -> Result[Run, failure.DbE
       } else {
         let argument = pragma.argument ?? ast.Literal(value.SqlNull)
           let text = arg_text(argument)?
+          let enabled = parse_bool(text)
           var next_settings = settings
-          next_settings.defer_foreign_keys = parse_bool(text)
+          next_settings.defer_foreign_keys = enabled
+          if !enabled { next_settings.deferred_pending = 0 }
           return Ok(done(connection, next_settings, [], []))
       }
     },
