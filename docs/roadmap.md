@@ -30,6 +30,13 @@ The frozen-engine owner decision is [XSQL-5](../work/tickets/XSQL-5.json);
 qualification is [XSQL-1](../work/tickets/XSQL-1.json). Production use needs the
 owner's approval.
 
+On 2027-01-02 the owner authorized a scoped engine unfreeze for XSQL-5 (remaining
+qualification timeouts), XSQL-7 (deferred foreign-key semantics) and XSQL-9
+(auto-vacuum and integrity semantics) only, recorded in
+[the engine-freeze decision](../work/decisions/xsql-5-engine-freeze.json); the
+engine stays frozen outside that scope. After those resolve, refreeze the engine
+and re-qualify on the current head with the updated XSH pin before C6.
+
 ## Mission
 
 Build a small embedded SQLite-compatible engine entirely in XSH. The strategic win is a database implemented in the language it serves, not reproducing Turso or shrinking SQLite at any cost. Native XSH library is the product; a thin xsqlite CLI is the test/inspection surface. SQLite-compatible file format is non-negotiable for supported files, with bidirectional interop and no private extension. Match deployed fleet semantics, not all SQLite features. Preserve ordinary SQLite dynamic storage classes and affinity even where the preferred typed application interface uses STRICT tables. Do not conflate typed records with SQLite semantics.

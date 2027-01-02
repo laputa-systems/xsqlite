@@ -8,8 +8,8 @@
   "title": "Resolve frozen-engine qualification timeouts",
   "priority": "P1",
   "state": "open",
-  "problem": "The qualification handoff freezes the engine and says the owner must choose whether to accept the timeouts as final or authorize engine work on slt:select4 and the Linux 1000-row index files.",
-  "recommendation": "Keep the engine frozen pending the owner decision; do not infer approval from previous tractability work.",
+  "problem": "The frozen-engine qualification handoff leaves 12 corpus timeouts (9 linux-amd64, 2 linux-arm64, 1 macos-arm64) at engine 4238e31. The owner authorized a scoped engine unfreeze on 2027-01-02 for the remaining qualification timeouts (XSQL-5/engine-freeze).",
+  "recommendation": "Work the remaining qualification timeouts on the current head with the updated XSH pin, keeping oracle-backed correctness checks; re-qualify the full frozen scope before C6.",
   "done_when": [
     "If authorized, sh dev/tractability/check.sh passes the affected correctness and corpus-shaped checks; otherwise preserve the nonpassing qualification result."
   ],
