@@ -276,9 +276,10 @@ pure decode_key_small(raw: fast_page.RawPage, serial: Int, at: Int, limit: Int) 
   if serial == 0 { let out: value.Value? = value.SqlNull; return out }
   if serial == 8 { let out: value.Value? = value.SqlInt(0); return out }
   if serial == 9 { let out: value.Value? = value.SqlInt(1); return out }
+  let image = raw.image
   if serial == 7 {
     if at + 8 > limit { return null }
-    let parsed = match bytes.unpack_float(raw.image, at, "binary64", "big") {
+    let parsed = match bytes.unpack_float(image, at, "binary64", "big") {
       Ok(number) => number,
       Err(_) => { return null },
     }
@@ -289,37 +290,37 @@ pure decode_key_small(raw: fast_page.RawPage, serial: Int, at: Int, limit: Int) 
   if serial < 1 or serial > 6 { return null }
   let width = if serial == 5 { 6 } else if serial == 6 { 8 } else { serial }
   if at + width > limit { return null }
-  let hi = raw.image.byte_at(at) ?? 0
+  let hi = image.byte_at(at) ?? 0
   var v = 0
   if width == 1 {
     v = hi
     if v >= 128 { v -= 256 }
   } else if width == 2 {
-    let lo = raw.image.byte_at(at + 1) ?? 0
+    let lo = image.byte_at(at + 1) ?? 0
     v = hi * 256 + lo
     if hi >= 128 { v -= 65536 }
   } else if width == 3 {
-    let b1 = raw.image.byte_at(at + 1) ?? 0
-    let b2 = raw.image.byte_at(at + 2) ?? 0
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
     v = hi * 65536 + b1 * 256 + b2
     if hi >= 128 { v -= 16777216 }
   } else if width == 4 {
-    let b1 = raw.image.byte_at(at + 1) ?? 0
-    let b2 = raw.image.byte_at(at + 2) ?? 0
-    let b3 = raw.image.byte_at(at + 3) ?? 0
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
+    let b3 = image.byte_at(at + 3) ?? 0
     v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
     if hi >= 128 { v -= 4294967296 }
   } else if width == 6 {
-    let b1 = raw.image.byte_at(at + 1) ?? 0
-    let b2 = raw.image.byte_at(at + 2) ?? 0
-    let b3 = raw.image.byte_at(at + 3) ?? 0
-    let b4 = raw.image.byte_at(at + 4) ?? 0
-    let b5 = raw.image.byte_at(at + 5) ?? 0
+    let b1 = image.byte_at(at + 1) ?? 0
+    let b2 = image.byte_at(at + 2) ?? 0
+    let b3 = image.byte_at(at + 3) ?? 0
+    let b4 = image.byte_at(at + 4) ?? 0
+    let b5 = image.byte_at(at + 5) ?? 0
     v = hi * 16777216 + b1 * 65536 + b2 * 256 + b3
     v = v * 65536 + b4 * 256 + b5
     if hi >= 128 { v -= 281474976710656 }
   } else {
-    match bytes.unpack_signed(raw.image, at, 8, "big") {
+    match bytes.unpack_signed(image, at, 8, "big") {
       Ok(number) => { v = number },
       Err(_) => { return null },
     }
@@ -331,11 +332,13 @@ pure decode_key_small(raw: fast_page.RawPage, serial: Int, at: Int, limit: Int) 
 pure read_entry_values(raw: fast_page.RawPage, body_start: Int, total: Int, want: Int) -> KeyValues? {
   let none: KeyValues? = null
   if total < 2 or want < 1 or want > 3 { return none }
-  let header = raw.image.byte_at(body_start) ?? 0
-  if header < 2 or header >= 128 or header > total or body_start + header > raw.usable_size { return none }
+  let image = raw.image
+  let usable = raw.usable_size
+  let header = image.byte_at(body_start) ?? 0
+  if header < 2 or header >= 128 or header > total or body_start + header > usable { return none }
   let header_end = body_start + header
   let limit = body_start + total
-  if limit > raw.usable_size { return none }
+  if limit > usable { return none }
   var cursor = body_start + 1
   var body_at = header_end
   var first: value.Value = value.SqlNull
@@ -343,10 +346,19 @@ pure read_entry_values(raw: fast_page.RawPage, body_start: Int, total: Int, want
   var third: value.Value = value.SqlNull
   var column = 0
   while cursor < header_end {
-    let serial = raw.image.byte_at(cursor) ?? 255
+    let serial = image.byte_at(cursor) ?? 255
     if serial >= 128 { return none }
-    let width = serial_width(serial)
-    if width < 0 or body_at + width > limit { return none }
+    var width = 0
+    if serial >= 1 and serial <= 6 {
+      width = if serial == 5 { 6 } else if serial == 6 { 8 } else { serial }
+    } else if serial == 7 {
+      width = 8
+    } else if serial >= 12 {
+      width = if serial % 2 == 0 { (serial - 12) / 2 } else { (serial - 13) / 2 }
+    } else if serial != 0 and serial != 8 and serial != 9 {
+      return none
+    }
+    if body_at + width > limit { return none }
     if column < want {
       let decoded = decode_key_small(raw, serial, body_at, limit)
       if decoded == null { return none }
@@ -368,18 +380,30 @@ pure entry_want(keys: List[ordering.KeyPart]) -> Int? {
 }
 
 pure leaf_entry(raw: fast_page.RawPage, index: Int, want: Int) -> KeyValues? {
-  let off = fast_page.cell_offset(raw, index)
-  if off < 0 or off >= raw.usable_size { return null }
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
+  let usable = raw.usable_size
+  if off < 0 or off >= usable { return null }
   let b0 = raw.image.byte_at(off) ?? 0
   if b0 >= 128 { return null }
   read_entry_values(raw, off + 1, b0, want)
 }
 
 pure interior_entry(raw: fast_page.RawPage, index: Int, want: Int) -> KeyValues? {
-  let off = fast_page.cell_offset(raw, index)
-  if off < 0 or off > raw.usable_size - 4 { return null }
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
+  let usable = raw.usable_size
+  if off < 0 or off > usable - 4 { return null }
   let at = off + 4
-  if at >= raw.usable_size { return null }
+  if at >= usable { return null }
   let b0 = raw.image.byte_at(at) ?? 0
   if b0 >= 128 { return null }
   read_entry_values(raw, at + 1, b0, want)
@@ -446,7 +470,7 @@ pure image_cmp_value(image: Bytes, at: Int, serial: Int, other: value.Value, col
   if serial == 8 or serial == 9 {
     let stored = if serial == 9 { 1 } else { 0 }
     let out: Int? = match other {
-      value.SqlInt(w) => int_order(stored, w),
+      value.SqlInt(w) => if stored < w { -1 } else if stored > w { 1 } else { 0 },
       value.SqlReal(_) => ordering.compare_values(value.SqlInt(stored), other, collation),
       else => null,
     }
@@ -503,7 +527,7 @@ pure image_cmp_value(image: Bytes, at: Int, serial: Int, other: value.Value, col
     }
   }
   let out: Int? = match other {
-    value.SqlInt(w) => int_order(v, w),
+    value.SqlInt(w) => if v < w { -1 } else if v > w { 1 } else { 0 },
     value.SqlReal(_) => ordering.compare_values(value.SqlInt(v), other, collation),
     else => null,
   }
@@ -532,10 +556,11 @@ pure entry_fast_cmp(image: Bytes, payload_at: Int, usable_size: Int, keys: List[
     if serial == 1 { width = 1 } else if serial == 2 { width = 2 } else if serial == 3 { width = 3 } else if serial == 4 { width = 4 } else if serial == 5 { width = 6 } else if serial == 6 or serial == 7 { width = 8 } else if serial == 0 or serial == 8 or serial == 9 { width = 0 } else { return null }
     if bat + width > lim { return null }
     if col < n and ord == 0 {
-      let cmp = image_cmp_value(image, bat, serial, values[col], keys[col].collation)
+      let part = keys[col]
+      let cmp = image_cmp_value(image, bat, serial, values[col], part.collation)
       if cmp == null { return null }
       let o = cmp ?? 0
-      if o != 0 { ord = if keys[col].descending { 0 - o } else { o } }
+      if o != 0 { ord = if part.descending { 0 - o } else { o } }
     }
     bat += width
     cur += 1
@@ -547,26 +572,46 @@ pure entry_fast_cmp(image: Bytes, payload_at: Int, usable_size: Int, keys: List[
 
 pure fast_leaf_order(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], values: List[value.Value]) -> Int? {
   if keys.len() < 1 or keys.len() > 3 { return null }
-  let off = fast_page.cell_offset(raw, index)
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
   entry_fast_cmp(raw.image, off, raw.usable_size, keys, values)
 }
 
 pure fast_interior_order(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], values: List[value.Value]) -> Int? {
   if keys.len() < 1 or keys.len() > 3 { return null }
-  let off = fast_page.cell_offset(raw, index)
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
   if off < 0 or off > raw.usable_size - 5 { return null }
   entry_fast_cmp(raw.image, off + 4, raw.usable_size, keys, values)
 }
 
 pure leaf_values_vs(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], other: List[value.Value]) -> Int? {
   if keys.len() < 1 or keys.len() > 3 { return null }
-  let off = fast_page.cell_offset(raw, index)
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
   entry_fast_cmp(raw.image, off, raw.usable_size, keys, other)
 }
 
 pure interior_values_vs(raw: fast_page.RawPage, index: Int, keys: List[ordering.KeyPart], other: List[value.Value]) -> Int? {
   if keys.len() < 1 or keys.len() > 3 { return null }
-  let off = fast_page.cell_offset(raw, index)
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let at = raw.ptr_start + index * 2
+    (raw.image.byte_at(at) ?? 0) * 256 + (raw.image.byte_at(at + 1) ?? 0)
+  }
   if off < 0 or off > raw.usable_size - 5 { return null }
   entry_fast_cmp(raw.image, off + 4, raw.usable_size, keys, other)
 }
@@ -1177,7 +1222,8 @@ proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, k
   let made = make_payload_cell(current, values, limits)?
   let fresh = to_leaf_cell(made.payload)
   current = made.snapshot
-  let prefix = fast_page.header_prefix(current, number)?
+  var prefix: Bytes? = null
+  if number == 1 { prefix = fast_page.header_prefix(current, number)? }
   let encoded_opt = fast_page.encode_index_leaf_updated(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position, equal, made.payload.payload_size, made.payload.local_payload, made.payload.overflow_page)?
   if encoded_opt != null {
     let encoded = encoded_opt ?? b""
@@ -1370,7 +1416,8 @@ proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: I
   if old_cell.overflow_page != null {
     current = free_overflow(current, old_cell.overflow_page ?? 0, limits)?
   }
-  let prefix = fast_page.header_prefix(current, number)?
+  var prefix: Bytes? = null
+  if number == 1 { prefix = fast_page.header_prefix(current, number)? }
   let encoded_opt = fast_page.encode_index_leaf_removed(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position)?
   if encoded_opt != null {
     let encoded = encoded_opt ?? b""

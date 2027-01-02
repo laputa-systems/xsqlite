@@ -190,7 +190,8 @@ proc insert_leaf(raw: fast_page.RawPage, snapshot: page.Snapshot, number: Int, r
   }
   let made = make_leaf_cell(current, rowid, record, limits)?
   current = made.snapshot
-  let prefix = fast_page.header_prefix(current, number)?
+  var prefix: Bytes? = null
+  if number == 1 { prefix = fast_page.header_prefix(current, number)? }
   let encoded_opt = fast_page.encode_table_leaf_updated(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position, replacing, rowid, made.cell.payload_size, made.cell.local_payload, made.cell.overflow_page)?
   if encoded_opt != null {
     let encoded = encoded_opt ?? b""
@@ -417,7 +418,8 @@ proc delete_leaf_fast(raw: fast_page.RawPage, snapshot: page.Snapshot, number: I
     max_after = new_last
     max_changed = new_last != old_last
   }
-  let prefix = fast_page.header_prefix(current, number)?
+  var prefix: Bytes? = null
+  if number == 1 { prefix = fast_page.header_prefix(current, number)? }
   let encoded_opt = fast_page.encode_table_leaf_removed(raw, number, snapshot.format.page_size, snapshot.format.usable_size, prefix, position)?
   if encoded_opt != null {
     let encoded = encoded_opt ?? b""

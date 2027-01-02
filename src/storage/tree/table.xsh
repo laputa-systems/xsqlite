@@ -327,8 +327,20 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
       if forward {
         let usable = raw_page.usable_size
         let image = raw_page.image
+        let has_offsets = raw_page.has_offsets
+        let offsets = raw_page.offsets
+        let ptr_start = raw_page.ptr_start
+        let has_lo = bounds.has_lo
+        let has_hi = bounds.has_hi
+        let lo = bounds.lo
+        let hi = bounds.hi
         while cell_index < count {
-          let off = fast_page.cell_offset(raw_page, cell_index)
+          let off = if has_offsets {
+            offsets[cell_index]
+          } else {
+            let at_ptr = ptr_start + cell_index * 2
+            (image.byte_at(at_ptr) ?? 0) * 256 + (image.byte_at(at_ptr + 1) ?? 0)
+          }
           var rowid = 0
           var record = b""
           var fast_ok = false
@@ -368,11 +380,11 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
           if has_prev and rowid <= prev {
             scan_corrupt(page_number, "table leaf rowids are not strictly increasing")?
           }
-          if bounds.has_lo and rowid <= bounds.lo {
-            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {bounds.lo}")?
+          if has_lo and rowid <= lo {
+            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {lo}")?
           }
-          if bounds.has_hi and rowid > bounds.hi {
-            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {bounds.hi}")?
+          if has_hi and rowid > hi {
+            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {hi}")?
           }
           prev = rowid
           has_prev = true
@@ -382,8 +394,20 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
       } else {
         let usable = raw_page.usable_size
         let image = raw_page.image
+        let has_offsets = raw_page.has_offsets
+        let offsets = raw_page.offsets
+        let ptr_start = raw_page.ptr_start
+        let has_lo = bounds.has_lo
+        let has_hi = bounds.has_hi
+        let lo = bounds.lo
+        let hi = bounds.hi
         while cell_index >= 0 {
-          let off = fast_page.cell_offset(raw_page, cell_index)
+          let off = if has_offsets {
+            offsets[cell_index]
+          } else {
+            let at_ptr = ptr_start + cell_index * 2
+            (image.byte_at(at_ptr) ?? 0) * 256 + (image.byte_at(at_ptr + 1) ?? 0)
+          }
           var rowid = 0
           var record = b""
           var fast_ok = false
@@ -423,11 +447,11 @@ export stream scan(snapshot: page.Snapshot, root: Int, direction: tree.Direction
           if has_prev and rowid >= prev {
             scan_corrupt(page_number, "table leaf rowids are not strictly increasing")?
           }
-          if bounds.has_lo and rowid <= bounds.lo {
-            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {bounds.lo}")?
+          if has_lo and rowid <= lo {
+            scan_corrupt(page_number, f"rowid {rowid} is below parent lower bound {lo}")?
           }
-          if bounds.has_hi and rowid > bounds.hi {
-            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {bounds.hi}")?
+          if has_hi and rowid > hi {
+            scan_corrupt(page_number, f"rowid {rowid} is above parent upper bound {hi}")?
           }
           prev = rowid
           has_prev = true

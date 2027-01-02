@@ -191,10 +191,31 @@ export proc header_prefix(snapshot: page.Snapshot, number: Int) -> Result[Bytes?
 
 ## Parses a b-tree page header and its cell pointer offsets, validating geometry, header fields and cell pointer bounds; a page read from the database file is first fully validated by storage.codec.page.decode.
 export proc read(snapshot: page.Snapshot, number: Int) -> Result[RawPage, failure.DbError] {
-  let image = source.read_page(snapshot, number)?
   let page_size = snapshot.format.page_size
   let usable_size = snapshot.format.usable_size
-  let internal = source.page_is_internal(snapshot, number)
+  var internal = false
+  var image = b""
+  match snapshot.overlay.get(f"{number}") {
+    Ok(data) => {
+      if snapshot.frames.len() > 0 {
+        return Err(failure.DbError.Unsupported(feature: "WAL frames", message: "reading a snapshot with WAL frames is not supported"))
+      }
+      if number < 1 or number > snapshot.page_count {
+        return Err(failure.DbError.Corrupt(page: number, message: f"page {number} is outside 1..{snapshot.page_count}"))
+      }
+      if pagecodec.is_lock_byte_page(number, page_size) {
+        return Err(failure.DbError.Corrupt(page: number, message: f"page {number} is the lock-byte page"))
+      }
+      if data.len() != page_size {
+        return Err(failure.DbError.Corrupt(page: number, message: f"overlay page {number} has {data.len()} bytes, expected {page_size}"))
+      }
+      image = data
+      internal = true
+    },
+    Err(_) => {
+      image = source.read_page(snapshot, number)?
+    },
+  }
   if !internal {
     let _ = pagecodec.decode(image, number, usable_size)?
   }
@@ -453,31 +474,38 @@ export proc table_leaf_cell(raw: RawPage, index: Int) -> Result[pagecodec.TableL
 
 ## Decodes only the rowid of one table leaf cell, without its payload slice.
 export proc table_leaf_rowid(raw: RawPage, index: Int) -> Result[Int, failure.DbError] {
-  let off = cell_offset(raw, index)
-  if off < 0 or off >= raw.usable_size {
+  let image = raw.image
+  let usable = raw.usable_size
+  let off = if raw.has_offsets {
+    raw.offsets[index]
+  } else {
+    let ptr = raw.ptr_start + index * 2
+    (image.byte_at(ptr) ?? 0) * 256 + (image.byte_at(ptr + 1) ?? 0)
+  }
+  if off < 0 or off >= usable {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
-  let b0 = raw.image.byte_at(off) ?? 0
+  let b0 = image.byte_at(off) ?? 0
   var at = 0
   if b0 < 128 {
     at = off + 1
   } else {
-    let decoded = decode_varint(raw.image, off, raw.usable_size, raw.page_number)?
+    let decoded = decode_varint(image, off, usable, raw.page_number)?
     if decoded.value < 0 {
       return Err(failure.DbError.Corrupt(page: raw.page_number, message: "negative payload size in table leaf cell"))
     }
     at = decoded.next
   }
-  if at < 0 or at >= raw.usable_size {
+  if at < 0 or at >= usable {
     return Err(failure.DbError.Corrupt(page: raw.page_number, message: "varint offset is outside the page"))
   }
-  let r0 = raw.image.byte_at(at) ?? 0
+  let r0 = image.byte_at(at) ?? 0
   if r0 < 128 { return r0 }
-  if at + 1 < raw.usable_size {
-    let r1 = raw.image.byte_at(at + 1) ?? 0
+  if at + 1 < usable {
+    let r1 = image.byte_at(at + 1) ?? 0
     if r1 < 128 { return r0.word_and(127).word_shl(7).word_or(r1) }
   }
-  let decoded_rowid = decode_varint(raw.image, at, raw.usable_size, raw.page_number)?
+  let decoded_rowid = decode_varint(image, at, usable, raw.page_number)?
   decoded_rowid.value
 }
 

@@ -50,6 +50,16 @@ export pure decode_at(data: Bytes, offset: Int) -> Result[DecodedVarint, failure
   if offset < 0 or offset >= total {
     return Err(failure.DbError.Corrupt(page: 0, message: "truncated varint"))
   }
+  let first_byte = data.byte_at(offset) ?? 0
+  if first_byte < 128 {
+    return Ok(DecodedVarint(value: first_byte, next: offset + 1))
+  }
+  if offset + 1 < total {
+    let second_byte = data.byte_at(offset + 1) ?? 0
+    if second_byte < 128 {
+      return Ok(DecodedVarint(value: first_byte.word_and(127).word_shl(7).word_or(second_byte), next: offset + 2))
+    }
+  }
   var acc = 0
   for i in range(9) {
     let pos = offset + i

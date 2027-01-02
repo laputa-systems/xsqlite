@@ -13,21 +13,17 @@ export pure encode(values: List[value.Value]) -> Result[Bytes, failure.DbError] 
     match item {
       value.SqlNull => {
         serials += [0]
-        bodies += [bytes.from_text("")]
-      }
+      },
       value.SqlInt(number) => {
         let serial = int_serial(number)
         serials += [serial]
-        if serial == 8 or serial == 9 {
-          bodies += [bytes.from_text("")]
-        } else {
+        if serial != 8 and serial != 9 {
           bodies += [int_body(number, serial_width(serial))]
         }
-      }
+      },
       value.SqlReal(number) if number != number => {
         serials += [0]
-        bodies += [bytes.from_text("")]
-      }
+      },
       value.SqlReal(number) => {
         match bytes.pack_float(number, "binary64", "big") {
           Ok(buffer) => {
@@ -36,45 +32,72 @@ export pure encode(values: List[value.Value]) -> Result[Bytes, failure.DbError] 
           }
           Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) }
         }
-      }
+      },
       value.SqlText(buffer) => {
         let len = buffer.len()
         if len > 4611686018427387897 {
           return Err(failure.DbError.TooBig(message: "text value exceeds the serial type range"))
         }
         serials += [13 + len * 2]
-        bodies += [buffer]
-      }
+        if len > 0 { bodies += [buffer] }
+      },
       value.SqlBlob(buffer) => {
         let len = buffer.len()
         if len > 4611686018427387897 {
           return Err(failure.DbError.TooBig(message: "blob value exceeds the serial type range"))
         }
         serials += [12 + len * 2]
-        bodies += [buffer]
+        if len > 0 { bodies += [buffer] }
       }
     }
   }
-  var serial_blobs: List[Bytes] = []
+  var header_tail: List[Int] = []
   var content_len = 0
   for serial in serials {
-    let encoded = varint.encode(serial)
-    content_len += encoded.len()
-    serial_blobs += [encoded]
+    if serial < 128 {
+      header_tail += [serial]
+      content_len += 1
+    } else {
+      let encoded = varint.encode(serial)
+      let len = encoded.len()
+      content_len += len
+      var k = 0
+      while k < len {
+        header_tail += [encoded.byte_at(k) ?? 0]
+        k += 1
+      }
+    }
   }
   var header_size = content_len + 1
-  var header_encoded = varint.encode(header_size)
-  loop {
-    let candidate = content_len + header_encoded.len()
-    if candidate == header_size {
-      break
+  var header_prefix = varint.encode(header_size)
+  if header_size >= 128 {
+    loop {
+      let candidate = content_len + header_prefix.len()
+      if candidate == header_size {
+        break
+      }
+      header_size = candidate
+      header_prefix = varint.encode(header_size)
     }
-    header_size = candidate
-    header_encoded = varint.encode(header_size)
   }
-  var chunks: List[Bytes] = [header_encoded]
-  chunks += serial_blobs
-  chunks += bodies
+  var head: List[Int] = []
+  var p = 0
+  while p < header_prefix.len() {
+    head += [header_prefix.byte_at(p) ?? 0]
+    p += 1
+  }
+  for b in header_tail {
+    head += [b]
+  }
+  let header_bytes = match bytes.from_ints(head) {
+    Ok(buffer) => buffer,
+    Err(error) => { return Err(failure.DbError.Misuse(message: error.message)) }
+  }
+  if bodies.len() == 0 { return Ok(header_bytes) }
+  var chunks: List[Bytes] = [header_bytes]
+  for body in bodies {
+    chunks += [body]
+  }
   Ok(bytes.concat(chunks))
 }
 
@@ -168,6 +191,10 @@ pure serial_width(serial: Int) -> Int {
 }
 
 pure int_body(number: Int, width: Int) -> Bytes {
+  if width == 1 { return bytes_of([number.word_and(255)]) }
+  if width == 2 { return bytes_of([number.word_shr(8).word_and(255), number.word_and(255)]) }
+  if width == 3 { return bytes_of([number.word_shr(16).word_and(255), number.word_shr(8).word_and(255), number.word_and(255)]) }
+  if width == 4 { return bytes_of([number.word_shr(24).word_and(255), number.word_shr(16).word_and(255), number.word_shr(8).word_and(255), number.word_and(255)]) }
   var out: List[Int] = []
   var shift = (width - 1) * 8
   while shift >= 0 {
