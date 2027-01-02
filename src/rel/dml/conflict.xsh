@@ -18,6 +18,7 @@ use src.rel.query.core as query
 use src.rel.query.cte as cte
 use src.rel.query.group as grouping
 use src.rel.row_expr as row_expr
+use src.rel.query.fast_expr as fast_expr
 use src.rel.query.functions as function_dispatch
 use src.rel.value.affinity
 use src.rel.value.arithmetic
@@ -2621,7 +2622,8 @@ pure column_names_for_positions(table: schema.Table, positions: List[Int]) -> Li
 }
 
 proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
-  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
+  let settings = pragma.decode(connection.pragmas)
+  let ignore_checks = settings.ignore_check_constraints
   if insert.with_clause != null {
     match insert.source {
       ast.InsertSelect(_) => {},
@@ -2761,7 +2763,9 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
   var body_total = connection.total_changes
   var max_present = false
   var max_rowid = 0
-  if !table.body.without_rowid {
+  var max_loaded = false
+  let autoinc = has_autoincrement(table)
+  if !table.body.without_rowid and autoinc {
     let maybe_max = match max_existing_rowid(current, table.root_page, cap) {
       Ok(found) => found,
       Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
@@ -2770,8 +2774,8 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
       max_present = true
       max_rowid = maybe_max ?? 0
     }
+    max_loaded = true
   }
-  let autoinc = has_autoincrement(table)
   var seq_present = false
   var seq_rowid = 0
   var seq_old = 0
@@ -2836,6 +2840,17 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
           rowid_value = chosen
           chosen_auto = true
         } else {
+          if !max_loaded {
+            let maybe_max = match max_existing_rowid(current, table.root_page, cap) {
+              Ok(found) => found,
+              Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
+            }
+            if maybe_max != null {
+              max_present = true
+              max_rowid = maybe_max ?? 0
+            }
+            max_loaded = true
+          }
           let chosen = match choose_plain_rowid(current, table.root_page, max_present, max_rowid, cap) {
             Ok(found) => found,
             Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, last_rowid), cause: error)) },
@@ -3022,7 +3037,7 @@ proc run_insert_core(connection: conn.Connection, insert: ast.Insert, parameters
   var final_pragmas = connection.pragmas
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchInsert, table: table.name, modified_columns: [], rowid_modified: false, multiwrite: insert_is_multiwrite(insert, source_rows.len()))
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, current, cat, touch, changes, facts_pre, parameters, limits, settings.defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -3052,6 +3067,19 @@ export proc run_insert(connection: conn.Connection, insert: ast.Insert, paramete
     Ok(execution) => Ok(execution),
     Err(stop) => Err(DmlFailure.Failed(connection: stop.connection, cause: stop.cause)),
   }
+}
+
+pure compile_row_filter(filter: ast.Expr, scope: relation.Scope, with_clause: ast.WithClause?) -> fast_expr.FastProgram? {
+  if with_clause != null { return null }
+  if rel_expr.contains_subquery(filter) { return null }
+  let compiled = fast_expr.compile(filter, [scope], [])
+  if compiled == null { return null }
+  let base = compiled ?? fast_expr.FLiteral(value.SqlNull)
+  let program = fast_expr.compile_filter(base)
+  if program == null { return null }
+  let lowered = fast_expr.lower_program(program ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0))
+  let out: fast_expr.FastProgram? = lowered
+  out
 }
 
 proc filter_accepts(connection: conn.Connection, filter: ast.Expr?, scope: relation.Scope, row: List[value.Value], parameters: List[value.Value], facts: relation.Facts, limits: transaction.Limits, context: trig.TriggerContext, with_clause: ast.WithClause?) -> Result[Bool, failure.DbError] {
@@ -3087,7 +3115,8 @@ pure compiled_touch(table: schema.Table, compiled: List[CompiledAssignment]) -> 
 }
 
 proc run_update_core(connection: conn.Connection, update: ast.Update, parameters: List[value.Value], context: trig.TriggerContext) -> Result[conn.Execution, trig.DmlStop] {
-  let ignore_checks = pragma.decode(connection.pragmas).ignore_check_constraints
+  let settings = pragma.decode(connection.pragmas)
+  let ignore_checks = settings.ignore_check_constraints
   if update.with_clause != null {
     let clause = update.with_clause ?? ast.WithClause(recursive: false, tables: [])
     match cte.check_duplicate_names(clause.tables) {
@@ -3352,7 +3381,7 @@ proc run_update_core(connection: conn.Connection, update: ast.Update, parameters
   var final_pragmas = connection.pragmas
   if connection.foreign_keys {
     let touch = foreign_key.StatementTouch(kind: foreign_key.TouchUpdate, table: table.name, modified_columns: touch_columns, rowid_modified: touch_rowid_modified, multiwrite: refs.len() > 1)
-    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, pragma.decode(connection.pragmas).defer_foreign_keys, connection.state != transaction.AutoCommit) {
+    let enforced = match foreign_key.enforce_statement(connection.snapshot, final_snapshot, cat, touch, changes, facts_pre, parameters, limits, settings.defer_foreign_keys, connection.state != transaction.AutoCommit) {
       Ok(found) => found,
       Err(error) => {
         match error {
@@ -3460,16 +3489,25 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     Ok(rows) => rows,
     Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
   }
-  var matches: List[schema.Row] = []
-  for row in target_rows {
-    let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
-    let matched = match filter_accepts(connection, deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context, deletion.with_clause) {
-      Ok(found) => found,
-      Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+  var matches: List[schema.Row] = target_rows
+  if deletion.filter != null {
+    let fast_filter = compile_row_filter(deletion.filter ?? ast.Literal(value.SqlNull), target_scope, deletion.with_clause)
+    var selected: List[schema.Row] = []
+    for row in target_rows {
+      let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
+      let matched = if fast_filter != null {
+        fast_expr.eval_fast_keep(fast_filter ?? fast_expr.empty_program(), old_extended)
+      } else {
+        match filter_accepts(connection, deletion.filter, target_scope, old_extended, parameters, facts_pre, limits, context, deletion.with_clause) {
+          Ok(found) => found,
+          Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: connection, cause: error)) },
+        }
+      }
+      if matched {
+        selected += [row]
+      }
     }
-    if matched {
-      matches += [row]
-    }
+    matches = selected
   }
   var current = writable
   var touched = false
@@ -3479,8 +3517,8 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
   var changes: List[foreign_key.RowChange] = []
   for row in matches {
     let old_rowid = row.rowid ?? 0
-    let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
     if before_delete.len() > 0 {
+      let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
       let frame = trig.make_frame(table, false, [], true, old_extended)
       let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
       touched = true
@@ -3516,6 +3554,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
     changed += 1
     match return_plan {
       HasReturnPlan(plan) => {
+        let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
         let out_row = match eval_returning(with_snapshot(connection, current), plan, returning_scope, old_extended, parameters, facts_pre, limits, deletion.with_clause) {
           Ok(found) => found,
           Err(error) => { return Err(trig.DmlStop(action: trig.StopAbort, connection: abort_connection(connection, connection.last_rowid), cause: error)) },
@@ -3525,6 +3564,7 @@ proc run_delete_core(connection: conn.Connection, deletion: ast.Delete, paramete
       NoReturnPlan => {},
     }
     if after_delete.len() > 0 {
+      let old_extended = extended_row(row.values, row.rowid, table.body.without_rowid)
       let frame = trig.make_frame(table, false, [], true, old_extended)
       let trig_conn = trigger_connection(connection, current, connection.last_rowid, body_total)
       touched = true
