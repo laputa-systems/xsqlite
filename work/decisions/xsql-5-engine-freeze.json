@@ -3,7 +3,7 @@
   "id": "XSQL-5/engine-freeze",
   "repo": "laputa-systems/xsqlite",
   "question": "May changes to the frozen engine resume, and if so within what scope?",
-  "kind": "hold",
+  "kind": "decision",
   "options": [
     {
       "id": "hold",
@@ -14,9 +14,9 @@
       "label": "Authorize engine changes in a specified scope"
     }
   ],
-  "reason": "The handoff freezes the engine and explicitly reserves the timeout-work choice for the owner. Other engine changes are also held while the freeze stands.",
-  "risk": "Changing the frozen engine invalidates exact-revision evidence.",
-  "recommendation": "hold",
+  "reason": "Owner decision 2027-01-02: the engine is unfrozen for a scoped set only - XSQL-5 (remaining qualification timeouts), XSQL-7 (deferred foreign-key semantics) and XSQL-9 (required auto-vacuum and integrity semantics). Resolve those before claiming C6; no broader architectural changes or feature expansion.",
+  "risk": "Engine changes invalidate the frozen 4238e31 qualification evidence; refreeze the engine and re-qualify on the current head with the updated XSH pin before C6. Work outside XSQL-5, XSQL-7 and XSQL-9 stays held.",
+  "recommendation": "authorize",
   "blocked": [
     {
       "repo": "laputa-systems/xsqlite",
@@ -33,8 +33,8 @@
   ],
   "evidence": [
     {
-      "ref": "docs/qualification.md:149-158",
-      "revision": "3e1c0c8e8bac0175817bd4cc8f048344056bf769",
+      "ref": "docs/roadmap.md:28-35",
+      "revision": "397ddba8f90dc98d631e6addd27e3219069011a9",
       "status": "ready"
     }
   ],
