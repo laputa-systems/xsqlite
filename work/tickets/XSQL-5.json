@@ -8,7 +8,7 @@
   "title": "Resolve frozen-engine qualification timeouts",
   "priority": "P1",
   "state": "open",
-  "problem": "The frozen-engine qualification handoff leaves 12 corpus timeouts (9 linux-amd64, 2 linux-arm64, 1 macos-arm64) at engine 4238e31. The owner authorized a scoped engine unfreeze on 2027-01-02 for the remaining qualification timeouts (XSQL-5/engine-freeze).",
+  "problem": "The frozen-engine qualification handoff leaves 12 corpus timeouts (9 linux-amd64, 2 linux-arm64, 1 macos-arm64) at engine 4238e31. The owner authorized a scoped engine unfreeze on 2027-01-02 for the remaining qualification timeouts (XSQL-5/engine-freeze). After the 6295f37e XSH pin and the first tractability round, two linux-amd64 cells still exceed the 900 s per-file cap: slt:index/delete/10000/slt_good_0 and slt:index/in/1000/slt_good_0. Their remaining dominant costs are page header encode and put_page, SQL tokenizing and parsing, and DML catalog loading beside the query path.",
   "recommendation": "Work the remaining qualification timeouts on the current head with the updated XSH pin, keeping oracle-backed correctness checks; re-qualify the full frozen scope before C6.",
   "done_when": [
     "If authorized, sh dev/tractability/check.sh passes the affected correctness and corpus-shaped checks; otherwise preserve the nonpassing qualification result."
@@ -17,7 +17,13 @@
     "src/rel/query",
     "src/rel/operators",
     "src/storage/tree",
+    "src/storage/codec",
+    "src/storage/space.xsh",
+    "src/sql",
+    "src/rel/dml/conflict.xsh",
     "tests/rel/query",
+    "tests/sql",
+    "tests/storage/tree",
     "dev/tractability"
   ],
   "depends_on": [],
