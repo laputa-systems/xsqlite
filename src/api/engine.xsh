@@ -1150,7 +1150,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
         return Err(failure.DbError.Sql(message: "cannot start a transaction within a transaction"))
       }
       let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
-      var next = connection
+      var next = pragma.push_deferred_savepoint(connection)
       next.state = transaction.ReadTransaction
       next.savepoints = [frame]
       Ok(empty_execution(next))
@@ -1159,10 +1159,8 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       if connection.state == transaction.AutoCommit {
         return Err(failure.DbError.Sql(message: "cannot commit - no transaction is active"))
       }
-      if connection.foreign_keys and connection.savepoints.len() > 0 {
-        let base = connection.savepoints[0]
-        let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
-        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, pragma.decode(connection.pragmas).defer_foreign_keys)?
+      if connection.foreign_keys {
+        foreign_key.check_pending(pragma.deferred_pending(connection))?
       }
       var next = pragma.reset_defer_foreign_keys(connection)
       next.state = transaction.AutoCommit
@@ -1197,7 +1195,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       }
       let index = found ?? 0
       let frame = connection.savepoints[index]
-      var next = connection
+      var next = pragma.restore_deferred_savepoint(connection, index)
       next.snapshot = frame.snapshot
       next.schema = frame.schema
       next.attached = frame.attached
@@ -1211,7 +1209,7 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
       var frames = connection.savepoints
       frames += [frame]
-      var next = connection
+      var next = pragma.push_deferred_savepoint(connection)
       next.savepoints = frames
       if next.state == transaction.AutoCommit {
         next.state = transaction.ReadTransaction
@@ -1226,11 +1224,9 @@ proc dispatch(connection: conn.Connection, parsed: ast.Parsed, parameters: List[
       let index = found ?? 0
       let remaining = connection.savepoints[..index]
       if remaining.len() == 0 and connection.foreign_keys {
-        let base = connection.savepoints[0]
-        let cat = catalog.load_catalog(connection.snapshot, connection.limits)?
-        foreign_key.check_commit(base.snapshot, connection.snapshot, cat, connection.limits, pragma.decode(connection.pragmas).defer_foreign_keys)?
+        foreign_key.check_pending(pragma.deferred_pending(connection))?
       }
-      var next = if remaining.len() == 0 { pragma.reset_defer_foreign_keys(connection) } else { connection }
+      var next = if remaining.len() == 0 { pragma.reset_defer_foreign_keys(connection) } else { pragma.trim_deferred_savepoints(connection, remaining.len()) }
       next.savepoints = remaining
       if next.savepoints.len() == 0 {
         next.state = transaction.AutoCommit
@@ -1405,6 +1401,7 @@ proc merge_attached(original: conn.Connection, routed: conn.Connection, seq: Int
   out.last_rowid = routed.last_rowid
   out.changes = routed.changes
   out.total_changes = routed.total_changes
+  out.pragmas = routed.pragmas
   var updated: List[conn.AttachedDatabase] = []
   for item in original.attached {
     if item.seq == seq {
@@ -1451,7 +1448,7 @@ proc route_query(connection: conn.Connection, select: ast.Select) -> Result[Quer
 ## Runs one parsed statement and reports the connection state even when it fails mid-way.
 export proc step(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
   let outcome = step_statement(connection, parsed, parameters)
-  finish_autocommit_defer(connection, parsed, outcome)
+  finish_autocommit_defer(connection, parsed, parameters, outcome)
 }
 
 proc step_statement(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value]) -> Result[conn.Execution, StatementFailure] {
@@ -1593,20 +1590,35 @@ proc routed_step(connection: conn.Connection, parsed: ast.Parsed, parameters: Li
 }
 
 
-pure runtime_statement_error(cause: failure.DbError) -> Bool {
+proc statement_prepare_rejected(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value], cause: failure.DbError) -> Bool {
   match cause {
-    failure.DbError.Sql {..} => false,
-    failure.DbError.Unsupported {..} => false,
-    failure.DbError.Misuse {..} => false,
-    else => true,
+    failure.DbError.Unsupported {..} => true,
+    failure.DbError.Misuse {..} => true,
+    failure.DbError.ReadOnly {..} => true,
+    failure.DbError.Sql {..} => match parsed.statement {
+      ast.InsertRows(insert) => match dml_conflict.validate_insert(connection, insert, parameters) {
+        Ok(_) => false,
+        Err(_) => true,
+      },
+      ast.UpdateRows(update) => match dml_conflict.validate_update(connection, update, parameters) {
+        Ok(_) => false,
+        Err(_) => true,
+      },
+      ast.DeleteRows(deletion) => match dml_conflict.validate_delete(connection, deletion, parameters) {
+        Ok(_) => false,
+        Err(_) => true,
+      },
+      else => true,
+    },
+    else => false,
   }
 }
 
-pure outcome_executed(outcome: Result[conn.Execution, StatementFailure]) -> Bool {
+proc outcome_executed(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value], outcome: Result[conn.Execution, StatementFailure]) -> Bool {
   match outcome {
     Ok(_) => true,
     Err(failed) => match failed {
-      StatementFailure.Failed {connection: _, cause} => runtime_statement_error(cause),
+      StatementFailure.Failed {connection: _, cause} => !statement_prepare_rejected(connection, parsed, parameters, cause),
     },
   }
 }
@@ -1826,9 +1838,10 @@ pure expr_reads_database(expr: ast.Expr, ctes: List[ast.Cte], visiting: List[Str
   }
 }
 
-proc finish_autocommit_defer(connection: conn.Connection, parsed: ast.Parsed, outcome: Result[conn.Execution, StatementFailure]) -> Result[conn.Execution, StatementFailure] {
+proc finish_autocommit_defer(connection: conn.Connection, parsed: ast.Parsed, parameters: List[value.Value], outcome: Result[conn.Execution, StatementFailure]) -> Result[conn.Execution, StatementFailure] {
   if connection.state != transaction.AutoCommit { return outcome }
-  if !pragma.decode(connection.pragmas).defer_foreign_keys { return outcome }
+  let settings = pragma.decode(connection.pragmas)
+  if !settings.defer_foreign_keys and settings.deferred_pending == 0 { return outcome }
   var clear = false
   match parsed.statement {
     ast.Begin(_) => {},
@@ -1837,20 +1850,20 @@ proc finish_autocommit_defer(connection: conn.Connection, parsed: ast.Parsed, ou
     ast.RollbackAll => { clear = true },
     ast.RollbackTo(_) => { clear = true },
     ast.Release(_) => { clear = true },
-    ast.InsertRows(_) => { clear = outcome_executed(outcome) },
-    ast.UpdateRows(_) => { clear = outcome_executed(outcome) },
-    ast.DeleteRows(_) => { clear = outcome_executed(outcome) },
-    ast.MakeTable(_) => { clear = outcome_executed(outcome) },
-    ast.MakeIndex(_) => { clear = outcome_executed(outcome) },
-    ast.MakeView(_) => { clear = outcome_executed(outcome) },
-    ast.MakeTrigger(_) => { clear = outcome_executed(outcome) },
-    ast.MakeVirtual(_) => { clear = outcome_executed(outcome) },
-    ast.Drop(_) => { clear = outcome_executed(outcome) },
-    ast.Alter(_) => { clear = outcome_executed(outcome) },
-    ast.Reindex(_) => { clear = outcome_executed(outcome) },
-    ast.RunVacuum(_) => { clear = outcome_executed(outcome) },
-    ast.Analyze(_) => { clear = outcome_executed(outcome) },
-    ast.Attach(_) => { clear = outcome_executed(outcome) },
+    ast.InsertRows(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.UpdateRows(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.DeleteRows(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.MakeTable(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.MakeIndex(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.MakeView(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.MakeTrigger(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.MakeVirtual(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.Drop(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.Alter(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.Reindex(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.RunVacuum(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.Analyze(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
+    ast.Attach(_) => { clear = outcome_executed(connection, parsed, parameters, outcome) },
     ast.Detach(_) => { clear = true },
     ast.Query(select) => {
       match outcome {

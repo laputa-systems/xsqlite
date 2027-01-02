@@ -1,6 +1,6 @@
 ##! Reference comparison of foreign key enforcement against SQLite 3.54.1: immediate and deferred checks, CASCADE, SET NULL, SET DEFAULT, RESTRICT and NO ACTION, self references, composite keys, parent key affinity and collation, foreign key mismatch and missing parent tables, REPLACE and upsert interactions, pre-existing violations, transaction commit checks, seeded random statements, refusals by name, foreign_key_check rows and a negative control.
 
-use src.api.pragma as pragma
+use src.api.engine as engine
 use src.catalog.catalog
 use src.contracts.ast
 use src.contracts.connection as conn
@@ -267,6 +267,7 @@ proc oracle_step(odb, sql_text: Str, has_returning: Bool) -> Result[StepResult] 
 
 pure parsed_has_returning(parsed: ast.Parsed) -> Bool {
   match parsed.statement {
+    ast.Query(_) => true,
     ast.InsertRows(insert) => insert.returning.len() > 0,
     ast.UpdateRows(update) => update.returning.len() > 0,
     ast.DeleteRows(deletion) => deletion.returning.len() > 0,
@@ -288,211 +289,17 @@ proc rows_to_keys(rows: Stream[List[value.Value]]) -> List[List[Str]] {
 }
 
 proc native_step(connection: conn.Connection, parsed: ast.Parsed) -> Result[NativeStep] {
-  match parsed.statement {
-    ast.InsertRows(insert) => {
-      match dml_conflict.run_insert(connection, insert, []) {
-        Ok(execution) => {
-          let next = execution.connection
-          let result = StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: execution.cursor.columns, rows: rows_to_keys(execution.cursor.rows))
-          Ok(NativeStep(result: result, connection: next))
-        },
-        Err(error) => {
-          match error {
-            dml_conflict.DmlFailure.Failed {connection: next, cause} => {
-              let result = StepResult(ok: false, code: failure.result_code(cause).extended, message: native_message(cause), fields: [], columns: [], rows: [])
-              Ok(NativeStep(result: result, connection: next))
-            },
-          }
-        },
-      }
+  match engine.step(connection, parsed, []) {
+    Ok(execution) => {
+      let next = execution.connection
+      let result = StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: execution.cursor.columns, rows: rows_to_keys(execution.cursor.rows))
+      Ok(NativeStep(result: result, connection: next))
     },
-    ast.UpdateRows(update) => {
-      match dml_conflict.run_update(connection, update, []) {
-        Ok(execution) => {
-          let next = execution.connection
-          let result = StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: execution.cursor.columns, rows: rows_to_keys(execution.cursor.rows))
-          Ok(NativeStep(result: result, connection: next))
-        },
-        Err(error) => {
-          match error {
-            dml_conflict.DmlFailure.Failed {connection: next, cause} => {
-              let result = StepResult(ok: false, code: failure.result_code(cause).extended, message: native_message(cause), fields: [], columns: [], rows: [])
-              Ok(NativeStep(result: result, connection: next))
-            },
-          }
-        },
-      }
-    },
-    ast.DeleteRows(deletion) => {
-      match dml_update_delete.run_delete(connection, deletion, []) {
-        Ok(execution) => {
-          let next = execution.connection
-          let result = StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: execution.cursor.columns, rows: rows_to_keys(execution.cursor.rows))
-          Ok(NativeStep(result: result, connection: next))
-        },
-        Err(error) => {
-          match error {
-            dml_conflict.DmlFailure.Failed {connection: next, cause} => {
-              let result = StepResult(ok: false, code: failure.result_code(cause).extended, message: native_message(cause), fields: [], columns: [], rows: [])
-              Ok(NativeStep(result: result, connection: next))
-            },
-          }
-        },
-      }
-    },
-    ast.Begin(_) => {
-      if connection.state != transaction.AutoCommit {
-        let result = StepResult(ok: false, code: 1, message: "cannot start a transaction within a transaction", fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      } else {
-        let frame = conn.SavepointFrame(name: "", base: true, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
-        var next = connection
-        next.state = transaction.ReadTransaction
-        next.savepoints = [frame]
-        Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-      }
-    },
-    ast.Commit => {
-      if connection.state == transaction.AutoCommit {
-        let result = StepResult(ok: false, code: 1, message: "cannot commit - no transaction is active", fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      } else {
-        if connection.foreign_keys {
-          let cat = catalog.load_catalog(connection.snapshot, limits())?
-          let base = if connection.savepoints.len() > 0 { connection.savepoints[0].snapshot } else { connection.snapshot }
-          match foreign_key.check_commit(base, connection.snapshot, cat, limits(), pragma.decode(connection.pragmas).defer_foreign_keys) {
-            Err(error) => {
-              let result = StepResult(ok: false, code: failure.result_code(error).extended, message: native_message(error), fields: [], columns: [], rows: [])
-              Ok(NativeStep(result: result, connection: connection))
-            },
-            Ok(_) => {
-              var next = pragma.reset_defer_foreign_keys(connection)
-              next.state = transaction.AutoCommit
-              next.savepoints = []
-              Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-            },
-          }
-        } else {
-          var next = pragma.reset_defer_foreign_keys(connection)
-          next.state = transaction.AutoCommit
-          next.savepoints = []
-          Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-        }
-      }
-    },
-    ast.RollbackAll => {
-      if connection.state == transaction.AutoCommit {
-        let result = StepResult(ok: false, code: 1, message: "cannot rollback - no transaction is active", fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      } else {
-        let base = connection.savepoints[0]
-        var next = pragma.reset_defer_foreign_keys(connection)
-        next.snapshot = base.snapshot
-        next.schema = base.schema
-        next.state = transaction.AutoCommit
-        next.savepoints = []
-        Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-      }
-    },
-    ast.Savepoint(name) => {
-      let frame = conn.SavepointFrame(name: name, base: false, snapshot: connection.snapshot, schema: connection.schema, attached: connection.attached)
-      var frames = connection.savepoints
-      frames += [frame]
-      var next = connection
-      next.savepoints = frames
-      if next.state == transaction.AutoCommit {
-        next.state = transaction.ReadTransaction
-      }
-      Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-    },
-    ast.Release(name) => {
-      let found = find_savepoint(connection.savepoints, name)
-      if found == null {
-        let result = StepResult(ok: false, code: 1, message: "no such savepoint: " + name, fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      } else {
-        let index = found ?? 0
-        let remaining = connection.savepoints[..index]
-        if remaining.len() == 0 and connection.foreign_keys {
-          let base = connection.savepoints[0]
-          let cat = catalog.load_catalog(connection.snapshot, limits())?
-          match foreign_key.check_commit(base.snapshot, connection.snapshot, cat, limits(), pragma.decode(connection.pragmas).defer_foreign_keys) {
-            Err(error) => {
-              let result = StepResult(ok: false, code: failure.result_code(error).extended, message: native_message(error), fields: [], columns: [], rows: [])
-              return Ok(NativeStep(result: result, connection: connection))
-            },
-            Ok(_) => {},
-          }
-        }
-        var next = if remaining.len() == 0 { pragma.reset_defer_foreign_keys(connection) } else { connection }
-        next.savepoints = remaining
-        if next.savepoints.len() == 0 {
-          next.state = transaction.AutoCommit
-        }
-        Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-      }
-    },
-    ast.RollbackTo(name) => {
-      let found = find_savepoint(connection.savepoints, name)
-      if found == null {
-        let result = StepResult(ok: false, code: 1, message: "no such savepoint: " + name, fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      } else {
-        let index = found ?? 0
-        let frame = connection.savepoints[index]
-        var next = connection
-        next.snapshot = frame.snapshot
-        next.schema = frame.schema
-        next.savepoints = connection.savepoints[..index + 1]
-        if next.state == transaction.AutoCommit {
-          next.state = transaction.ReadTransaction
-        }
-        Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-      }
-    },
-    ast.RunPragma(item) => {
-      let folded = ascii_fold(item.name)
-      if folded == "foreign_keys" and item.argument != null {
-        let expr = item.argument ?? ast.Literal(value.SqlNull)
-        var wanted = true
-        match expr {
-          ast.Literal(value_item) => match value_item {
-            value.SqlInt(number) => { wanted = number != 0 },
-            value.SqlText(data) => { wanted = ascii_fold(data.decode_lossy()) == "on" or data.decode_lossy() == "1" },
-            else => {},
-          },
-          ast.Column(reference) => {
-            let word = ascii_fold(reference.name)
-            wanted = word == "on" or word == "1" or word == "true"
-          },
-          else => {},
-        }
-        var next = connection
-        if connection.state == transaction.AutoCommit {
-          next.foreign_keys = wanted
-        }
-        Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: [], rows: []), connection: next))
-      } else if folded == "defer_foreign_keys" or folded == "recursive_triggers" {
-        let state = pragma.State(connection: connection, settings: pragma.decode(connection.pragmas))
-        match pragma.execute(state, item) {
-          Ok(run_value) => {
-            var next = run_value.state.connection
-            next.pragmas = pragma.encode(run_value.state.settings)
-            Ok(NativeStep(result: StepResult(ok: true, code: 0, message: "", fields: [next.changes, next.last_rowid, next.total_changes], columns: run_value.cursor.columns, rows: rows_to_keys(run_value.cursor.rows)), connection: next))
-          },
-          Err(error) => {
-            let result = StepResult(ok: false, code: failure.result_code(error).extended, message: native_message(error), fields: [], columns: [], rows: [])
-            Ok(NativeStep(result: result, connection: connection))
-          },
-        }
-      } else {
-        let result = StepResult(ok: false, code: 1, message: "unsupported pragma in foreign key reference", fields: [], columns: [], rows: [])
-        Ok(NativeStep(result: result, connection: connection))
-      }
-    },
-    else => {
-      let result = StepResult(ok: false, code: 1, message: "unsupported statement in foreign key reference", fields: [], columns: [], rows: [])
-      Ok(NativeStep(result: result, connection: connection))
+    Err(failed) => match failed {
+      engine.StatementFailure.Failed {connection: next, cause} => {
+        let result = StepResult(ok: false, code: failure.result_code(cause).extended, message: native_message(cause), fields: [], columns: [], rows: [])
+        Ok(NativeStep(result: result, connection: next))
+      },
     },
   }
 }
@@ -1073,9 +880,9 @@ proc scenario_check_database(stats_in: Stats, dir: Path) -> Result[Stats] {
   let oracle_rows = keys_from_sqlite_rows(oracle_check.rows)
   stats = check_int(stats, "check_database columns", oracle_check.columns.len(), 4)
   stats = compare_row_keys(stats, "check_database rows", sorted_rows(oracle_rows), sorted_rows(native_keys))
-  let commit_result = foreign_key.check_commit(connection.snapshot, connection.snapshot, cat, limits(), false)
-  let commit_ok = match commit_result { Ok(_) => true, Err(_) => false }
-  stats = note_bool(stats, "check_commit pre-existing violation ignored", commit_ok, "ok", "error")
+  let ran = run_statements(stats, "checkdb", odb, connection, ["BEGIN", "INSERT INTO c VALUES(13, 1)", "INSERT INTO p VALUES(3, 'c')", "COMMIT"])?
+  stats = ran.stats
+  stats = verify_database(stats, "checkdb", odb, ran.connection.snapshot, dir / "checkdb_verify.db", ["SELECT id, pid FROM c ORDER BY id", "SELECT id, k FROM p ORDER BY id"])?
   let _ = odb.close()?
   Ok(stats)
 }
@@ -1368,6 +1175,193 @@ proc scenario_defer_pragma(stats_in: Stats, dir: Path) -> Result[Stats] {
   Ok(stats)
 }
 
+proc scenario_defer_runtime_errors(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE p(id INTEGER PRIMARY KEY, v TEXT)",
+    "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))",
+    "CREATE TABLE dp(id INTEGER PRIMARY KEY)",
+    "CREATE TABLE dc(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES dp(id) DEFERRABLE INITIALLY DEFERRED)",
+    "CREATE TABLE t(a INTEGER)",
+    "CREATE TABLE nums(a INTEGER)",
+    "CREATE TABLE badp(a TEXT)",
+    "CREATE TABLE badc(id INTEGER PRIMARY KEY, fk TEXT REFERENCES badp(rowid))",
+    "CREATE TRIGGER t_abort BEFORE INSERT ON t WHEN NEW.a > 100 BEGIN SELECT RAISE(ABORT, 'nope'); END",
+    "INSERT INTO p VALUES(1, 'a'),(2, 'b')",
+    "INSERT INTO c VALUES(10, 1)",
+    "INSERT INTO dp VALUES(1), (2)",
+    "INSERT INTO dc VALUES(20, 1)",
+    "INSERT INTO nums VALUES(-9223372036854775808)",
+  ]
+  prepare_images(dir, "deferrt", setup, 4096)?
+  let odb = sqlite.open(dir / "deferrt_oracle.db")?
+  let _ = odb.execute("PRAGMA foreign_keys=ON")?
+  let start_snapshot = source.open_quiescent(dir / "deferrt_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, true)
+  let statements = [
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "PRAGMA defer_foreign_keys",
+    "INSERT INTO t VALUES(nosuchfunc(1))",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO missing VALUES(1)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO t VALUES(abs(-9223372036854775808))",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO t VALUES(json('bad'))",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO nums SELECT abs(a) FROM nums",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO p VALUES(1, 'dup')",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO t VALUES(101)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "DELETE FROM p WHERE id = 1",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO dc VALUES(21, 99)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO badc VALUES(1, '1')",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "UPDATE t SET a = 1 WHERE nope = 1",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "DELETE FROM t WHERE nope = 1",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "UPDATE nums SET a = abs(a)",
+    "PRAGMA defer_foreign_keys",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO t VALUES(1)",
+    "PRAGMA defer_foreign_keys",
+    "BEGIN",
+    "PRAGMA defer_foreign_keys = 1",
+    "INSERT INTO t VALUES(102)",
+    "PRAGMA defer_foreign_keys",
+    "ROLLBACK",
+    "PRAGMA defer_foreign_keys",
+    "BEGIN",
+    "PRAGMA defer_foreign_keys = 1",
+    "DELETE FROM p WHERE id = 1",
+    "INSERT INTO c VALUES(11, 99)",
+    "PRAGMA defer_foreign_keys",
+    "COMMIT",
+    "PRAGMA defer_foreign_keys",
+    "ROLLBACK",
+    "PRAGMA defer_foreign_keys",
+  ]
+  let ran = run_statements(stats, "deferrt", odb, connection, statements)?
+  stats = ran.stats
+  var specs: List[TableSpec] = []
+  for name in ["p", "c", "dp", "dc", "t", "nums", "badp", "badc"] {
+    specs += [TableSpec(name: name, without_rowid: false)]
+  }
+  stats = verify_database(stats, "deferrt", odb, ran.connection.snapshot, dir / "deferrt_verify.db", table_queries(specs))?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
+proc scenario_defer_reset(stats_in: Stats, dir: Path) -> Result[Stats] {
+  var stats = stats_in
+  let setup = [
+    "CREATE TABLE p(id INTEGER PRIMARY KEY)",
+    "CREATE TABLE c(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES p(id))",
+    "CREATE TABLE dp(id INTEGER PRIMARY KEY)",
+    "CREATE TABLE dc(id INTEGER PRIMARY KEY, pid INTEGER REFERENCES dp(id) DEFERRABLE INITIALLY DEFERRED)",
+    "INSERT INTO p VALUES(1),(2),(3)",
+    "INSERT INTO c VALUES(10,1),(11,2)",
+    "INSERT INTO dp VALUES(1),(2),(3)",
+    "INSERT INTO dc VALUES(20,1)",
+  ]
+  prepare_images(dir, "deferreset", setup, 4096)?
+  let odb = sqlite.open(dir / "deferreset_oracle.db")?
+  let _ = odb.execute("PRAGMA foreign_keys=ON")?
+  let start_snapshot = source.open_quiescent(dir / "deferreset_native.db")?
+  let loaded = catalog.load(start_snapshot, limits())?
+  let connection = new_connection(start_snapshot, loaded, true)
+  let statements = [
+    "PRAGMA defer_foreign_keys",
+    "BEGIN",
+    "PRAGMA defer_foreign_keys = 1",
+    "DELETE FROM p WHERE id = 1",
+    "PRAGMA defer_foreign_keys = 0",
+    "COMMIT",
+    "SELECT id FROM p ORDER BY id",
+    "SELECT id, pid FROM c ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(21, 99)",
+    "PRAGMA defer_foreign_keys = 0",
+    "COMMIT",
+    "SELECT id, pid FROM dc ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(22, 98)",
+    "PRAGMA defer_foreign_keys = 1",
+    "PRAGMA defer_foreign_keys = 0",
+    "COMMIT",
+    "SELECT id, pid FROM dc ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(23, 97)",
+    "COMMIT",
+    "PRAGMA defer_foreign_keys",
+    "ROLLBACK",
+    "PRAGMA defer_foreign_keys",
+    "BEGIN",
+    "PRAGMA defer_foreign_keys = 1",
+    "DELETE FROM p WHERE id = 2",
+    "PRAGMA defer_foreign_keys = 0",
+    "PRAGMA defer_foreign_keys = 1",
+    "COMMIT",
+    "SELECT id FROM p ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(24, 96)",
+    "INSERT INTO dp VALUES(96)",
+    "COMMIT",
+    "SELECT id, pid FROM dc ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(25, 95)",
+    "SAVEPOINT s1",
+    "PRAGMA defer_foreign_keys = 0",
+    "ROLLBACK TO s1",
+    "COMMIT",
+    "PRAGMA defer_foreign_keys",
+    "ROLLBACK",
+    "BEGIN",
+    "INSERT INTO dc VALUES(26, 94)",
+    "SAVEPOINT s1",
+    "PRAGMA defer_foreign_keys = 0",
+    "RELEASE s1",
+    "COMMIT",
+    "SELECT id, pid FROM dc ORDER BY id",
+    "BEGIN",
+    "INSERT INTO dc VALUES(27, 93)",
+    "PRAGMA defer_foreign_keys = 0",
+    "INSERT INTO dc VALUES(28, 92)",
+    "COMMIT",
+    "PRAGMA defer_foreign_keys",
+    "ROLLBACK",
+    "PRAGMA defer_foreign_keys",
+  ]
+  let ran = run_statements(stats, "deferreset", odb, connection, statements)?
+  stats = ran.stats
+  var specs: List[TableSpec] = []
+  for name in ["p", "c", "dp", "dc"] {
+    specs += [TableSpec(name: name, without_rowid: false)]
+  }
+  stats = verify_database(stats, "deferreset", odb, ran.connection.snapshot, dir / "deferreset_verify.db", table_queries(specs))?
+  let _ = odb.close()?
+  Ok(stats)
+}
+
 proc main() {
   let base = p".work/tmp"
   base.mkdir()?
@@ -1379,6 +1373,8 @@ proc main() {
   stats = scenario_actions(stats, dir)?
   stats = scenario_transactions(stats, dir)?
   stats = scenario_defer_pragma(stats, dir)?
+  stats = scenario_defer_runtime_errors(stats, dir)?
+  stats = scenario_defer_reset(stats, dir)?
   stats = scenario_check_database(stats, dir)?
   stats = scenario_random(stats, dir)?
   stats = scenario_unsupported(stats, dir)?
