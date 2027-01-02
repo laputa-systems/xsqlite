@@ -76,7 +76,15 @@ type FoundColumn = {depth: Int, position: Int, column: relation.ScopeColumn}
 type CompiledNode = {expr: FExpr, syn: Str?, truth: Int?}
 
 pure ascii_fold(text: Str) -> Str {
-  bytes.from_text(text).lower().utf8() ?? text
+  let lowered = text.lower()
+  if lowered == text { return text }
+  let n = text.byte_len()
+  var i = 0
+  while i < n {
+    if (text.byte_at(i) ?? 0) >= 128 { return bytes.from_text(text).lower().utf8() ?? text }
+    i += 1
+  }
+  lowered
 }
 
 pure ident_eq(left: Str, right: Str) -> Bool {
@@ -2873,6 +2881,23 @@ pure and_chain_contradiction(nodes: List[PredNode], steps: List[FilterStep], met
   false
 }
 
+pure negate_step(step: FilterStep) -> FilterStep? {
+  let kind = step.kind
+  if kind == 0 or kind == 1 {
+    let op = step.op
+    var flipped = -1
+    if op == 0 { flipped = 3 } else if op == 1 { flipped = 2 } else if op == 2 { flipped = 1 } else if op == 3 { flipped = 0 } else if op == 4 { flipped = 5 } else if op == 5 { flipped = 4 }
+    if flipped < 0 { return null }
+    let out: FilterStep? = FilterStep(kind: kind, col: step.col, op: flipped, ival: step.ival, ival2: step.ival2, rval: step.rval, rval2: step.rval2, target: step.target, ivals: step.ivals, rvals: step.rvals, negated: step.negated)
+    out
+  } else if kind >= 2 and kind <= 7 {
+    let out: FilterStep? = FilterStep(kind: kind, col: step.col, op: step.op, ival: step.ival, ival2: step.ival2, rval: step.rval, rval2: step.rval2, target: step.target, ivals: step.ivals, rvals: step.rvals, negated: !step.negated)
+    out
+  } else {
+    null
+  }
+}
+
 pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild, positive: Bool) -> PredResult? {
   match flat_nodes[index] {
     FLogical(children, is_and) => {
@@ -2950,6 +2975,15 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild,
         }
         kept = filtered
       }
+      var flat_kept: List[Int] = []
+      for root in kept {
+        match current.nodes[root] {
+          PredAnd(inner) => if is_and { flat_kept += inner } else { flat_kept += [root] },
+          PredOr(inner) => if is_and { flat_kept += [root] } else { flat_kept += inner },
+          else => { flat_kept += [root] },
+        }
+      }
+      kept = flat_kept
       if kept.len() == 1 {
         let out: PredResult? = PredResult(build: current, root: kept[0])
         return out
@@ -2989,6 +3023,20 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild,
           else => {},
         }
       }
+      match done.build.nodes[done.root] {
+        PredAtom(step_index) => {
+          let old = done.build.steps[step_index]
+          let flipped = negate_step(old)
+          if flipped != null {
+            let patched = flipped ?? old
+            let steps = done.build.steps[..step_index] + [patched] + done.build.steps[step_index + 1..]
+            let next = PredBuild(nodes: done.build.nodes, steps: steps, metas: done.build.metas)
+            let out: PredResult? = PredResult(build: next, root: done.root)
+            return out
+          }
+        },
+        else => {},
+      }
       let node_index = done.build.nodes.len()
       let next = PredBuild(nodes: done.build.nodes + [PredNot(done.root)], steps: done.build.steps, metas: done.build.metas)
       let out: PredResult? = PredResult(build: next, root: node_index)
@@ -3011,6 +3059,56 @@ pure compile_pred_node(flat_nodes: List[FlatNode], index: Int, build: PredBuild,
   }
 }
 
+type NormState = {nodes: List[PredNode], steps: List[FilterStep]}
+type NormResult = {state: NormState, root: Int}
+
+pure nnf_chain(state_in: NormState, children: List[Int], is_and_out: Bool, negate_children: Bool) -> NormResult {
+  var state = state_in
+  var roots: List[Int] = []
+  for child in children {
+    let result = nnf_node(state, child, negate_children)
+    state = result.state
+    roots += [result.root]
+  }
+  var flat: List[Int] = []
+  for root in roots {
+    match state.nodes[root] {
+      PredAnd(inner) => if is_and_out { flat += inner } else { flat += [root] },
+      PredOr(inner) => if is_and_out { flat += [root] } else { flat += inner },
+      else => { flat += [root] },
+    }
+  }
+  if flat.len() == 1 {
+    let single: NormResult = NormResult(state: state, root: flat[0])
+    return single
+  }
+  let node = if is_and_out { PredAnd(flat) } else { PredOr(flat) }
+  let root = state.nodes.len()
+  NormResult(state: NormState(nodes: state.nodes + [node], steps: state.steps), root: root)
+}
+
+pure nnf_node(state: NormState, index: Int, negate: Bool) -> NormResult {
+  match state.nodes[index] {
+    PredAtom(step_index) => if !negate {
+      NormResult(state: state, root: index)
+    } else {
+      let old = state.steps[step_index]
+      let flipped = negate_step(old)
+      if flipped != null {
+        let patched = flipped ?? old
+        let steps = state.steps[..step_index] + [patched] + state.steps[step_index + 1..]
+        NormResult(state: NormState(nodes: state.nodes, steps: steps), root: index)
+      } else {
+        let root = state.nodes.len()
+        NormResult(state: NormState(nodes: state.nodes + [PredNot(index)], steps: state.steps), root: root)
+      }
+    },
+    PredNot(child) => nnf_node(state, child, !negate),
+    PredAnd(children) => nnf_chain(state, children, !negate, negate),
+    PredOr(children) => nnf_chain(state, children, negate, negate),
+  }
+}
+
 ## Compiles a filter expression into atom steps and a predicate tree, or null when it uses shapes outside the fast subset.
 export pure compile_filter(expr: FExpr) -> FilterProgram? {
   let flat = flatten(expr)
@@ -3020,7 +3118,8 @@ export pure compile_filter(expr: FExpr) -> FilterProgram? {
     return none
   }
   let done = built
-  let program: FilterProgram? = FilterProgram(steps: done.build.steps, metas: done.build.metas, nodes: done.build.nodes, root: done.root)
+  let normalized = nnf_node(NormState(nodes: done.build.nodes, steps: done.build.steps), done.root, false)
+  let program: FilterProgram? = FilterProgram(steps: normalized.state.steps, metas: done.build.metas, nodes: normalized.state.nodes, root: normalized.root)
   program
 }
 
@@ -3392,10 +3491,7 @@ pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) 
     let ivals = step.ivals
     let truth = match left {
       value.SqlInt(si) => {
-        var matched = false
-        for item in ivals {
-          if item == si { matched = true; break }
-        }
+        let matched = si in ivals
         var base = if matched { 1 } else { 0 }
         if step.negated { base = if base == 1 { 0 } else { 1 } }
         base
@@ -3411,10 +3507,7 @@ pure eval_atom_code(step: FilterStep, meta: FilterMeta, row: List[value.Value]) 
     let truth = match left {
       value.SqlReal(sr) => {
         if number.real_is_nan(sr) { 2 } else {
-          var matched = false
-          for item in rvals {
-            if item == sr { matched = true; break }
-          }
+          let matched = sr in rvals
           var base = if matched { 1 } else { 0 }
           if step.negated { base = if base == 1 { 0 } else { 1 } }
           base
@@ -3513,10 +3606,7 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
               let ivals = step.ivals
               match left {
                 value.SqlInt(si) => {
-                  var matched = false
-                  for item in ivals {
-                    if item == si { matched = true; break }
-                  }
+                  let matched = si in ivals
                   var base = if matched { 1 } else { 0 }
                   if step.negated { base = if base == 1 { 0 } else { 1 } }
                   truth = base
@@ -3533,10 +3623,7 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
               match left {
                 value.SqlReal(sr) => {
                   if number.real_is_nan(sr) { truth = 2 } else {
-                    var matched = false
-                    for item in rvals {
-                      if item == sr { matched = true; break }
-                    }
+                    let matched = sr in rvals
                     var base = if matched { 1 } else { 0 }
                     if step.negated { base = if base == 1 { 0 } else { 1 } }
                     truth = base
@@ -3627,10 +3714,7 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
               let ivals = step.ivals
               match left {
                 value.SqlInt(si) => {
-                  var matched = false
-                  for item in ivals {
-                    if item == si { matched = true; break }
-                  }
+                  let matched = si in ivals
                   var base = if matched { 1 } else { 0 }
                   if step.negated { base = if base == 1 { 0 } else { 1 } }
                   truth = base
@@ -3647,10 +3731,7 @@ pure eval_predicate_code(program: FilterProgram, index: Int, row: List[value.Val
               match left {
                 value.SqlReal(sr) => {
                   if number.real_is_nan(sr) { truth = 2 } else {
-                    var matched = false
-                    for item in rvals {
-                      if item == sr { matched = true; break }
-                    }
+                    let matched = sr in rvals
                     var base = if matched { 1 } else { 0 }
                     if step.negated { base = if base == 1 { 0 } else { 1 } }
                     truth = base
@@ -3697,6 +3778,42 @@ export type FastProgram = {
   metas: List[FilterMeta],
   nodes: List[PredNode],
   root: Int,
+  child_codes: List[List[Int]],
+}
+
+## A FastProgram with no steps or predicate nodes.
+export pure empty_program() -> FastProgram {
+  FastProgram(kinds: [], cols: [], ops: [], ivals: [], ivals2: [], rvals: [], rvals2: [], ival_lists: [], rval_lists: [], negations: [], metas: [], nodes: [], root: 0, child_codes: [])
+}
+
+pure build_child_codes(nodes: List[PredNode]) -> List[List[Int]] {
+  var out: List[List[Int]] = []
+  for node in nodes {
+    match node {
+      PredAnd(children) => {
+        var codes: List[Int] = []
+        for child in children {
+          match nodes[child] {
+            PredAtom(step_index) => { codes += [step_index + 1] },
+            else => { codes += [0 - child - 1] },
+          }
+        }
+        out += [codes]
+      },
+      PredOr(children) => {
+        var codes: List[Int] = []
+        for child in children {
+          match nodes[child] {
+            PredAtom(step_index) => { codes += [step_index + 1] },
+            else => { codes += [0 - child - 1] },
+          }
+        }
+        out += [codes]
+      },
+      else => { out += [[]] },
+    }
+  }
+  out
 }
 
 ## Lowers a compiled filter program into parallel step arrays once per statement.
@@ -3723,7 +3840,7 @@ export pure lower_program(program: FilterProgram) -> FastProgram {
     rval_lists += [step.rvals]
     negations += [step.negated]
   }
-  FastProgram(kinds: kinds, cols: cols, ops: ops, ivals: ivals, ivals2: ivals2, rvals: rvals, rvals2: rvals2, ival_lists: ival_lists, rval_lists: rval_lists, negations: negations, metas: program.metas, nodes: program.nodes, root: program.root)
+  FastProgram(kinds: kinds, cols: cols, ops: ops, ivals: ivals, ivals2: ivals2, rvals: rvals, rvals2: rvals2, ival_lists: ival_lists, rval_lists: rval_lists, negations: negations, metas: program.metas, nodes: program.nodes, root: program.root, child_codes: build_child_codes(program.nodes))
 }
 
 pure eval_fast_atom(program: FastProgram, step_index: Int, row: List[value.Value]) -> Int {
@@ -3824,10 +3941,7 @@ pure eval_fast_atom(program: FastProgram, step_index: Int, row: List[value.Value
     let negated = program.negations[step_index]
     let truth = match left {
       value.SqlInt(si) => {
-        var matched = false
-        for item in ivals {
-          if item == si { matched = true; break }
-        }
+        let matched = si in ivals
         var base = if matched { 1 } else { 0 }
         if negated { base = if base == 1 { 0 } else { 1 } }
         base
@@ -3847,10 +3961,7 @@ pure eval_fast_atom(program: FastProgram, step_index: Int, row: List[value.Value
     let truth = match left {
       value.SqlReal(sr) => {
         if number.real_is_nan(sr) { 2 } else {
-          var matched = false
-          for item in rvals {
-            if item == sr { matched = true; break }
-          }
+          let matched = sr in rvals
           var base = if matched { 1 } else { 0 }
           if negated { base = if base == 1 { 0 } else { 1 } }
           base
@@ -3892,11 +4003,12 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
       if truth == 1 { return 0 } else if truth == 0 { return 1 } else { return 2 }
     },
     PredAnd(children) => {
+      let codes = program.child_codes[index]
       var saw_unknown = false
-      for child in children {
+      for child_code in codes {
         var truth = 0
-        match program.nodes[child] {
-          PredAtom(step_index) => {
+        if child_code > 0 {
+            let step_index = child_code - 1
             let kind = program.kinds[step_index]
             if kind == 0 {
               let left = row[program.cols[step_index]]
@@ -3949,15 +4061,47 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
               }
               let answer = if program.negations[step_index] { !isnull } else { isnull }
               truth = if answer { 1 } else { 0 }
+            } else if kind == 3 {
+              let left = row[program.cols[step_index]]
+              let low = program.ivals[step_index]
+              let high = program.ivals2[step_index]
+              let negated = program.negations[step_index]
+              match left {
+                value.SqlInt(li) => {
+                  var code = 1
+                  if li < low or li > high { code = 0 }
+                  if negated { code = if code == 1 { 0 } else { 1 } }
+                  truth = code
+                },
+                value.SqlNull => { truth = 2 },
+                value.SqlReal(lr) => {
+                  if lr != lr { truth = 2 } else { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlInt(low), value.SqlInt(high), negated)) }
+                },
+                else => { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlInt(low), value.SqlInt(high), negated)) },
+              }
+            } else if kind == 4 {
+              let left = row[program.cols[step_index]]
+              let low = program.rvals[step_index]
+              let high = program.rvals2[step_index]
+              let negated = program.negations[step_index]
+              match left {
+                value.SqlReal(lr) => {
+                  if lr != lr { truth = 2 } else {
+                    var code = 1
+                    if lr < low or lr > high { code = 0 }
+                    if negated { code = if code == 1 { 0 } else { 1 } }
+                    truth = code
+                  }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlReal(low), value.SqlReal(high), negated)) },
+              }
             } else if kind == 5 {
               let left = row[program.cols[step_index]]
               let ivals = program.ival_lists[step_index]
               match left {
                 value.SqlInt(si) => {
-                  var matched = false
-                  for item in ivals {
-                    if item == si { matched = true; break }
-                  }
+                  let matched = si in ivals
                   var base = if matched { 1 } else { 0 }
                   if program.negations[step_index] { base = if base == 1 { 0 } else { 1 } }
                   truth = base
@@ -3974,10 +4118,7 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
               match left {
                 value.SqlReal(sr) => {
                   if sr != sr { truth = 2 } else {
-                    var matched = false
-                    for item in rvals {
-                      if item == sr { matched = true; break }
-                    }
+                    let matched = sr in rvals
                     var base = if matched { 1 } else { 0 }
                     if program.negations[step_index] { base = if base == 1 { 0 } else { 1 } }
                     truth = base
@@ -3992,8 +4133,8 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
             } else {
               truth = eval_fast_atom(program, step_index, row)
             }
-          },
-          else => { truth = eval_fast_node(program, child, row) },
+        } else {
+          truth = eval_fast_node(program, 0 - child_code - 1, row)
         }
         if truth == 0 { return 0 }
         if truth == 2 { saw_unknown = true }
@@ -4002,11 +4143,12 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
       1
     },
     PredOr(children) => {
+      let codes = program.child_codes[index]
       var saw_unknown = false
-      for child in children {
+      for child_code in codes {
         var truth = 0
-        match program.nodes[child] {
-          PredAtom(step_index) => {
+        if child_code > 0 {
+            let step_index = child_code - 1
             let kind = program.kinds[step_index]
             if kind == 0 {
               let left = row[program.cols[step_index]]
@@ -4059,15 +4201,47 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
               }
               let answer = if program.negations[step_index] { !isnull } else { isnull }
               truth = if answer { 1 } else { 0 }
+            } else if kind == 3 {
+              let left = row[program.cols[step_index]]
+              let low = program.ivals[step_index]
+              let high = program.ivals2[step_index]
+              let negated = program.negations[step_index]
+              match left {
+                value.SqlInt(li) => {
+                  var code = 1
+                  if li < low or li > high { code = 0 }
+                  if negated { code = if code == 1 { 0 } else { 1 } }
+                  truth = code
+                },
+                value.SqlNull => { truth = 2 },
+                value.SqlReal(lr) => {
+                  if lr != lr { truth = 2 } else { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlInt(low), value.SqlInt(high), negated)) }
+                },
+                else => { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlInt(low), value.SqlInt(high), negated)) },
+              }
+            } else if kind == 4 {
+              let left = row[program.cols[step_index]]
+              let low = program.rvals[step_index]
+              let high = program.rvals2[step_index]
+              let negated = program.negations[step_index]
+              match left {
+                value.SqlReal(lr) => {
+                  if lr != lr { truth = 2 } else {
+                    var code = 1
+                    if lr < low or lr > high { code = 0 }
+                    if negated { code = if code == 1 { 0 } else { 1 } }
+                    truth = code
+                  }
+                },
+                value.SqlNull => { truth = 2 },
+                else => { truth = truth_to_code(between_fallback(program.metas[step_index], left, value.SqlReal(low), value.SqlReal(high), negated)) },
+              }
             } else if kind == 5 {
               let left = row[program.cols[step_index]]
               let ivals = program.ival_lists[step_index]
               match left {
                 value.SqlInt(si) => {
-                  var matched = false
-                  for item in ivals {
-                    if item == si { matched = true; break }
-                  }
+                  let matched = si in ivals
                   var base = if matched { 1 } else { 0 }
                   if program.negations[step_index] { base = if base == 1 { 0 } else { 1 } }
                   truth = base
@@ -4084,10 +4258,7 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
               match left {
                 value.SqlReal(sr) => {
                   if sr != sr { truth = 2 } else {
-                    var matched = false
-                    for item in rvals {
-                      if item == sr { matched = true; break }
-                    }
+                    let matched = sr in rvals
                     var base = if matched { 1 } else { 0 }
                     if program.negations[step_index] { base = if base == 1 { 0 } else { 1 } }
                     truth = base
@@ -4102,8 +4273,8 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
             } else {
               truth = eval_fast_atom(program, step_index, row)
             }
-          },
-          else => { truth = eval_fast_node(program, child, row) },
+        } else {
+          truth = eval_fast_node(program, 0 - child_code - 1, row)
         }
         if truth == 1 { return 1 }
         if truth == 2 { saw_unknown = true }
@@ -4116,7 +4287,81 @@ pure eval_fast_node(program: FastProgram, index: Int, row: List[value.Value]) ->
 
 ## Evaluates a lowered filter program over one already-split source row to SQLite three-valued truth.
 export pure eval_fast_program(program: FastProgram, row: List[value.Value]) -> value.Truth {
-  truth_from_code(eval_fast_node(program, program.root, row))
+  let code = eval_fast_node(program, program.root, row)
+  if code == 1 {
+    value.IsTrue
+  } else if code == 0 {
+    value.IsFalse
+  } else {
+    value.IsUnknown
+  }
+}
+
+## Reports whether a lowered filter program holds for one already-split source row.
+export pure eval_fast_keep(program: FastProgram, row: List[value.Value]) -> Bool {
+  eval_fast_node(program, program.root, row) == 1
+}
+
+pure reorder_children(program: FastProgram, children: List[Int], rows: List[List[value.Value]], is_and: Bool) -> List[Int] {
+  var scores: List[Int] = []
+  var high = -1
+  var low = 1000000
+  for child in children {
+    var score = 0
+    for row in rows {
+      let truth = eval_fast_node(program, child, row)
+      if is_and {
+        if truth == 0 { score += 1 }
+      } else {
+        if truth == 1 { score += 1 }
+      }
+    }
+    if score > high { high = score }
+    if score < low { low = score }
+    scores += [score]
+  }
+  if high == low { return children }
+  var order: List[Int] = []
+  var i = 0
+  while i < children.len() {
+    let key = i
+    let key_score = scores[key]
+    order += [key]
+    var b = order.len() - 2
+    while b >= 0 and scores[order[b]] < key_score {
+      order[b + 1] = order[b]
+      b -= 1
+    }
+    order[b + 1] = key
+    i += 1
+  }
+  var out: List[Int] = []
+  for item in order {
+    out += [children[item]]
+  }
+  out
+}
+
+## Reorders the children of wide AND/OR nodes so the children that short-circuit most often on the sample rows evaluate first; AND and OR are commutative in three-valued logic, so results are unchanged.
+export pure reorder_program(program: FastProgram, rows: List[List[value.Value]]) -> FastProgram {
+  if rows.len() == 0 { return program }
+  var nodes: List[PredNode] = []
+  for node in program.nodes {
+    match node {
+      PredAnd(children) => if children.len() >= 3 {
+        nodes += [PredAnd(reorder_children(program, children, rows, true))]
+      } else {
+        nodes += [node]
+      },
+      PredOr(children) => if children.len() >= 3 {
+        nodes += [PredOr(reorder_children(program, children, rows, false))]
+      } else {
+        nodes += [node]
+      },
+      else => { nodes += [node] },
+    }
+  }
+  FastProgram(kinds: program.kinds, cols: program.cols, ops: program.ops, ivals: program.ivals, ivals2: program.ivals2, rvals: program.rvals, rvals2: program.rvals2, ival_lists: program.ival_lists, rval_lists: program.rval_lists, negations: program.negations, metas: program.metas, nodes: nodes, root: program.root, child_codes: build_child_codes(nodes))
 }
 
 pure between_fallback(meta: FilterMeta, subject: value.Value, low: value.Value, high: value.Value, negated: Bool) -> value.Truth {

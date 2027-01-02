@@ -188,10 +188,19 @@ enum ColumnResolution { ColumnFound(Int, Int, Bool), ColumnString, ColumnMissing
 enum SourceChoice { ChoiceNone, ChoiceTable(schema.Table), ChoiceView(schema.View, Bool), ChoiceSystem, ChoiceSystemTemp }
 
 pure ascii_fold(text: Str) -> Str {
-  bytes.from_text(text).lower().utf8() ?? text
+  let lowered = text.lower()
+  if lowered == text { return text }
+  let n = text.byte_len()
+  var i = 0
+  while i < n {
+    if (text.byte_at(i) ?? 0) >= 128 { return bytes.from_text(text).lower().utf8() ?? text }
+    i += 1
+  }
+  lowered
 }
 
 pure ident_eq(left: Str, right: Str) -> Bool {
+  if left == right { return true }
   let length = left.byte_len()
   if length != right.byte_len() { return false }
   var index = 0
@@ -8141,27 +8150,45 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
               if items.len() >= 7 { wide6 = mapped[6] }
             }
           }
+          let simple_on = active_simple != null
+          let simple_prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
+          let simple_filter = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
+          let fast_on = !simple_on and active_fast != null
+          var fast_program = active_fast ?? fast_expr.empty_program()
+          var sampling = fast_on and single_row
+          var sample_rows: List[List[value.Value]] = []
+          let flat_on = !simple_on and !fast_on and flat_opt != null
+          let flat_expr = flat_opt ?? fast_expr.FlatExpr(nodes: [], root: 0)
+          let single_expr = fast_opt ?? fast_expr.FLiteral(value.SqlNull)
+          let single_on = !simple_on and !fast_on and !flat_on and fast_opt != null
+          let proj_col = if proj_index >= 0 { position_map[proj_index] } else { -1 }
+          let pair_col0 = if pair_index0 >= 0 { position_map[pair_index0] } else { -1 }
+          let pair_col1 = if pair_index1 >= 0 { position_map[pair_index1] } else { -1 }
           for source_values in table_scan_rows(info, row_map, needed_flags, want_rowid, runtime) {
+            if sampling {
+              sample_rows += [source_values]
+              if sample_rows.len() >= 16 {
+                fast_program = fast_expr.reorder_program(fast_program, sample_rows)
+                sampling = false
+              }
+            }
             var produced: List[value.Value] = []
             if single_row {
               var keep = true
-              if active_simple != null {
-                let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
-                let simple = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
-                keep = fast_expr.eval_simple_filter(simple, prog, source_values) == value.IsTrue
-              } else if active_fast != null {
-                let fast = active_fast ?? fast_expr.FastProgram(kinds: [], cols: [], ops: [], ivals: [], ivals2: [], rvals: [], rvals2: [], ival_lists: [], rval_lists: [], negations: [], metas: [], nodes: [], root: 0)
-                keep = fast_expr.eval_fast_program(fast, source_values) == value.IsTrue
-              } else if flat_opt != null {
-                keep = fast_expr.eval_flat_truth(flat_opt ?? fast_expr.FlatExpr(nodes: [], root: 0), source_values, plan.parameters) == value.IsTrue
-              } else if fast_opt != null {
-                keep = fast_expr.eval_truth_single(fast_opt ?? fast_expr.FLiteral(value.SqlNull), source_values, plan.parameters) == value.IsTrue
+              if simple_on {
+                keep = fast_expr.eval_simple_filter(simple_filter, simple_prog, source_values) == value.IsTrue
+              } else if fast_on {
+                keep = fast_expr.eval_fast_keep(fast_program, source_values)
+              } else if flat_on {
+                keep = fast_expr.eval_flat_truth(flat_expr, source_values, plan.parameters) == value.IsTrue
+              } else if single_on {
+                keep = fast_expr.eval_truth_single(single_expr, source_values, plan.parameters) == value.IsTrue
               }
               if keep {
-                if proj_index >= 0 {
-                  produced = [source_values[position_map[proj_index]]]
-                } else if pair_index0 >= 0 {
-                  produced = [source_values[position_map[pair_index0]], source_values[position_map[pair_index1]]]
+                if proj_col >= 0 {
+                  produced = [source_values[proj_col]]
+                } else if pair_col0 >= 0 {
+                  produced = [source_values[pair_col0], source_values[pair_col1]]
                 } else if wide_positions == 3 {
                   produced = [source_values[wide0], source_values[wide1], source_values[wide2]]
                 } else if wide_positions == 4 {
@@ -8214,7 +8241,7 @@ stream fused_projected_rows(plan: QueryPlan, runtime: SourceRuntime, offset: Int
         if single_row {
           var keep = true
           if row_fast != null {
-            let fast = row_fast ?? fast_expr.FastProgram(kinds: [], cols: [], ops: [], ivals: [], ivals2: [], rvals: [], rvals2: [], ival_lists: [], rval_lists: [], negations: [], metas: [], nodes: [], root: 0)
+            let fast = row_fast ?? fast_expr.empty_program()
             keep = fast_expr.eval_fast_program(fast, row) == value.IsTrue
           } else if flat_opt != null {
             keep = fast_expr.eval_flat_truth(flat_opt ?? fast_expr.FlatExpr(nodes: [], root: 0), row, plan.parameters) == value.IsTrue
@@ -8371,15 +8398,17 @@ stream fused_ordered_rows(plan: QueryPlan, runtime: SourceRuntime) -> Stream[Lis
           active_simple = fast_expr.compile_simple_filter(active_program)
           if active_simple == null { active_fast = fast_expr.lower_program(active_program) }
         }
+        let simple_on = active_simple != null
+        let simple_prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
+        let simple_filter = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
+        let fast_on = !simple_on and active_fast != null
+        let fast_program = active_fast ?? fast_expr.empty_program()
         for source_values in table_scan_rows(info, row_map, needed_flags, want_rowid, runtime) {
           var keep = true
-          if active_simple != null {
-            let prog = active_prog ?? fast_expr.FilterProgram(steps: [], metas: [], nodes: [], root: 0)
-            let simple = active_simple ?? fast_expr.SimpleFilter(kind: 9, col: 0, op: 1, ival: 0, ival2: 0, rval: 0.0, rval2: 0.0, negated: false, ivals: [], rvals: [])
-            keep = fast_expr.eval_simple_filter(simple, prog, source_values) == value.IsTrue
-          } else if active_fast != null {
-            let fast = active_fast ?? fast_expr.FastProgram(kinds: [], cols: [], ops: [], ivals: [], ivals2: [], rvals: [], rvals2: [], ival_lists: [], rval_lists: [], negations: [], metas: [], nodes: [], root: 0)
-            keep = fast_expr.eval_fast_program(fast, source_values) == value.IsTrue
+          if simple_on {
+            keep = fast_expr.eval_simple_filter(simple_filter, simple_prog, source_values) == value.IsTrue
+          } else if fast_on {
+            keep = fast_expr.eval_fast_keep(fast_program, source_values)
           }
           if !keep { continue }
           var output: List[value.Value] = []
@@ -8440,7 +8469,7 @@ stream filter_rows(rows: Stream[List[value.Value]], plan: QueryPlan, runtime: So
           if constant == null or (constant ?? 0) == 1 {
             let fast = fast_expr.lower_program(prog)
             for row in rows {
-              if fast_expr.eval_fast_program(fast, row) == value.IsTrue {
+              if fast_expr.eval_fast_keep(fast, row) {
                 yield row
               }
             }
