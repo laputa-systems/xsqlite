@@ -267,6 +267,7 @@ proc oracle_step(odb, sql_text: Str, has_returning: Bool) -> Result[StepResult] 
 
 pure parsed_has_returning(parsed: ast.Parsed) -> Bool {
   match parsed.statement {
+    ast.Query(_) => true,
     ast.InsertRows(insert) => insert.returning.len() > 0,
     ast.UpdateRows(update) => update.returning.len() > 0,
     ast.DeleteRows(deletion) => deletion.returning.len() > 0,
