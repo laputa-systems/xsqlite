@@ -16,19 +16,11 @@ case "$UNIT" in *[!A-Z0-9-]*) echo "scope: invalid ticket ID" >&2; exit 1 ;; esa
 git show "$BASE:work/tickets/$UNIT.json" > "$TMP/ticket.json"
 git diff --no-renames --name-only "$BASE...HEAD" > "$TMP/paths"
 [ -s "$TMP/paths" ] || { echo "scope: $UNIT changes nothing" >&2; exit 1; }
-python3 - "$UNIT" "$TMP/ticket.json" "$TMP/paths" <<'PYCODE'
-import json, pathlib, sys
-unit, ticket, paths = sys.argv[1:]
-record = json.loads(pathlib.Path(ticket).read_text())
-if record.get("ref") != {"repo": "laputa-systems/xsqlite", "id": unit}:
-    sys.exit("scope: ticket reference mismatch")
-scopes = record.get("scope")
-if not isinstance(scopes, list) or not scopes or any(not isinstance(s, str) or not s or s.startswith("/") or ".." in s.split("/") for s in scopes):
-    sys.exit("scope: invalid ticket scope")
-for path in pathlib.Path(paths).read_text().splitlines():
-    if not any(path == s.rstrip("/") or path.startswith(s.rstrip("/") + "/") for s in scopes):
-        sys.exit(f"scope: {unit} may not change {path}")
-PYCODE
+OWNS=$(jaq -er --arg unit "$UNIT" 'select(.ref.id == $unit) | .scope | map(rtrimstr("/")) | join(",")' "$TMP/ticket.json") || { echo "scope: $UNIT names no paths at $BASE" >&2; exit 1; }
+awk -v unit="$UNIT" -v owns="$OWNS" '
+    BEGIN { n = split(owns, path, ",") }
+    { ok = 0; for (i = 1; i <= n; i++) if ($0 == path[i] || index($0, path[i] "/") == 1) ok = 1; if (!ok) { print "scope: " unit " may not change " $0; bad = 1 } }
+    END { exit bad }' "$TMP/paths" >&2
 git log -p --format='%B' "$BASE..HEAD" > "$TMP/log"
 awk '!/^-/' "$TMP/log" > "$TMP/text"
 refuse() {

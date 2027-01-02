@@ -27,8 +27,8 @@ Recorded implementation results (not exact-head qualification):
 
 Open outcomes, dependencies and holds are in [typed tickets](../work/tickets/).
 The frozen-engine owner decision is [XSQL-5](../work/tickets/XSQL-5.json);
-qualification is [XSQL-1](../work/tickets/XSQL-1.json). Production use remains
-subject to [XSQL-6](../work/tickets/XSQL-6.json).
+qualification is [XSQL-1](../work/tickets/XSQL-1.json). Production use needs the
+owner's approval.
 
 ## Mission
 
